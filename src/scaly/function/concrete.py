@@ -147,6 +147,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   descriptor: SolverDescriptor | None = None
   role: Role | None = None
   rules: CustomRules | None = None
+  symbolic_only: bool = False
   _memo: _Memo = field(init=False, repr=False, default_factory=_Memo)
 
   @classmethod
@@ -162,6 +163,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     device: DeviceSpec | str | None = None,
     descriptor: SolverDescriptor | None = None,
     role: Role | None = None,
+    symbolic_only: bool = False,
   ) -> ConcreteFunction[Any, Any, Any, Any]:
     """Build a function from a signature and the expressions at its leaves.
 
@@ -179,6 +181,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       DeviceSpec.parse(device),
       descriptor,
       role,
+      symbolic_only=symbolic_only,
     )
 
   @classmethod
@@ -190,6 +193,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     outputs: _Spec | None,
     output_name: str | None = None,
     output_layout: Literal["csr"] | None = None,
+    symbolic_only: bool = False,
   ) -> ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]:
     symbolic_inputs = inputs.symbols()
     input_exprs = inputs.flatten_symbolic(symbolic_inputs, f"{name} inputs")
@@ -197,13 +201,15 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       symbolic_outputs = fn(*cast(tuple[Any, ...], symbolic_inputs))
     if outputs is None:
       outputs = inferred_outputs(symbolic_outputs, output_name or name, output_layout)
+    elif outputs.is_variadic:
+      outputs = outputs.materialize(symbolic_outputs, f"{name} outputs")
     try:
       output_exprs = outputs.flatten_symbolic(symbolic_outputs, f"{name} outputs")
     except ValueError as exc:
       raise TypeError(str(exc)) from exc
     check_prints_reach(prints, output_exprs, f"function {name!r}")
     output_types = outputs.resolved(tuple(expr.type for expr in output_exprs))
-    return cls.build(name, inputs, input_exprs, outputs.with_types(output_types), output_exprs)
+    return cls.build(name, inputs, input_exprs, outputs.with_types(output_types), output_exprs, symbolic_only=symbolic_only)
 
   @classmethod
   def _from_exprs(
@@ -218,6 +224,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     *,
     input_layouts: tuple[LeafLayout, ...] | None = None,
     output_layouts: tuple[LeafLayout, ...] | None = None,
+    symbolic_only: bool = False,
   ) -> ConcreteFunction[Any, Any, Any, Any]:
     if role is not None:
       if input_layouts is None:
@@ -226,7 +233,16 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
         output_layouts = tuple(sparse_layout(expr.type.pattern, "csr") if expr.type.pattern is not None else None for expr in outputs)
     input_spec = flat_parameters(tuple(input_names), tuple(expr.type for expr in inputs), layouts=input_layouts)
     output_spec = flat_spec(tuple(output_names), tuple(expr.type for expr in outputs), layouts=output_layouts)
-    return cls.build(name, input_spec, inputs, output_spec, outputs, output_coloring_widths=output_coloring_widths, role=role)
+    return cls.build(
+      name,
+      input_spec,
+      inputs,
+      output_spec,
+      outputs,
+      output_coloring_widths=output_coloring_widths,
+      role=role,
+      symbolic_only=symbolic_only,
+    )
 
   def __post_init__(self) -> None:
     name = self.name
@@ -277,6 +293,8 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
 
   def with_device(self, device: DeviceSpec | str) -> ConcreteFunction[Any, Any, Any, Any]:
     """Return a copy of this ConcreteFunction placed on ``device``."""
+    if self.symbolic_only:
+      raise TypeError(f"{self.name}: symbolic-only function cannot be compiled standalone; call it inside a @sc.function")
     return self._replace(device=DeviceSpec.parse(device))
 
   def input_map(self) -> dict[str, Expr]:
@@ -322,8 +340,10 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   def __call__(self, *args: Any) -> SymbolicOutputs | NumericalOutputs:
     """Call one argument per parameter, dispatching on symbolic or numerical leaves.
 
-    An empty call evaluates numerically. Use ``symbolic_call()`` to embed a zero-input call.
+    An empty call evaluates numerically unless the function is symbolic-only. Use ``symbolic_call()`` to embed a zero-input call.
     """
+    if self.symbolic_only:
+      return self._symbolic(args)
     if self.input_spec.is_symbolic(args):
       return self._symbolic(args)
     if self.input_spec.is_numerical(args):
@@ -348,6 +368,8 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
 
   def numerical_call[*Ns](self: ConcreteFunction[SymbolicInputs, tuple[*Ns], SymbolicOutputs, NumericalOutputs], *args: *Ns) -> NumericalOutputs:
     """Compile and evaluate one numerical argument per declared parameter."""
+    if self.symbolic_only:
+      raise TypeError(f"{self.name}: symbolic-only function cannot be called numerically; call it inside a @sc.function")
     return self._numerical(args)
 
   def _numerical(self, args: tuple[Any, ...]) -> NumericalOutputs:
@@ -356,6 +378,8 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
 
   def compile(self) -> None:
     """Compile ahead of the first numerical call, or reuse the cached library."""
+    if self.symbolic_only:
+      raise TypeError(f"{self.name}: symbolic-only function cannot be compiled standalone; call it inside a @sc.function")
     self._compile()
 
   def _compile(self) -> CompiledFunction:
@@ -374,12 +398,16 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
 
   def recompile(self) -> None:
     """Drop the compiled handle so the next numerical call uses another cache path."""
+    if self.symbolic_only:
+      raise TypeError(f"{self.name}: symbolic-only function cannot be compiled standalone; call it inside a @sc.function")
     jit = _jit()
     self._memo.compiled = None
     jit.invalidate_cache(self)
 
   def solver_stats(self, name: str | None = None) -> SolverStats:
     """Return the latest stats for a solver reached by this compiled function."""
+    if self.symbolic_only:
+      raise TypeError(f"{self.name}: symbolic-only function has no standalone solver statistics")
     jit = _jit()
     if self._memo.compiled is None:
       raise jit.JitError(f"function {self.name!r} has not been compiled or run")
@@ -484,4 +512,5 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       output_coloring_widths=ret_coloring_widths,
       input_layouts=tuple(layouts[key] for key in inputs),
       output_layouts=tuple(ret_layouts),
+      symbolic_only=self.symbolic_only,
     )

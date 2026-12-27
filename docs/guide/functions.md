@@ -755,6 +755,51 @@ iteration's output into the next iteration. The loop body need not grow with
 the number of calls, but numerical work, input and output storage, and
 derivative sparsity tables can.
 
+## Symbolic-only helpers and named tuples
+
+Internal helpers called only inside another `@sc.function`, such as loop bodies,
+branches, or shared sub-calculations, do not need a numerical array signature.
+Decorate them with `@sc.function(symbolic_only=True)` (or
+`@sc.function("name", symbolic_only=True)`).
+
+A symbolic-only function accepts `sc.Expr`, concrete tensor aliases such as
+`sc.Vector2d`, plain Python `tuple[...]` (fixed or variable length), and
+standard `typing.NamedTuple` classes whose fields are symbolic values:
+
+```python
+from typing import NamedTuple
+import numpy as np
+import scaly as sc
+
+class Barrier(NamedTuple):
+    mu: sc.Expr
+    x: sc.Expr
+
+@sc.function(symbolic_only=True)
+def lower(s: Barrier, alpha: sc.Expr) -> Barrier:
+    return Barrier(alpha * s.mu, s.x)
+
+@sc.function
+def solve(mu: sc.Scalar64, x: sc.Vector2d, alpha: sc.Scalar64) -> sc.Tup[sc.Scalar64, sc.Vector2d]:
+    out = lower(Barrier(mu, x), alpha)
+    return sc.tup(out.mu, out.x)
+
+print(solve(np.array(1.0), np.array([2.0, 3.0]), np.array(0.2)))
+# (array(0.2), array([2., 3.]))
+```
+
+`sc.Expr` accepts any dense or sparse expression and binds its shape, dtype, and
+stored pattern at each symbolic call site. Sparse leaves in symbolic-only
+functions use row-major compressed sparse row (CSR) order by default across direct
+calls, branches, and loops. An explicit `sc.CSC` layout annotation is honored.
+`NamedTuple` classes keep their class across calls,
+`vmap`, `scan`, `while_loop`, `cond`, and `sc.where`, and name their leaves
+`{parameter}_{field}` (or `{field}` for a function's own return record).
+
+Calling a symbolic-only function with numerical arrays is rejected by both ty
+and Scaly. Keep compiled entry points on `@sc.function` with tensors or
+`sc.Tup` (and `sc.CStruct` when exporting C structs).
+
 ## Printing from generated code
 
 `sc.print` prints numerical values each time the compiled code computes them.

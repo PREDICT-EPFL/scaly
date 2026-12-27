@@ -31,10 +31,10 @@ class Unkeyed(Exception):
 # group the flat inputs and outputs, rendering reads only the names and the sparse layouts, and the
 # memo is computed state.
 _FIELDS = ("name", "inputs", "outputs", "output_coloring_widths", "device", "descriptor", "role", "rules")
-_NOT_READ = ("input_spec", "output_spec", "_memo")
+_NOT_READ = ("input_spec", "output_spec", "symbolic_only", "_memo")
 # The JIT calls the flat ABI. Struct names and nesting affect the optional C header wrapper only.
 _SPEC_READ = ("names", "layouts")
-_SPEC_NOT_READ = ("decls", "parts", "struct", "parameter", "fields", "_layout_decls")
+_SPEC_NOT_READ = ("cls", "decls", "parts", "struct", "parameter", "fields", "_layout_decls", "_variadic")
 
 # A Function's own digest, with its callees in the order it meets them, and the digest of the whole
 # graph it roots. A callee enters its caller's own digest by its place in that order alone.

@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 import hashlib
 import inspect
-from typing import TYPE_CHECKING, Any, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import numpy as np
 from scipy import sparse
@@ -16,12 +16,28 @@ from ..ir.layout import bind_sparse
 from ..ir.types import CanonicalPattern, DType, TensorType, as_shape, dtypes
 from .concrete import ConcreteFunction, DerivSpec
 from .annotated import _read_spec
-from .spec import _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _is_hole, _pattern_hole, _shape_hole, _leaves, flat_spec
+from .spec import (
+  classes,
+  inferred_input_spec,
+  is_named_tuple,
+  like,
+  record,
+  _Spec,
+  _Tuple,
+  _Hole,
+  _Leaf,
+  _dtype_hole,
+  _is_hole,
+  _pattern_hole,
+  _shape_hole,
+  _leaves,
+  flat_spec,
+)
 
 if TYPE_CHECKING:
   from typing_extensions import TypeForm
   from ..solvers.stats import SolverStats
-  from .annotated import Dual, HasNum, HasSym, Tup
+  from .annotated import Dual, HasNum, HasSym, Tup, _SymTree
 
   class _Instances:
     @overload
@@ -52,9 +68,20 @@ if TYPE_CHECKING:
     def __call__[*Ss](self: _Sparsity[tuple[*Ss], NI], *args: *Ss, of: str | None = None) -> CanonicalPattern | None: ...
     def __call__(self, *args: Any, of: str | None = None) -> CanonicalPattern | None: ...
 
+  class _SymSparsity[SI]:
+    """``Function.sparsity`` for a symbolic-only function."""
+
+    @overload
+    def __call__(self, *, of: str | None = None) -> CanonicalPattern | None: ...
+    @overload
+    def __call__[*Ss](self: _SymSparsity[tuple[*Ss]], *args: *Ss, of: str | None = None) -> CanonicalPattern | None: ...
+    def __call__(self, *args: Any, of: str | None = None) -> CanonicalPattern | None: ...
+
   class _SparsityOf:
     @overload
     def __get__[SI, NI](self, instance: Function[Dual[SI, NI], Any], owner: object = None) -> _Sparsity[SI, NI]: ...
+    @overload
+    def __get__[SI](self, instance: Function[HasSym[SI], Any], owner: object = None) -> _SymSparsity[SI]: ...
     @overload
     def __get__(self, instance: object, owner: object = None) -> object: ...
     def __get__(self, instance: object, owner: object = None) -> object: ...
@@ -63,12 +90,15 @@ if TYPE_CHECKING:
     def __call__[*Ts](self: _Single[tuple[*Ts], O], *args: *Ts) -> O: ...
 
   # A declaration without two interpretations, such as a parameter annotated ``np.ndarray``, falls
-  # through to ``object``, which no call matches.
+  # through to ``object``, which no call matches. A symbolic-only function has ``HasSym`` parameters
+  # without ``HasNum`` and accepts only symbolic arguments.
   class _Dispatch:
     @overload
     def __get__[SI, NI, SO, NO](self, instance: Function[Dual[SI, NI], Dual[SO, NO]], owner: object = None) -> _Calls[SI, NI, SO, NO]: ...
     @overload
     def __get__[SI, NI](self, instance: Function[Dual[SI, NI], object], owner: object = None) -> _Calls[SI, NI, Any, Any]: ...
+    @overload
+    def __get__[SI, SO: _SymTree](self, instance: Function[HasSym[SI], SO], owner: object = None) -> _Single[SI, SO]: ...
     @overload
     def __get__(self, instance: object, owner: object = None) -> object: ...
     def __get__(self, instance: object, owner: object = None) -> object: ...
@@ -76,6 +106,8 @@ if TYPE_CHECKING:
   class _Symbolic:
     @overload
     def __get__[SI, SO](self, instance: Function[HasSym[SI], HasSym[SO]], owner: object = None) -> _Single[SI, SO]: ...
+    @overload
+    def __get__[SI, SO: _SymTree](self, instance: Function[HasSym[SI], SO], owner: object = None) -> _Single[SI, SO]: ...
     @overload
     def __get__(self, instance: object, owner: object = None) -> object: ...
     def __get__(self, instance: object, owner: object = None) -> object: ...
@@ -89,11 +121,40 @@ if TYPE_CHECKING:
 
 
 def _structure(value: Any) -> Any:
-  return tuple(_structure(part) for part in value) if isinstance(value, tuple) else "leaf"
+  return tuple(_structure(part) for part in tuple.__iter__(value)) if isinstance(value, tuple) else "leaf"
 
 
 def _types(skeleton: Any) -> tuple[TensorType, ...]:
   return tuple(_leaves(skeleton))
+
+
+def _validate_skeleton(spec: _Spec, skeleton: Any, what: str) -> tuple[TensorType, ...]:
+  if isinstance(spec, _Tuple):
+    items = spec.unpack(skeleton, what)
+    return tuple(t for part, item in zip(spec.parts, items, strict=True) for t in _validate_skeleton(part, item, what))
+  if not isinstance(skeleton, TensorType):
+    raise ValueError(f"{what}: value does not have the declared structure of {spec.names}")
+  decl = spec.decls[0]
+  if isinstance(decl, _Hole):
+    decl.check_rank(spec.names[0], skeleton.shape)
+    if decl.sparse_only and skeleton.pattern is None:
+      raise TypeError(f"{spec.names[0]!r} requires a sparse tensor with a stored pattern")
+  expected = (
+    TensorType(skeleton.shape)
+    if decl is None
+    else TensorType(
+      skeleton.shape if decl.shape_hole else decl.shape,
+      skeleton.dtype if decl.dtype_hole else decl.dtype,
+      decl.diff,
+      skeleton.pattern if decl.pattern_hole else decl.pattern,
+    )
+    if isinstance(decl, _Hole)
+    else decl
+  )
+  actual = replace(skeleton, diff=expected.diff)
+  if actual != expected:
+    raise TypeError(f"{what}: binding type {actual} contradicts declaration {expected}")
+  return (actual,)
 
 
 def _check_bare_leaf(value: Any, what: str) -> None:
@@ -114,7 +175,13 @@ def _bound_dtype(value: Any) -> DType:
   return dtypes.from_name((value if sparse.issparse(value) else np.asarray(value)).dtype.name)
 
 
-def _mangle(name: str, skeleton: Any, types: tuple[TensorType, ...], decls: tuple[TensorType | None, ...] | None = None) -> str:
+def _mangle(
+  name: str,
+  skeleton: Any,
+  types: tuple[TensorType, ...],
+  decls: tuple[TensorType | None, ...] | None = None,
+  named_tree: Any = None,
+) -> str:
   tokens = []
   bare = decls is None
   decls = decls if decls is not None else (None,) * len(types)
@@ -127,7 +194,7 @@ def _mangle(name: str, skeleton: Any, types: tuple[TensorType, ...], decls: tupl
     if _pattern_hole(decl) or decl is None and type_.pattern is not None:
       tokens.append(f"p{type_.pattern.digest[:8]}" if type_.pattern is not None else "pdense")
   shapes = "_".join(tokens)
-  nesting = hashlib.sha256(repr(_structure(skeleton)).encode()).hexdigest()[:6]
+  nesting = hashlib.sha256((repr(_structure(skeleton)) + ("" if classes(skeleton) is None else repr(named_tree))).encode()).hexdigest()[:6]
   return "_".join(part for part in (name, shapes, f"t{nesting}") if part)
 
 
@@ -146,6 +213,7 @@ class Function[Parameters, Result]:
   _fn: Callable[..., Any]
   inputs: _Spec | None
   outputs: _Spec | None
+  symbolic_only: bool = False
   if TYPE_CHECKING:
 
     def _declarations(self) -> tuple[Parameters, Result]: ...
@@ -155,6 +223,24 @@ class Function[Parameters, Result]:
     instances: dict[Any, ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
   _argument_cache: dict[Any, ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
   _instance_names: dict[str, Any] = field(init=False, default_factory=dict)
+  _record_tags: dict[type, tuple[str, int]] = field(init=False, default_factory=dict)
+  _record_counts: dict[tuple[str, str, tuple[str, ...]], int] = field(init=False, default_factory=dict)
+
+  def _class_tag(self, cls: type) -> tuple[str, int]:
+    tag = self._record_tags.get(cls)
+    if tag is None:
+      sig = (cls.__module__, cls.__qualname__, getattr(cls, "_fields", ()))
+      index = self._record_counts.get(sig, 0)
+      self._record_counts[sig] = index + 1
+      tag = (f"{cls.__module__}.{cls.__qualname__}", index)
+      self._record_tags[cls] = tag
+    return tag
+
+  def _named(self, value: Any) -> Any:
+    if not isinstance(value, tuple):
+      return None
+    tag = self._class_tag(type(value)) if is_named_tuple(value) else None
+    return (tag, getattr(value, "_fields", ()), *(self._named(part) for part in tuple.__iter__(value)))
 
   # fmt: off
   @staticmethod
@@ -203,21 +289,53 @@ class Function[Parameters, Result]:
   def _build(self, types: tuple[TensorType, ...]) -> ConcreteFunction[Any, Any, Any, Any]:
     assert self.inputs is not None
     inputs = self.inputs.with_types(types)
-    name = _mangle(self.name, inputs.unflatten(types), types, self.inputs.decls) if self.inputs.has_holes else self.name
-    return ConcreteFunction._trace(name, self._fn, inputs, self.outputs, output_name=self.name)
+    skeleton = inputs.unflatten(types)
+    name = _mangle(self.name, skeleton, types, self.inputs.decls, self._named(skeleton)) if self.inputs.has_holes else self.name
+    return ConcreteFunction._trace(
+      name,
+      self._fn,
+      inputs,
+      self.outputs,
+      output_name=self.name,
+      output_layout="csr" if self.symbolic_only else None,
+      symbolic_only=self.symbolic_only,
+    )
+
+  def _build_materialized(self, spec: _Spec, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
+    types = _types(skeleton)
+    inputs = spec.with_types(types)
+    name = _mangle(self.name, skeleton, types, None, self._named(skeleton))
+    return ConcreteFunction._trace(
+      name,
+      self._fn,
+      inputs,
+      self.outputs,
+      output_name=self.name,
+      output_layout="csr" if self.symbolic_only else None,
+      symbolic_only=self.symbolic_only,
+    )
 
   def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any, Any, Any]:
-    names = iter(f"in{i}" for i in range(len(_types(skeleton))))
-    layout = "csr" if canonical else None
+    layout: Literal["csr"] | None = "csr" if canonical or self.symbolic_only else None
+    inputs = inferred_input_spec(skeleton, self._fn, layout=layout, use_param_names=self.symbolic_only)
+    name = _mangle(self.name, skeleton, _types(skeleton), None, self._named(skeleton)) + ("_csr" if canonical and not self.symbolic_only else "")
+    return ConcreteFunction._trace(
+      name,
+      self._fn,
+      inputs,
+      self.outputs,
+      output_name=self.name,
+      output_layout=layout,
+      symbolic_only=self.symbolic_only,
+    )
 
-    def inferred(item: Any) -> _Spec:
-      if isinstance(item, tuple):
-        return _Tuple(tuple(inferred(part) for part in item))
-      return _Leaf(next(names), item, layout=layout if item.pattern is not None else None)
+  def _key_classes(self, skeleton: Any) -> Any:
+    """The named tuple classes that select an instance when inputs are inferred or variadic."""
+    return classes(skeleton) if self.inputs is None or self.inputs.is_variadic else None
 
-    inputs = inferred(skeleton)
-    name = _mangle(self.name, skeleton, _types(skeleton)) + ("_csr" if canonical else "")
-    return ConcreteFunction._trace(name, self._fn, inputs, None, output_name=self.name, output_layout=layout)
+  def _key(self, key: Any, skeleton: Any) -> Any:
+    cls_tree = self._key_classes(skeleton)
+    return key if cls_tree is None else (key, cls_tree)
 
   def _cache(self, key: Any, build: Callable[[], ConcreteFunction[Any, Any, Any, Any]]) -> ConcreteFunction[Any, Any, Any, Any]:
     if key not in self.instances:
@@ -251,7 +369,9 @@ class Function[Parameters, Result]:
     or pattern hole is bound only by a ``TensorType``.
     """
     if self.inputs is None:
-      raise TypeError(f"{self.name}: a bare function has no declared leaves to bind; call it instead")
+      raise TypeError(f"{self.name}: a bare or unannotated function has no declared leaves to bind; call it instead")
+    if self.inputs.is_variadic:
+      raise TypeError(f"{self.name}: a function with variadic tuple parameters has no fixed leaves to bind; call it instead")
     if shapes is None:
       if self.inputs.has_holes:
         raise TypeError(f"{self.name} has shape holes, dtype holes or pattern holes in {self.inputs.names}; pass types to bind them")
@@ -295,16 +415,21 @@ class Function[Parameters, Result]:
     return self._prepare_arguments(args, what)[0]
 
   def _prepare_arguments(self, args: tuple[Any, ...], what: str) -> tuple[ConcreteFunction[Any, Any, Any, Any], tuple[Any, ...]]:
-    if isinstance(self.inputs, _Tuple) and len(args) != len(self.inputs.parts):
-      raise ValueError(f"{what}: expected {len(self.inputs.parts)} arguments, got {len(args)}")
+    if self.symbolic_only and any(not isinstance(leaf, Expr) for leaf in _leaves(args)):
+      raise TypeError(f"{what}: symbolic-only function requires Expr inputs; wrap numerical constants in scaly.const")
+    spec_root = self.inputs
+    if spec_root is not None and spec_root.is_variadic:
+      spec_root = spec_root.materialize(args, what)
+    if isinstance(spec_root, _Tuple) and len(args) != len(spec_root.parts):
+      raise ValueError(f"{what}: expected {len(spec_root.parts)} arguments, got {len(args)}")
     prepared = []
     canonical = []
 
     def bind(spec: _Spec | None, value: Any) -> Any:
       if isinstance(spec, _Tuple):
-        return tuple(bind(part, item) for part, item in zip(spec.parts, spec.unpack(value, what), strict=True))
+        return record(spec.cls, (bind(part, item) for part, item in zip(spec.parts, spec.unpack(value, what), strict=True)))
       if spec is None and isinstance(value, tuple):
-        return tuple(bind(None, item) for item in value)
+        return like(value, (bind(None, item) for item in tuple.__iter__(value)))
       if spec is None:
         _check_bare_leaf(value, what)
       decl = None if spec is None else spec.decls[0]
@@ -338,8 +463,8 @@ class Function[Parameters, Result]:
       prepared.append(value)
       return TensorType(shape) if decl is None else decl
 
-    skeleton = bind(self.inputs, args)
-    instance = self._bind(skeleton, what)
+    skeleton = bind(spec_root, args)
+    instance = self._bind(skeleton, what, canonical=self.symbolic_only)
     for index in canonical:
       layout = instance.input_spec.layouts[index]
       assert layout is not None
@@ -353,17 +478,19 @@ class Function[Parameters, Result]:
     boundaries. A loop body or condition takes it: the loop alternates the carry between buffers
     without reordering it, and no outside caller reads the body's own order.
     """
-    if self.inputs is not None and _structure(self.inputs.unflatten(self.inputs.decls)) != _structure(skeleton):
-      raise ValueError(f"{what}: value does not have the declared structure of {self.inputs.names}")
+    if self.inputs is not None and self.inputs.is_variadic:
+      spec_root = self.inputs.materialize(skeleton, what)
+      bound_types = _validate_skeleton(spec_root, skeleton, what)
+      skeleton = spec_root.unflatten(bound_types)
+      key = self._key(skeleton, skeleton)
+      if key not in self._argument_cache:
+        self._argument_cache[key] = self._cache(key, lambda: self._build_materialized(spec_root, skeleton))
+      return self._argument_cache[key]
     if self.inputs is not None:
-      skeleton = self.inputs.unflatten(
-        tuple(
-          type_ if decl is None or type_.diff == decl.diff else replace(type_, diff=decl.diff)
-          for decl, type_ in zip(self.inputs.decls, _types(skeleton), strict=True)
-        )
-      )
-    canonical = canonical and self.inputs is None and any(type_.pattern is not None for type_ in _types(skeleton))
-    key = (skeleton, "csr") if canonical else skeleton
+      bound_types = _validate_skeleton(self.inputs, skeleton, what)
+      skeleton = self.inputs.unflatten(bound_types)
+    canonical = (canonical or self.symbolic_only) and self.inputs is None and any(type_.pattern is not None for type_ in _types(skeleton))
+    key = self._key((skeleton, "csr") if canonical and not self.symbolic_only else skeleton, skeleton)
     if key not in self._argument_cache:
       instance = self._cache(key, lambda: self._build_bare(skeleton, canonical)) if self.inputs is None else self.instantiate(_types(skeleton))
       self._argument_cache[key] = instance
@@ -372,7 +499,9 @@ class Function[Parameters, Result]:
   if not TYPE_CHECKING:
 
     def __call__(self, *args: Any) -> Any:
-      """Bind open input types and call the instance. An empty call evaluates numerically."""
+      """Bind open input types and call the instance. An empty call evaluates numerically unless symbolic-only."""
+      if self.symbolic_only:
+        return self.symbolic_call(*args)
       instance, prepared = self._prepare_arguments(args, self.name)
       return instance(*prepared)
 
@@ -383,12 +512,14 @@ class Function[Parameters, Result]:
 
     def numerical_call(self, *args: Any) -> Any:
       """Bind shapes, compile the instance, and evaluate its numerical outputs."""
+      if self.symbolic_only:
+        raise TypeError(f"{self.name}: symbolic-only function cannot be called numerically; call it inside a @sc.function")
       instance, prepared = self._prepare_arguments(args, f"{self.name}.numerical_call")
       return instance.numerical_call(*prepared)
 
   @classmethod
   def _from_instance(cls, instance: ConcreteFunction[Any, Any, Any, Any]) -> Function[Any, Any]:
-    function = cls(instance.name, instance.symbolic_call, instance.input_spec, instance.output_spec)
+    function = cls(instance.name, instance.symbolic_call, instance.input_spec, instance.output_spec, symbolic_only=instance.symbolic_only)
     function._cache(function._instance_key(instance.input_spec.types), lambda: instance)
     return function
 
@@ -458,18 +589,26 @@ class Function[Parameters, Result]:
 
   def compile(self) -> None:
     """Compile a fully specified function ahead of its first numerical call."""
+    if self.symbolic_only:
+      raise TypeError(f"{self.name}: symbolic-only function cannot be compiled standalone; call it inside a @sc.function")
     self.instantiate().compile()
 
   def recompile(self) -> None:
     """Drop a fully specified function's compiled handle so its next numerical call uses another cache path."""
+    if self.symbolic_only:
+      raise TypeError(f"{self.name}: symbolic-only function cannot be compiled standalone; call it inside a @sc.function")
     self.instantiate().recompile()
 
   def with_device(self, device: Any) -> Function[Any, Any]:
     """Return a fully specified function with the requested device placement."""
+    if self.symbolic_only:
+      raise TypeError(f"{self.name}: symbolic-only function cannot be compiled standalone; call it inside a @sc.function")
     return Function._from_instance(self.instantiate().with_device(device))
 
   def solver_stats(self, name: str | None = None) -> SolverStats:
     """Return the latest statistics for a solver in the fully specified graph."""
+    if self.symbolic_only:
+      raise TypeError(f"{self.name}: symbolic-only function has no standalone solver statistics")
     return self.instantiate().solver_stats(name)
 
 
@@ -480,22 +619,27 @@ def as_concrete(function: Function[Any, Any] | ConcreteFunction[Any, Any, Any, A
 
 def _traced[F: Function[Any, Any]](function: F) -> F:
   """Trace a fully declared function where it is defined, so errors in its body surface there."""
-  if function.inputs is not None and not function.inputs.has_holes:
+  if function.inputs is not None and not function.inputs.is_variadic and not function.inputs.has_holes:
     function.instantiate()
   return function
 
 
 @dataclass(frozen=True, eq=False, repr=False)
 class _Derived(Function[Any, Any]):
-  _source: Function[Any, Any]
-  _transform: Callable[[ConcreteFunction[Any, Any, Any, Any]], ConcreteFunction[Any, Any, Any, Any]]
-  _source_skeleton: Callable[[Any], Any]
+  _source: Function[Any, Any] = field(kw_only=True)
+  _transform: Callable[[ConcreteFunction[Any, Any, Any, Any]], ConcreteFunction[Any, Any, Any, Any]] = field(kw_only=True)
+  _source_skeleton: Callable[[Any], Any] = field(kw_only=True)
   _transformed: dict[ConcreteFunction[Any, Any, Any, Any], ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
 
   def _transformed_instance(self, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
     source_skeleton = self._source_skeleton(skeleton)
     declared = self._source.inputs
-    if self.inputs is None and declared is not None and _structure(declared.unflatten(declared.decls)) == _structure(source_skeleton):
+    if (
+      self.inputs is None
+      and declared is not None
+      and not declared.is_variadic
+      and _structure(declared.unflatten(declared.decls)) == _structure(source_skeleton)
+    ):
       source_skeleton = declared.unflatten(
         tuple(
           type_ if _dtype_hole(decl) else replace(type_, dtype=dtypes.float64 if decl is None else decl.dtype)
@@ -515,9 +659,14 @@ class _Derived(Function[Any, Any]):
     declared leaf, and a symbolic seed of another dtype is rejected by the instance. The transform
     fixes the layouts, so ``canonical`` is ignored.
     """
-    if skeleton in self._argument_cache:
+    cache_key = self._key(skeleton, skeleton)
+    if cache_key in self._argument_cache:
       return super()._bind(skeleton, what)
     declared = self.inputs
+    if declared is not None and declared.is_variadic:
+      if cache_key not in self._argument_cache:
+        self._argument_cache[cache_key] = self._cache(cache_key, lambda: self._derive(skeleton))
+      return self._argument_cache[cache_key]
     structure = _structure(skeleton)
     if declared is not None and _structure(declared.unflatten(declared.decls)) != structure:
       raise ValueError(f"{what}: value does not have the declared structure of {declared.names}")
@@ -538,7 +687,7 @@ class _Derived(Function[Any, Any]):
         )
       )
       if bound != skeleton:
-        self._argument_cache[skeleton] = super()._bind(bound, what)
+        self._argument_cache[cache_key] = super()._bind(bound, what)
     return super()._bind(skeleton, what)
 
   def _derive(self, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
@@ -547,7 +696,11 @@ class _Derived(Function[Any, Any]):
 
     def compatible(left: Any, right: Any) -> bool:
       if isinstance(left, tuple):
-        return isinstance(right, tuple) and len(left) == len(right) and all(compatible(a, b) for a, b in zip(left, right, strict=True))
+        return (
+          isinstance(right, tuple)
+          and len(left) == len(right)
+          and all(compatible(a, b) for a, b in zip(tuple.__iter__(left), tuple.__iter__(right), strict=True))
+        )
       return isinstance(right, TensorType) and left.shape == right.shape and left.dtype == right.dtype and left.pattern is right.pattern
 
     if not compatible(expected, skeleton):
@@ -572,20 +725,31 @@ def lift(
   source_skeleton: Callable[[Any], Any] = lambda skeleton: skeleton,
 ) -> Function[Any, Any]:
   """Apply a concrete graph transform once for each source binding."""
-  return _traced(_Derived(name, source._fn, inputs, outputs, source, transform, source_skeleton))
+  return _traced(
+    _Derived(
+      name,
+      source._fn,
+      inputs,
+      outputs,
+      symbolic_only=source.symbolic_only,
+      _source=source,
+      _transform=transform,
+      _source_skeleton=source_skeleton,
+    )
+  )
 
 
 def derived_name(source: Function, concrete: ConcreteFunction, requested: str | None, default: str) -> str:
   """Give explicit derivative names the source's deterministic specialization suffix."""
   if requested is None:
     return default
-  return (
-    _mangle(
+  if source.inputs is None or source.inputs.has_holes or source.inputs.is_variadic:
+    skeleton = concrete.input_spec.unflatten(concrete.input_spec.types)
+    return _mangle(
       requested,
-      concrete.input_spec.unflatten(concrete.input_spec.types),
+      skeleton,
       concrete.input_spec.types,
-      None if source.inputs is None else source.inputs.decls,
+      None if source.inputs is None or source.inputs.is_variadic else source.inputs.decls,
+      source._named(skeleton),
     )
-    if source.inputs is None or source.inputs.has_holes
-    else requested
-  )
+  return requested

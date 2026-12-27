@@ -74,6 +74,7 @@ from .function import Function, factory
 from .function.annotated import (
   Dual,
   Seeded,
+  Symbolic,
   Layout,
   CStruct,
   ColumnMajor,
@@ -159,6 +160,7 @@ __all__ = [
   "Function",
   "Dual",
   "Seeded",
+  "Symbolic",
   "Layout",
   "CStruct",
   "ColumnMajor",

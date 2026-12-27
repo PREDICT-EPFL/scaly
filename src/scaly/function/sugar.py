@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from collections.abc import Callable, Iterator
 from itertools import repeat
-from typing import TYPE_CHECKING, Any, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import numpy as np
 from scipy import sparse
@@ -15,14 +15,30 @@ from ..ir.expr_spec import loop_result_type
 from ..ir.layout import bind_sparse
 from ..ir.types import CanonicalPattern, DType, TensorType
 from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, as_concrete
-from .spec import _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
+from .spec import (
+  clash,
+  classes,
+  is_named_tuple,
+  like,
+  record,
+  _Spec,
+  _Tuple,
+  _Variadic,
+  _Hole,
+  _Leaf,
+  _dtype_hole,
+  _leaves,
+  _pattern_hole,
+)
 from .concrete import ConcreteFunction
 
 if TYPE_CHECKING:
-  from .annotated import Dual, HasSym
+  from .annotated import Dual, HasNum, HasSym, Symbolic, _SymTree
 
 
 type _Callee[SO] = Function[object, HasSym[SO]] | ConcreteFunction[Any, Any, SO, Any]
+type _DualCalleeOf[SO] = Function[HasNum[Any], HasSym[SO]] | ConcreteFunction[Any, Any, SO, Any]
+type _DualCallee = Function[HasNum[Any], Any] | ConcreteFunction[Any, Any, Any, Any]
 
 
 def _mapped_call(callee: _Callee[Any], length: int, inputs: Any, output: int = 0) -> Expr:
@@ -80,8 +96,8 @@ class _Window:
 
 
 def broadcast[T](value: T, /) -> T:
-  """Mark one tensor argument to be passed whole to every mapped iteration."""
-  return cast(T, _Broadcast(value))
+  """Mark one tensor argument, or each tensor of a ``NamedTuple``, to be passed whole to every mapped iteration."""
+  return cast(T, _map_leaves(value, _Broadcast) if is_named_tuple(value) else _Broadcast(value))
 
 
 def window[T](value: T, start: int, stride: int, /) -> T:
@@ -93,10 +109,12 @@ def window[T](value: T, start: int, stride: int, /) -> T:
   start, stride = int(start), int(stride)
   if start < 0 or stride < 0:
     raise ValueError("window start and stride must be non-negative")
-  return cast(T, _Window(value, start, stride))
+  return cast(T, _map_leaves(value, lambda leaf: _Window(leaf, start, stride)) if is_named_tuple(value) else _Window(value, start, stride))
 
 
 def _batch_spec(spec: _Spec, length: int) -> _Spec:
+  if isinstance(spec, _Variadic):
+    return _Variadic(lambda child: _batch_spec(spec._make_part(child), length), spec._prefix, parameter=spec.parameter)
   if isinstance(spec, _Tuple):
     return spec.with_parts(tuple(_batch_spec(part, length) for part in spec.parts))
   decl = spec.decls[0]
@@ -163,9 +181,9 @@ def _map_arguments(
 
   def resolve(spec: _Spec | None, value: Any) -> Any:
     if isinstance(spec, _Tuple):
-      return tuple(resolve(part, item) for part, item in zip(spec.parts, spec.unpack(value, name), strict=True))
+      return record(spec.cls, (resolve(part, item) for part, item in zip(spec.parts, spec.unpack(value, name), strict=True)))
     if spec is None and isinstance(value, tuple):
-      return tuple(resolve(None, item) for item in value)
+      return like(value, (resolve(None, item) for item in tuple.__iter__(value)))
     decl = None if spec is None else spec.decls[0]
     marker = value if isinstance(value, (_Broadcast, _Window)) else None
     value = marker.value if marker is not None else value
@@ -254,8 +272,9 @@ def _map_arguments(
     layouts.append((start, stride))
     return TensorType(shape, dtype, True if decl is None else decl.diff, pattern)
 
-  skeleton = resolve(source.inputs, args)
-  concrete = source._bind(skeleton, name, canonical=canonical)
+  spec_root = source.inputs.materialize(args, name) if source.inputs is not None and source.inputs.is_variadic else source.inputs
+  skeleton = resolve(spec_root, args)
+  concrete = source._bind(skeleton, name, canonical=canonical or source.symbolic_only)
   for index, stored in canonical_inputs.items():
     layout = concrete.input_spec.layouts[index]
     assert layout is not None
@@ -265,7 +284,7 @@ def _map_arguments(
 
 @dataclass(frozen=True, eq=False, repr=False)
 class _Mapped(_Derived):
-  _length: int
+  _length: int = field(kw_only=True)
 
   def _arguments(self, args: tuple[Any, ...]) -> tuple[ConcreteFunction, list[Any], list[tuple[int, int]], Any]:
     return _map_arguments(self._source, self._length, self.name, args)
@@ -276,6 +295,8 @@ class _Mapped(_Derived):
   if not TYPE_CHECKING:
 
     def __call__(self, *args: Any) -> Any:
+      if self.symbolic_only:
+        return self.symbolic_call(*args)
       leaves = [leaf.value if isinstance(leaf, (_Broadcast, _Window)) else leaf for leaf in _leaves(args)]
       if leaves and all(isinstance(leaf, Expr) for leaf in leaves):
         return self.symbolic_call(*args)
@@ -295,6 +316,8 @@ class _Mapped(_Derived):
       return self._source.sparsity(*concrete.input_spec.symbols(), of=of)
 
     def symbolic_call(self, *args: Any) -> Any:
+      if self.symbolic_only and any(not isinstance(leaf.value if isinstance(leaf, (_Broadcast, _Window)) else leaf, Expr) for leaf in _leaves(args)):
+        raise TypeError(f"{self.name}: symbolic-only function requires Expr inputs; wrap numerical constants in scaly.const")
       concrete, actuals, layouts, skeleton = self._arguments(args)
       if not all(isinstance(actual, Expr) for actual in actuals):
         raise ValueError(f"{self.name}: symbolic_call needs Expr leaves")
@@ -304,6 +327,8 @@ class _Mapped(_Derived):
       return concrete.output_spec.unflatten(outputs)
 
     def numerical_call(self, *args: Any) -> Any:
+      if self.symbolic_only:
+        raise TypeError(f"{self.name}: symbolic-only function cannot be called numerically; call it inside a @sc.function")
       concrete, actuals, layouts, skeleton = self._arguments(args)
 
       if any(isinstance(actual, Expr) for actual in actuals):
@@ -360,7 +385,9 @@ def vmap(callee: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any], leng
       results = tuple(_mapped_output(concrete, length, specs, i) for i in range(len(concrete.outputs)))
       return outputs.unflatten(results)
 
-    concrete._memo.maps[length] = ConcreteFunction._trace(f"{concrete.name}_vmap{length}", body, inputs, outputs)
+    concrete._memo.maps[length] = ConcreteFunction._trace(
+      f"{concrete.name}_vmap{length}", body, inputs, outputs, symbolic_only=concrete.symbolic_only
+    )
     return concrete._memo.maps[length]
 
   mapped = _Mapped(
@@ -368,10 +395,11 @@ def vmap(callee: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any], leng
     source._fn,
     None if source.inputs is None else _batch_spec(source.inputs, length),
     None if source.outputs is None else _batch_spec(source.outputs, length),
-    source,
-    transform,
-    lambda skeleton: _map_leaves(skeleton, strip_axis),
-    length,
+    symbolic_only=source.symbolic_only,
+    _source=source,
+    _transform=transform,
+    _source_skeleton=lambda skeleton: _map_leaves(skeleton, strip_axis),
+    _length=length,
   )
   return _traced(mapped)
 
@@ -382,7 +410,29 @@ def _cond_node(branches: tuple[ConcreteFunction, ...], args: tuple[Expr, ...], o
   return Expr(ExprOp.COND, args, replace(type_, diff=diff), attrs={"branches": branches, "output": output}, lowering=common_lowering(*args))
 
 
-def cond[SO](selector: ExprLike, branches: tuple[_Callee[SO], ...], *operands: Any) -> SO:
+# fmt: off
+@overload
+def cond[SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[()], SO], ...]) -> SO: ...
+@overload
+def cond[A, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A], SO], ...], a: A, /) -> SO: ...
+@overload
+def cond[A, B, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A, B], SO], ...], a: A, b: B, /) -> SO: ...
+@overload
+def cond[A, B, C, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A, B, C], SO], ...], a: A, b: B, c: C, /) -> SO: ...
+@overload
+def cond[A, B, C, D, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A, B, C, D], SO], ...], a: A, b: B, c: C, d: D, /) -> SO: ...
+@overload
+def cond[A, B, C, D, E, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A, B, C, D, E], SO], ...], a: A, b: B, c: C, d: D, e: E, /) -> SO: ...
+@overload
+def cond[A, B, C, D, E, F, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A, B, C, D, E, F], SO], ...], a: A, b: B, c: C, d: D, e: E, f: F, /) -> SO: ...
+@overload
+def cond[A, B, C, D, E, F, G, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A, B, C, D, E, F, G], SO], ...], a: A, b: B, c: C, d: D, e: E, f: F, g: G, /) -> SO: ...
+@overload
+def cond[A, B, C, D, E, F, G, H, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A, B, C, D, E, F, G, H], SO], ...], a: A, b: B, c: C, d: D, e: E, f: F, g: G, h: H, /) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_DualCalleeOf[SO], ...], *operands: Any) -> SO: ...
+# fmt: on
+def cond(selector: ExprLike, branches: tuple[Any, ...], *operands: Any) -> Any:
   """Call the branch selected by a scalar boolean or integer, with ``operands`` as its inputs.
 
   False selects branch zero and True selects branch one. A boolean requires exactly two
@@ -415,6 +465,8 @@ def cond[SO](selector: ExprLike, branches: tuple[_Callee[SO], ...], *operands: A
       tuple(range(len(concrete[0].outputs)))
     ):
       raise ValueError("cond branches must have matching output structures")
+    if concrete and (found := clash(branch.output_spec.unflatten(branch.outputs), concrete[0].output_spec.unflatten(concrete[0].outputs))):
+      raise ValueError(f"cond branches must return one named tuple class, got {found}")
     if concrete and any(
       (out.shape, out.type.dtype, out.type.pattern) != (ref.shape, ref.type.dtype, ref.type.pattern)
       for out, ref in zip(branch.outputs, concrete[0].outputs, strict=True)
@@ -438,13 +490,13 @@ def _loop_node(callee: ConcreteFunction, cond: ConcreteFunction | None, args: tu
 
 def _map_leaves(item: Any, fn: Callable[[Any], Any]) -> Any:
   if isinstance(item, tuple):
-    return tuple(_map_leaves(part, fn) for part in item)
+    return like(item, (_map_leaves(part, fn) for part in tuple.__iter__(item)))
   return fn(item)
 
 
 def _dtype_holes(source: Function) -> Iterator[DType | None]:
   """The declared dtype of each flat input leaf of ``source``, or ``None`` where the call supplies it."""
-  if source.inputs is None:
+  if source.inputs is None or source.inputs.is_variadic:
     return repeat(None)
   return (None if _dtype_hole(decl) else TensorType(()).dtype if decl is None else decl.dtype for decl in source.inputs.decls)
 
@@ -501,7 +553,8 @@ def _loop(
     raise ValueError(f"{what}: max_trajectory must be non-negative")
   source = Function._from_instance(body) if isinstance(body, ConcreteFunction) else body
   holes = _dtype_holes(source)
-  inits = _hole_constants(init if isinstance(init, tuple) else (init,), holes)
+  several = isinstance(init, tuple) and not is_named_tuple(init)  # a named tuple is one carry
+  inits = _hole_constants(init if several else (init,), holes)
   leaves = [as_expr(leaf) for leaf in _leaves(inits)]
   step = (broadcast(Expr.const(np.int64(0))),) if index else ()
   if index:
@@ -526,22 +579,252 @@ def _loop(
   if max_trajectory is not None:
     attrs["max_trajectory"] = int(max_trajectory)
   args = (*leaves, *outers, *trips)
-  parts = callee.output_spec.parts if isinstance(callee.output_spec, _Tuple) else (callee.output_spec,)
+  parts = callee.output_spec.parts if isinstance(callee.output_spec, _Tuple) and callee.output_spec.cls is None else (callee.output_spec,)
   if sum(part.size for part in parts[: len(inits)]) != n_carry:
     parts = (callee.output_spec,)
   if sum(part.size for part in parts[: len(inits)]) != n_carry:
     raise ValueError(f"{what}: the body must return its {n_carry} carry leaves first")
+  carried = _Tuple(cast(_Tuple, callee.input_spec).parts[: len(inits)])
+  returned = _Tuple(tuple(parts[: len(inits)])).unflatten(tuple(range(n_carry)))
+  if returned != carried.unflatten(tuple(range(n_carry))) and (classes(returned), classes(carried.unflatten(tuple(range(n_carry))))) != (None, None):
+    raise ValueError(f"{what}: the body must return its carries in the structure it takes them")
+  if found := clash(carried.unflatten(tuple(range(n_carry))), returned):
+    raise ValueError(f"{what}: the body must return the named tuple class it carries, got {found}")
   n_ys = len(callee.outputs) - n_carry
   finals = tuple(_loop_node(callee, cond, args, attrs, i) for i in range(n_carry))
   ys = tuple(_stacked(_loop_node(callee, cond, args, attrs, n_carry + i), callee.outputs[n_carry + i], length) for i in range(n_ys))
-  carry = _Tuple(cast(_Tuple, callee.input_spec).parts[: len(inits)]).unflatten(finals)
+  carry = carried.unflatten(finals)
   stacked = _Tuple(tuple(parts[len(inits) :])).unflatten(ys)
-  return carry if isinstance(init, tuple) else carry[0], stacked, _loop_node(callee, cond, args, attrs, len(callee.results))
+  return carry if several else carry[0], stacked, _loop_node(callee, cond, args, attrs, len(callee.results))
+
+
+@overload
+def scan[S: _SymTree, Y1: _SymTree, *Ys](
+  body: Function[Symbolic[S], tuple[S, Y1, *Ys]],
+  init: S,
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[False] = False,
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, tuple[Y1, *Ys]]: ...
+
+
+@overload
+def scan[S: _SymTree, Y1: _SymTree, *Ys, *Xs](
+  body: Function[Symbolic[S, *Xs], tuple[S, Y1, *Ys]],
+  init: S,
+  xs: tuple[*Xs],
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[False] = False,
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, tuple[Y1, *Ys]]: ...
+
+
+@overload
+def scan[S: _SymTree, Y1: _SymTree, *Ys](
+  body: Function[Symbolic[S, Expr[Any]], tuple[S, Y1, *Ys]],
+  init: S,
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, tuple[Y1, *Ys]]: ...
+
+
+@overload
+def scan[S: _SymTree, Y1: _SymTree, *Ys, *Xs](
+  body: Function[Symbolic[S, Expr[Any], *Xs], tuple[S, Y1, *Ys]],
+  init: S,
+  xs: tuple[*Xs],
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, tuple[Y1, *Ys]]: ...
+
+
+@overload
+def scan[S: _SymTree](
+  body: Function[Symbolic[S], S],
+  init: S,
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[False] = False,
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, tuple[()]]: ...
+
+
+@overload
+def scan[S: _SymTree, *Xs](
+  body: Function[Symbolic[S, *Xs], S],
+  init: S,
+  xs: tuple[*Xs],
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[False] = False,
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, tuple[()]]: ...
+
+
+@overload
+def scan[S: _SymTree](
+  body: Function[Symbolic[S, Expr[Any]], S],
+  init: S,
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, tuple[()]]: ...
+
+
+@overload
+def scan[S: _SymTree, *Xs](
+  body: Function[Symbolic[S, Expr[Any], *Xs], S],
+  init: S,
+  xs: tuple[*Xs],
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, tuple[()]]: ...
+
+
+@overload
+def scan[C1: _SymTree, C2: _SymTree, Y1: _SymTree, *Ys](
+  body: Function[Symbolic[C1, C2], tuple[C1, C2, Y1, *Ys]],
+  init: tuple[C1, C2],
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[False] = False,
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], tuple[Y1, *Ys]]: ...
+
+
+@overload
+def scan[C1: _SymTree, C2: _SymTree, Y1: _SymTree, *Ys, *Xs](
+  body: Function[Symbolic[C1, C2, *Xs], tuple[C1, C2, Y1, *Ys]],
+  init: tuple[C1, C2],
+  xs: tuple[*Xs],
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[False] = False,
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], tuple[Y1, *Ys]]: ...
+
+
+@overload
+def scan[C1: _SymTree, C2: _SymTree, Y1: _SymTree, *Ys](
+  body: Function[Symbolic[C1, C2, Expr[Any]], tuple[C1, C2, Y1, *Ys]],
+  init: tuple[C1, C2],
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], tuple[Y1, *Ys]]: ...
+
+
+@overload
+def scan[C1: _SymTree, C2: _SymTree, Y1: _SymTree, *Ys, *Xs](
+  body: Function[Symbolic[C1, C2, Expr[Any], *Xs], tuple[C1, C2, Y1, *Ys]],
+  init: tuple[C1, C2],
+  xs: tuple[*Xs],
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], tuple[Y1, *Ys]]: ...
+
+
+@overload
+def scan[C1: _SymTree, C2: _SymTree](
+  body: Function[Symbolic[C1, C2], tuple[C1, C2]],
+  init: tuple[C1, C2],
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[False] = False,
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], tuple[()]]: ...
+
+
+@overload
+def scan[C1: _SymTree, C2: _SymTree, *Xs](
+  body: Function[Symbolic[C1, C2, *Xs], tuple[C1, C2]],
+  init: tuple[C1, C2],
+  xs: tuple[*Xs],
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[False] = False,
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], tuple[()]]: ...
+
+
+@overload
+def scan[C1: _SymTree, C2: _SymTree](
+  body: Function[Symbolic[C1, C2, Expr[Any]], tuple[C1, C2]],
+  init: tuple[C1, C2],
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], tuple[()]]: ...
+
+
+@overload
+def scan[C1: _SymTree, C2: _SymTree, *Xs](
+  body: Function[Symbolic[C1, C2, Expr[Any], *Xs], tuple[C1, C2]],
+  init: tuple[C1, C2],
+  xs: tuple[*Xs],
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], tuple[()]]: ...
 
 
 @overload
 def scan(
-  body: _Callee[Expr],
+  body: _DualCalleeOf[Expr],
   init: Expr,
   xs: tuple[Any, ...] = (),
   *,
@@ -555,7 +838,7 @@ def scan(
 
 @overload
 def scan[Y](
-  body: _Callee[tuple[Expr, Y]],
+  body: _DualCalleeOf[tuple[Expr, Y]],
   init: Expr,
   xs: tuple[Any, ...] = (),
   *,
@@ -569,7 +852,7 @@ def scan[Y](
 
 @overload
 def scan(
-  body: _Callee[Any],
+  body: _DualCallee,
   init: Any,
   xs: tuple[Any, ...] = (),
   *,
@@ -582,7 +865,7 @@ def scan(
 
 
 def scan(
-  body: _Callee[Any],
+  body: Any,
   init: Any,
   xs: tuple[Any, ...] = (),
   *,
@@ -594,13 +877,14 @@ def scan(
 ) -> tuple[Any, tuple[Any, ...]]:
   """Run ``body`` for ``length`` steps, threading a carry and stacking per-step outputs.
 
-  ``body`` takes one parameter per entry of ``init`` (one carry when ``init`` is not a tuple),
-  then the step number as an int64 scalar when ``index`` is true, then one parameter per entry of
-  ``xs``. It returns the new carries first, each with its input's shape and dtype, followed by
-  any per-step outputs. Each entry of ``xs`` is sliced per step as ``vmap`` slices its arguments:
-  a leading axis of ``length``, ``broadcast`` for a value shared by every step, or ``window``.
-  For a bare ``@sc.function(bare=True)`` body, carries and slices supply the input dtypes and sparse
-  patterns.
+  ``body`` takes one parameter per entry of ``init`` (one carry when ``init`` is not a plain
+  tuple, including a ``NamedTuple``), then the step number as an int64 scalar when ``index`` is
+  true, then one parameter per entry of ``xs``. It returns the new carries first, each with its
+  input's shape and dtype, followed by any per-step outputs. Each entry of ``xs`` is sliced per
+  step as ``vmap`` slices its arguments: a leading axis of ``length``, ``broadcast`` for a value
+  shared by every step, or ``window``.
+  For a body written with ``@sc.function(symbolic_only=True)`` or ``@sc.function(bare=True)``,
+  carries and slices supply open input shapes, dtypes and sparse patterns.
 
   Returns ``(carry, ys)``: the final carry, shaped like ``init``, and a tuple of the per-step
   outputs, each with a leading axis of ``length``. ``trip``, an int64 scalar, runs only the first
@@ -617,9 +901,113 @@ def scan(
 
 
 @overload
+def while_loop[S: _SymTree](
+  cond: Function[Symbolic[S], Expr[Any]],
+  body: Function[Symbolic[S], S],
+  init: S,
+  *,
+  max_iter: int,
+  params: tuple[()] = (),
+  index: Literal[False] = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, Expr]: ...
+
+
+@overload
+def while_loop[S: _SymTree, *Ps](
+  cond: Function[Symbolic[S, *Ps], Expr[Any]],
+  body: Function[Symbolic[S, *Ps], S],
+  init: S,
+  *,
+  max_iter: int,
+  params: tuple[*Ps],
+  index: Literal[False] = False,
+  max_trajectory: int | None = None,
+) -> tuple[S, Expr]: ...
+
+
+@overload
+def while_loop[S: _SymTree](
+  cond: Function[Symbolic[S, Expr[Any]], Expr[Any]],
+  body: Function[Symbolic[S, Expr[Any]], S],
+  init: S,
+  *,
+  max_iter: int,
+  params: tuple[()] = (),
+  index: Literal[True],
+  max_trajectory: int | None = None,
+) -> tuple[S, Expr]: ...
+
+
+@overload
+def while_loop[S: _SymTree, *Ps](
+  cond: Function[Symbolic[S, Expr[Any], *Ps], Expr[Any]],
+  body: Function[Symbolic[S, Expr[Any], *Ps], S],
+  init: S,
+  *,
+  max_iter: int,
+  params: tuple[*Ps],
+  index: Literal[True],
+  max_trajectory: int | None = None,
+) -> tuple[S, Expr]: ...
+
+
+@overload
+def while_loop[C1: _SymTree, C2: _SymTree](
+  cond: Function[Symbolic[C1, C2], Expr[Any]],
+  body: Function[Symbolic[C1, C2], tuple[C1, C2]],
+  init: tuple[C1, C2],
+  *,
+  max_iter: int,
+  params: tuple[()] = (),
+  index: Literal[False] = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], Expr]: ...
+
+
+@overload
+def while_loop[C1: _SymTree, C2: _SymTree, *Ps](
+  cond: Function[Symbolic[C1, C2, *Ps], Expr[Any]],
+  body: Function[Symbolic[C1, C2, *Ps], tuple[C1, C2]],
+  init: tuple[C1, C2],
+  *,
+  max_iter: int,
+  params: tuple[*Ps],
+  index: Literal[False] = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], Expr]: ...
+
+
+@overload
+def while_loop[C1: _SymTree, C2: _SymTree](
+  cond: Function[Symbolic[C1, C2, Expr[Any]], Expr[Any]],
+  body: Function[Symbolic[C1, C2, Expr[Any]], tuple[C1, C2]],
+  init: tuple[C1, C2],
+  *,
+  max_iter: int,
+  params: tuple[()] = (),
+  index: Literal[True],
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], Expr]: ...
+
+
+@overload
+def while_loop[C1: _SymTree, C2: _SymTree, *Ps](
+  cond: Function[Symbolic[C1, C2, Expr[Any], *Ps], Expr[Any]],
+  body: Function[Symbolic[C1, C2, Expr[Any], *Ps], tuple[C1, C2]],
+  init: tuple[C1, C2],
+  *,
+  max_iter: int,
+  params: tuple[*Ps],
+  index: Literal[True],
+  max_trajectory: int | None = None,
+) -> tuple[tuple[C1, C2], Expr]: ...
+
+
+@overload
 def while_loop(
-  cond: _Callee[Expr],
-  body: _Callee[Expr],
+  cond: _DualCalleeOf[Expr],
+  body: _DualCalleeOf[Expr],
   init: Expr,
   *,
   max_iter: int,
@@ -631,8 +1019,8 @@ def while_loop(
 
 @overload
 def while_loop(
-  cond: _Callee[Any],
-  body: _Callee[Any],
+  cond: _DualCallee,
+  body: _DualCallee,
   init: Any,
   *,
   max_iter: int,
@@ -643,8 +1031,8 @@ def while_loop(
 
 
 def while_loop(
-  cond: _Callee[Any],
-  body: _Callee[Any],
+  cond: Any,
+  body: Any,
   init: Any,
   *,
   max_iter: int,

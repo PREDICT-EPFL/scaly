@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import inspect
 import re
+import sys
 from types import FrameType
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import (
   TYPE_CHECKING,
   Annotated,
   Any,
-  Mapping,
   Protocol,
   TypeAliasType,
   cast,
@@ -23,10 +23,19 @@ from typing import (
 
 import numpy as np
 
-from ..ir.expr import Expr, Inv
+from ..ir.expr import Expr, Inv, is_named_tuple_type, reads_differently
 from ..ir.layout import Layout as BufferLayout
 from ..ir.types import TensorType, as_shape, dtypes
-from .spec import SparseArray, NumericalArray, _Spec, _Tuple, _Hole, _Leaf, _pattern_hole
+from .spec import (
+  SparseArray,
+  NumericalArray,
+  _Spec,
+  _Tuple,
+  _Variadic,
+  _Hole,
+  _Leaf,
+  _pattern_hole,
+)
 
 if TYPE_CHECKING:
   from typing_extensions import TypeForm
@@ -301,6 +310,61 @@ class Seeded[Parameters, Last]:
     __num__ = _SeededNum()
 
 
+if TYPE_CHECKING:
+  type _SymTree = Expr[Any] | tuple[_SymTree, ...]
+
+  class _SymEmit(Protocol):
+    def _emit(self) -> tuple[_SymTree, ...]: ...
+
+  # One case per width: a symbolic-only parameter list accepts Exprs, plain tuples and NamedTuples of them,
+  # and exposes no numerical interpretation.
+  # fmt: off
+  class _SymbolicSym:
+    @overload
+    def __get__(self, inst: Symbolic[()], owner: Any = None) -> Inv[tuple[()]]: ...
+    @overload
+    def __get__[A: _SymTree](self, inst: Symbolic[A], owner: Any = None) -> Inv[tuple[A]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree](self, inst: Symbolic[A, B], owner: Any = None) -> Inv[tuple[A, B]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree](self, inst: Symbolic[A, B, C], owner: Any = None) -> Inv[tuple[A, B, C]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree, D: _SymTree](self, inst: Symbolic[A, B, C, D], owner: Any = None) -> Inv[tuple[A, B, C, D]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree, D: _SymTree, E: _SymTree](self, inst: Symbolic[A, B, C, D, E], owner: Any = None) -> Inv[tuple[A, B, C, D, E]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree, D: _SymTree, E: _SymTree, F: _SymTree](self, inst: Symbolic[A, B, C, D, E, F], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree, D: _SymTree, E: _SymTree, F: _SymTree, G: _SymTree](self, inst: Symbolic[A, B, C, D, E, F, G], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree, D: _SymTree, E: _SymTree, F: _SymTree, G: _SymTree, H: _SymTree](self, inst: Symbolic[A, B, C, D, E, F, G, H], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G, H]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree, D: _SymTree, E: _SymTree, F: _SymTree, G: _SymTree, H: _SymTree, I: _SymTree](self, inst: Symbolic[A, B, C, D, E, F, G, H, I], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G, H, I]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree, D: _SymTree, E: _SymTree, F: _SymTree, G: _SymTree, H: _SymTree, I: _SymTree, J: _SymTree](self, inst: Symbolic[A, B, C, D, E, F, G, H, I, J], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G, H, I, J]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree, D: _SymTree, E: _SymTree, F: _SymTree, G: _SymTree, H: _SymTree, I: _SymTree, J: _SymTree, K: _SymTree](self, inst: Symbolic[A, B, C, D, E, F, G, H, I, J, K], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G, H, I, J, K]]: ...
+    @overload
+    def __get__[A: _SymTree, B: _SymTree, C: _SymTree, D: _SymTree, E: _SymTree, F: _SymTree, G: _SymTree, H: _SymTree, I: _SymTree, J: _SymTree, K: _SymTree, L: _SymTree](self, inst: Symbolic[A, B, C, D, E, F, G, H, I, J, K, L], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G, H, I, J, K, L]]: ...
+    @overload
+    def __get__(self, inst: _SymEmit, owner: Any = None) -> Inv[tuple[_SymTree, ...]]: ...
+    @overload
+    def __get__(self, inst: object, owner: Any = None) -> _Invalid: ...
+    def __get__(self, inst: Any, owner: Any = None) -> Any: ...
+  # fmt: on
+
+
+class Symbolic[*Ts]:
+  """The parameter list of a ``@sc.function(symbolic_only=True)`` declaration."""
+
+  if TYPE_CHECKING:
+
+    def _accept(self, *args: *Ts) -> None: ...
+    def _emit(self) -> tuple[*Ts]: ...
+
+    __sym__ = _SymbolicSym()
+
+
 def tup[*Ts](*items: *Ts) -> Tup[*Ts]:
   """Return ``items`` as the tuple a body annotated ``-> Tup[...]`` returns."""
   return cast(Tup[*Ts], items)
@@ -325,12 +389,30 @@ def _alias_name(alias: TypeAliasType) -> str:
   return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", alias.__name__).lower()
 
 
-def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, output: bool) -> _Spec:
+def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, output: bool, *, symbolic_only: bool = False) -> _Spec:
+  if symbolic_only and annotation is Expr:
+    label = None
+    layout: Layout | None = None
+    for item in metadata:
+      if isinstance(item, Layout):
+        if layout is not None:
+          raise TypeError(f"{what}: multiple layouts for {name!r}")
+        layout = item
+      elif isinstance(item, str):
+        label = item
+      else:
+        raise TypeError(f"{what}: {name!r} has unsupported metadata {item!r}; use a name or a Layout with sc.Expr")
+    order = layout.order if layout else "csr"
+    return _Leaf(label or name, _Hole(shape_hole=True, dtype_hole=True, pattern_hole=True), layout=order)
   if get_origin(annotation) is not Expr:
     target = "the return value" if output else repr(name)
     if get_origin(annotation) is tuple or annotation is tuple:
       raise TypeError(f"{what}: annotate {target} with sc.Tup[...] instead of tuple[...]")
-    hint = " Use @sc.function(bare=True) to ignore annotations on a function." if annotation is Expr else ""
+    hint = (
+      " Use @sc.function(symbolic_only=True) for symbolic-only functions or @sc.function(bare=True) to ignore annotations."
+      if annotation is Expr
+      else ""
+    )
     raise TypeError(f"{what}: annotate {target} with a tensor type such as sc.Vector3d or sc.AnyTensor, got {annotation!r}.{hint}")
   (storage,) = get_args(annotation)
   storage = _unalias(storage)
@@ -385,10 +467,79 @@ def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, outp
       decl = TensorType(dims, template.dtype) if template is not None else TensorType(dims)
   if dense and decl is not None and (decl.pattern is not None or _pattern_hole(decl)):
     raise TypeError(f"{what}: {name!r} is sparse; annotate it with sc.SparseTensor or sc.AnyTensor")
+  if symbolic_only and order is None and (_pattern_hole(decl) or (decl is not None and decl.pattern is not None)):
+    order = "csr"
   return _Leaf(name, decl, layout=order)
 
 
-def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, offset: int | None = 0, in_struct: bool = False) -> _Spec:
+def _read_named(
+  cls: Any,
+  metadata: tuple[Any, ...],
+  name: str,
+  what: str,
+  *,
+  output: bool,
+  top: bool,
+  localns: Mapping[str, Any] | None,
+  localns_owner: str | None,
+) -> _Spec:
+  """Read a ``NamedTuple`` class in a symbolic-only signature: one leaf or nested group per field."""
+  label = None
+  for item in metadata:
+    if item is CStruct:
+      raise TypeError(f"{what}: symbolic-only functions do not export C structs; use sc.Tup with sc.CStruct on @sc.function")
+    if isinstance(item, str) and item:
+      label = item
+    else:
+      raise TypeError(f"{what}: a NamedTuple accepts only a nonempty name in Annotated")
+  if not cls._fields:
+    raise TypeError(f"{what}: {cls.__name__} has no fields")
+  if getattr(cls, "_field_defaults", None):
+    raise TypeError(f"{what}: {cls.__name__} gives defaults to {tuple(cls._field_defaults)}; fields of a NamedTuple in a signature have none")
+  if overridden := reads_differently(cls):
+    raise TypeError(f"{what}: {cls.__name__} overrides {overridden}; a NamedTuple in a signature keeps the tuple's own")
+  module = sys.modules.get(cls.__module__)
+  globalns = vars(module) if module is not None else None
+  cls_owner = cls.__qualname__.rpartition(".")[0]
+  use_locals = localns is not None and "<locals>" in cls.__qualname__ and localns_owner is not None and cls_owner == localns_owner
+  try:
+    hints = get_type_hints(cls, globalns=globalns, localns=dict(localns) if use_locals else None, include_extras=True)
+  except NameError as exc:
+    raise TypeError(f"{what}: cannot resolve annotation {exc.name!r} of {cls.__name__}; define it in the same scope or at module level") from exc
+  if set(hints) != set(cls._fields):
+    raise TypeError(f"{what}: declare {cls.__name__} with one symbolic annotation per field, as in 'class {cls.__name__}(NamedTuple): x: sc.Expr'")
+  prefix = "" if top and label is None else f"{label or name}_"
+  parts = []
+  for field in cls._fields:
+    try:
+      part = _read_spec(
+        hints[field],
+        prefix + field,
+        what,
+        output=output,
+        offset=None,
+        symbolic_only=True,
+        localns=localns,
+        localns_owner=localns_owner,
+      )
+    except TypeError as exc:
+      raise TypeError(f"{exc} (field {field!r} of {cls.__name__})") from None
+    parts.append(part)
+  return _Tuple(tuple(parts), parameter=label or ("result" if output else name), cls=cls)
+
+
+def _read_spec(
+  annotation: Any,
+  name: str,
+  what: str,
+  *,
+  output: bool = False,
+  offset: int | None = 0,
+  in_struct: bool = False,
+  symbolic_only: bool = False,
+  localns: Mapping[str, Any] | None = None,
+  localns_owner: str | None = None,
+) -> _Spec:
   alias = None
   metadata: tuple[Any, ...] = ()
   seen: set[TypeAliasType] = set()
@@ -403,6 +554,54 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
       if isinstance(item, str) and item in _LAYOUT_NAMES:
         raise TypeError(f"{what}: use sc.{_LAYOUT_NAMES[item]} for layout {item!r}, without quotes")
     metadata = (*rest, *metadata)
+  if is_named_tuple_type(annotation):
+    if not symbolic_only:
+      raise TypeError(f"{what}: NamedTuple {annotation.__name__!r} is symbolic-only; use @sc.function(symbolic_only=True) or sc.Tup[...]")
+    return _read_named(
+      annotation,
+      metadata,
+      name,
+      what,
+      output=output,
+      top=output and offset == 0 and name == what,
+      localns=localns,
+      localns_owner=localns_owner,
+    )
+  if symbolic_only and (get_origin(annotation) is tuple or annotation is tuple):
+    target = "the return value" if output else repr(name)
+    label = None
+    for item in metadata:
+      if isinstance(item, str) and item:
+        label = item
+      else:
+        raise TypeError(f"{what}: a tuple in a symbolic-only function accepts only a nonempty name in Annotated")
+    if annotation is tuple:
+      raise TypeError(f"{what}: annotate tuple elements for {target}, e.g. tuple[sc.Expr, sc.Expr] or tuple[sc.Expr, ...]")
+    items = get_args(annotation)
+    if items == ((),):
+      return _Tuple((), parameter=label or ("result" if output else name))
+    if len(items) == 2 and items[1] is Ellipsis:
+      elem = items[0]
+      prefix = label or ("out" if output and offset == 0 and name == what else name)
+      # Validate the element annotation at decoration time.
+      _read_spec(elem, f"{prefix}_0", what, output=output, offset=None, symbolic_only=True, localns=localns, localns_owner=localns_owner)
+      return _Variadic(
+        lambda child: _read_spec(elem, child, what, output=output, offset=None, symbolic_only=True, localns=localns, localns_owner=localns_owner),
+        prefix,
+        parameter=label or ("result" if output else name),
+      )
+    if label:
+      offset = None
+    parts = []
+    for i, item in enumerate(items):
+      child = str(i) if label else (name if len(items) == 1 else f"out{offset}") if output and offset is not None else f"{name}_{i}"
+      part = _read_spec(item, child, what, output=output, offset=offset, symbolic_only=True, localns=localns, localns_owner=localns_owner)
+      parts.append(part)
+      if offset is not None:
+        offset = None if part.is_variadic else offset + part.size
+    if label:
+      parts = [part.relabel(label + "_") for part in parts]
+    return _Tuple(tuple(parts), parameter=label or ("result" if output else name))
   if get_origin(annotation) is Tup or annotation is Tup:
     label = None
     grouped = False
@@ -413,6 +612,8 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
         label = item
       else:
         raise TypeError(f"{what}: a Tup accepts a nonempty name and one CStruct marker")
+    if symbolic_only and grouped:
+      raise TypeError(f"{what}: symbolic-only functions do not export C structs; use sc.Tup with sc.CStruct on @sc.function")
     items = get_args(annotation)
     if not items:
       raise TypeError(f"{what}: {name!r} is an empty Tup")
@@ -424,7 +625,17 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
     fields = []
     for i, item in enumerate(items):
       child = str(i) if label else (name if len(items) == 1 else f"out{offset}") if output and offset is not None else f"{name}_{i}"
-      part = _read_spec(item, child, what, output=output, offset=offset, in_struct=grouped or in_struct)
+      part = _read_spec(
+        item,
+        child,
+        what,
+        output=output,
+        offset=offset,
+        in_struct=grouped or in_struct,
+        symbolic_only=symbolic_only,
+        localns=localns,
+        localns_owner=localns_owner,
+      )
       if grouped or in_struct:
         if isinstance(part, _Tuple):
           fields.extend((part.struct,) if part.struct else part.fields)
@@ -436,13 +647,13 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
           fields.append(f"item{i}")
       parts.append(part)
       if offset is not None:
-        offset += part.size
+        offset = None if part.is_variadic else offset + part.size
     if label:
       parts = [part.relabel(label + "_") for part in parts]
     return _Tuple(
       tuple(parts), struct=(alias or label or name) if grouped else None, parameter=label or ("result" if output else name), fields=tuple(fields)
     )
-  return _leaf(annotation, metadata, name, what, output)
+  return _leaf(annotation, metadata, name, what, output, symbolic_only=symbolic_only)
 
 
 def annotation_scope(frame: FrameType) -> Callable[[Callable[..., Any]], Mapping[str, Any]]:
@@ -461,7 +672,7 @@ def annotation_scope(frame: FrameType) -> Callable[[Callable[..., Any]], Mapping
   return scope
 
 
-def signature(fn: Callable[..., Any], name: str, localns: Mapping[str, Any]) -> tuple[tuple[_Spec, ...], Any] | None:
+def signature(fn: Callable[..., Any], name: str, localns: Mapping[str, Any], *, symbolic_only: bool = False) -> tuple[tuple[_Spec, ...], Any] | None:
   """Read positional inputs, leaving the return annotation to the respective decorator."""
   parameters = inspect.signature(fn).parameters
   try:
@@ -470,22 +681,27 @@ def signature(fn: Callable[..., Any], name: str, localns: Mapping[str, Any]) -> 
     raise TypeError(f"{name}: cannot resolve annotation {exc.name!r}; define it in the decorating scope or at module level") from exc
   if not hints:
     return None
-  if len(parameters) > 8:
+  if not symbolic_only and len(parameters) > 8:
     raise TypeError(f"{name}: annotated functions take at most 8 parameters; nest more in Tup")
+  owner = getattr(fn, "__qualname__", "").rpartition(".")[0] if localns else None
   specs = []
   for parameter in parameters.values():
     if parameter.kind not in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD) or parameter.default is not parameter.empty:
       raise TypeError(f"{name}: parameter {parameter.name!r} must be positional and have no default")
     if parameter.name not in hints:
       raise TypeError(f"{name}: parameter {parameter.name!r} needs an annotation")
-    specs.append(_read_spec(hints[parameter.name], parameter.name, name))
+    specs.append(_read_spec(hints[parameter.name], parameter.name, name, symbolic_only=symbolic_only, localns=localns, localns_owner=owner))
   return tuple(specs), hints.get("return")
 
 
-def declarations(fn: Callable[..., Any], name: str, localns: Mapping[str, Any]) -> tuple[_Spec, _Spec | None] | None:
+def declarations(fn: Callable[..., Any], name: str, localns: Mapping[str, Any], *, symbolic_only: bool = False) -> tuple[_Spec, _Spec | None] | None:
   """Build the function specs. A missing return annotation leaves outputs to tracing."""
-  declared = signature(fn, name, localns)
+  declared = signature(fn, name, localns, symbolic_only=symbolic_only)
   if declared is None:
     return None
   inputs, result = declared
-  return _Tuple(inputs), None if result is None else _read_spec(result, name, name, output=True)
+  owner = getattr(fn, "__qualname__", "").rpartition(".")[0] if localns else None
+  return (
+    _Tuple(inputs),
+    None if result is None else _read_spec(result, name, name, output=True, symbolic_only=symbolic_only, localns=localns, localns_owner=owner),
+  )
