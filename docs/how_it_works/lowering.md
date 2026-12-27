@@ -192,13 +192,15 @@ prog.module {
 `schedule` groups the rows four at a time, which lets the C compiler keep the
 four partial sums in one or two vector registers. With more rows, a loop with a
 step of four would go around them. The body of a loop known to take a single step
-is written without the loop, so the four rows here stand on their own. The four sums read the same column of
-`b`, so each of its entries is loaded once for all of them.
+is written without the loop, so the four rows here stand on their own. The four
+sums read the same column of `b`, so each of its entries is loaded once for all
+of them.
 
-Eight or more outputs whose reads are contiguous, such as a row of `a @ b` with
-eight columns, run in vector lanes instead. The loop then fills two or four
-registers side by side. With a single register, every addition would wait for
-the one before it.
+Outputs that lie next to each other and read their operands in the same order,
+such as a row of `a @ b`, run in vector lanes instead. With a single register,
+every addition would wait for the one before it, so a group fills four: sixteen
+columns of one row, eight columns of two rows, or four columns of four rows. A
+4 x 4 product is then one loop over its terms.
 
 When a value read in part must still be stored, its buffer holds only what is
 asked for. An elementwise value with several axes is stored over the smallest
@@ -659,7 +661,9 @@ entries, or still holds a call.
 
 A long sum is vectorized too. It keeps one partial sum per lane and adds the
 partial sums at the end, so it adds its terms in another order than the
-`vector_width=1` loop does.
+`vector_width=1` loop does. When four such sums run side by side, as the
+rows of a Cholesky factorization do, each one keeps its partial sums in
+registers of its own.
 
 ## C preparation
 
