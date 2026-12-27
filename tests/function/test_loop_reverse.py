@@ -513,3 +513,22 @@ def test_selected_carries_reverse_matches_unrolled_at_singular_partials(hint, sp
   program = render_c_module(fn).program
   carried = any(node.op == ProgramOp.RANGE and node.attrs.get("carried") for node in walk_program(program))
   assert carried == (hint == "block")
+
+
+@pytest.mark.parametrize(("length", "limit", "reverse"), [(15, 30, False), (32, 63, False), (32, 64, True)])
+def test_wide_sparse_jacobian_respects_scan_trajectory_limit(length, limit, reverse):
+  from scaly.ir.expr import ExprOp, topo
+
+  @sc.function
+  def step(c: sc.Vector2d, u: sc.Scalar64):
+    return (0.25 * c + u).sin()
+
+  u = sc.sym("wide_scan_u", length)
+  final, _ = sc.scan(step, sc.const([0.2, 0.4]), (u,), length=u.size, max_trajectory=limit)
+  jac = sc.sparse_jacobian(final, u)
+  assert any(node.op == ExprOp.LOOP and node.attrs["reverse"] for node in topo((jac,))) == reverse
+
+  reference = sc.jacobian(final, u)
+  point = np.linspace(-0.2, 0.6, u.size)
+  actual, expected = evaluate([u], [sc.to_dense(jac), reference], [point])
+  np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)

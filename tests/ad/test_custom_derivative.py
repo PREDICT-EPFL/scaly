@@ -914,3 +914,38 @@ def test_a_solver_oracle_with_rules_keeps_the_signature_its_solver_calls() -> No
   result, residual = outer(*values)
   np.testing.assert_allclose(result, np.zeros(2), atol=1e-5)
   np.testing.assert_array_equal(residual, values[0])
+
+
+@pytest.mark.parametrize("mode", ["forward", "reverse"])
+def test_wide_sparse_jacobian_preserves_custom_rule_selection(mode):
+  n = 32
+  leaf = Annotated[sc.VectorXd, n]
+
+  @sc.function
+  def total(x: leaf):
+    return sc.sumsqr(x)
+
+  @sc.function(bare=True)
+  def push(x, dx):
+    return (3 * x * dx).sum()
+
+  @sc.function(bare=True)
+  def save(x):
+    return sc.sumsqr(x), x
+
+  @sc.function(bare=True)
+  def pull(x, dy):
+    return 3 * x * dy
+
+  custom = sc.custom_derivative(total, jvp=push) if mode == "forward" else sc.custom_derivative(total, fwd=save, bwd=pull)
+
+  @sc.function(f"wide_custom_{mode}")
+  def wrapped(x: leaf):
+    return sc.stack([custom(x), total(x.sin())])
+
+  point = np.linspace(-0.5, 0.9, n)
+  jac = sc.sparse_jacobian(wrapped)(point)
+  assert not isinstance(jac, np.ndarray)
+  numerical = jac.toarray()
+  np.testing.assert_allclose(numerical, sc.jacobian(wrapped)(point))
+  np.testing.assert_allclose(numerical[0], (3 if mode == "forward" else 2) * point)

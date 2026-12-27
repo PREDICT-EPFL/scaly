@@ -18,6 +18,7 @@ from ..passes.expr import cse, simplify, simplify_cse_fixpoint
 from .derivatives import gradient, jacobian
 from .calls import _call_jvp_many_const_function, map_window
 from .forward import _pushforward, jvp_many
+from .reverse import vjp
 from .sparsity import (
   _callee_mask,
   _check_wrt,
@@ -30,11 +31,14 @@ from .sparsity import (
   jacobian_sparsity,
   star_coloring,
 )
+from ..ir.expr import where
 from ..ir.types import SparsityPattern, stored_indices
 
 
 Triangle = Literal["full", "lower", "upper"]
 _TRIANGLES: tuple[Triangle, ...] = ("full", "lower", "upper")
+_MAX_REVERSE_ROWS = 4
+_REVERSE_DIRECTION_RATIO = 8
 
 
 def _validate_triangle(triangle: object) -> Triangle:
@@ -119,14 +123,14 @@ def sparse_jacobian_colored(expr: Expr, wrt: Expr) -> Expr:
   return _colored(expr, wrt).leaf()
 
 
-def _can_reverse_jacobian(expr: Expr) -> bool:
-  return not any(callees_of(node) or node.op == ExprOp.MATMUL or _changes_float_dtype(node) for node in topo((expr,)))
-
-
-def _colored(expr: Expr, wrt: Expr) -> _Compact:
+def _colored(expr: Expr, wrt: Expr, *, mixed: bool = False) -> _Compact:
   _check_wrt(wrt)
   expr = cse(expr)
   sparsity = jacobian_sparsity(expr, wrt)
+  if mixed and sparsity.nnz and wrt.type.storage_size >= _REVERSE_DIRECTION_RATIO:
+    result = _mixed_jacobian(expr, wrt, sparsity)
+    if result is not None:
+      return result
   coloring_pattern = (
     SparsityPattern(sparsity.shape[:1] + (wrt.type.storage_size,), sparsity.rows, tuple(map(int, _stored_slots(wrt.type, np.asarray(sparsity.cols)))))
     if wrt.type.pattern is not None
@@ -134,6 +138,87 @@ def _colored(expr: Expr, wrt: Expr) -> _Compact:
   )
   colors = column_coloring(coloring_pattern)
   return _sparse_jacobian_colored(expr, wrt, sparsity, colors)
+
+
+def _can_reverse_jacobian(expr: Expr) -> bool:
+  pending = [expr]
+  seen: set[int] = set()
+  while pending:
+    root = pending.pop()
+    if root.id in seen:
+      continue
+    for node in topo((root,)):
+      if node.id in seen:
+        continue
+      seen.add(node.id)
+      # These rules can drop cotangent activity. Custom rules can also differ by direction.
+      if node.op in {ExprOp.COND, ExprOp.EXTERN} or (node.op == ExprOp.MATMUL and all(arg.type.pattern is None for arg in node.args)):
+        return False
+      if not callees_of(node):
+        continue
+      callee = node.attrs["callee"]
+      if callee.rules is not None:
+        return False
+      if node.op == ExprOp.LOOP and (limit := node.attrs.get("max_trajectory")) is not None:
+        if node.attrs["length"] * sum(inp.type.storage_size for inp in callee.inputs[: node.attrs["n_carry"]]) > limit:
+          return False
+      pending.extend(callee.results)
+  return True
+
+
+def _mixed_jacobian(expr: Expr, wrt: Expr, sparsity: SparsityPattern) -> _Compact | None:
+  rows, cols = np.asarray(sparsity.rows, dtype=np.int64), np.asarray(sparsity.cols, dtype=np.int64)
+  used_rows, row_ids, lengths = np.unique(rows, return_inverse=True, return_counts=True)
+  n = min(_MAX_REVERSE_ROWS + 1, len(lengths))
+  longest = np.argpartition(lengths, -n)[-n:]
+  longest = longest[np.argsort(-lengths[longest])]
+  degrees = lengths[longest]
+  if len(lengths) <= _MAX_REVERSE_ROWS:
+    degrees = np.append(degrees, 0)
+  for k, remaining in enumerate(degrees[1:], 1):
+    if degrees[0] >= _REVERSE_DIRECTION_RATIO * (k + remaining):
+      break
+  else:
+    return None
+
+  hot = np.isin(row_ids, longest[:k])
+  storage_cols = _stored_slots(wrt.type, cols)
+  cold_cols = storage_cols[~hot]
+  if cold_cols.size:
+    # Each remaining row of length d adds at most d - 1 conflicts to each of its columns.
+    conflicts = np.bincount(cold_cols, weights=lengths[row_ids[~hot]] - 1)
+    if degrees[0] < _REVERSE_DIRECTION_RATIO * (k + 1 + conflicts.max()):
+      return None
+  if not _can_reverse_jacobian(expr):
+    return None
+
+  active_rows = np.sort(used_rows[longest[:k]])
+  hot_rows = np.searchsorted(active_rows, rows[hot])
+  width = wrt.type.storage_size
+  transposed = SparsityPattern((width, k), tuple(map(int, storage_cols[hot])), tuple(map(int, hot_rows)))
+  row_colors = np.asarray(column_coloring(transposed))
+  result = stored_values(expr)
+  row_slots = _stored_slots(expr.type, active_rows)
+  ones = Expr.const(np.ones(result.shape, dtype=result.type.dtype.numpy()), dtype=result.type.dtype)
+  zeros = Expr.const(np.zeros(result.shape, dtype=result.type.dtype.numpy()), dtype=result.type.dtype)
+  sweeps = []
+  for color in range(int(row_colors.max()) + 1):
+    active = np.zeros(result.size, dtype=bool)
+    active[row_slots[row_colors == color]] = True
+    seed = where(Expr.const(active.reshape(result.shape)), ones, zeros)
+    sweeps.append(stored_values(vjp((result,), (wrt,), (seed,))[0]).ravel())
+  compressed = concat(sweeps)
+  slots = row_colors[hot_rows] * width + storage_cols[hot]
+  hot_values = simplify_cse_fixpoint(gather(compressed, slots))
+  reverse_rows, reverse_cols = tuple(map(int, rows[hot])), tuple(map(int, cols[hot]))
+  if not cold_cols.size:
+    return _Compact(sparsity, hot_values, 0, compressed, slots)
+
+  cold = SparsityPattern(sparsity.shape, tuple(map(int, rows[~hot])), tuple(map(int, cols[~hot])))
+  cold_pattern = SparsityPattern((sparsity.shape[0], width), cold.rows, tuple(map(int, cold_cols)))
+  forward = _sparse_jacobian_colored(expr, wrt, cold, column_coloring(cold_pattern))
+  pattern = SparsityPattern(sparsity.shape, cold.rows + reverse_rows, cold.cols + reverse_cols)
+  return _Compact(pattern, concat([forward.values, hot_values]), forward.coloring_width)
 
 
 def _sparse_jacobian_colored(
@@ -202,7 +287,7 @@ def sparse_jacobian(expr: Expr, wrt: Expr) -> Expr:
   Takes the structured path when ``expr`` is a mapped loop (or a concatenation of them) over
   ``wrt`` or a constant gather of it. It colors the callee's small local pattern instead of the
   whole matrix, so the cost tracks the callee rather than the iteration count. Otherwise falls back
-  to coloring the global pattern.
+  to coloring the global pattern, with reverse sweeps for a few dominant rows when they cut the number of directions.
   """
   return _sparse_jacobian(expr, wrt).leaf()
 
@@ -212,7 +297,7 @@ def _sparse_jacobian(expr: Expr, wrt: Expr) -> _Compact:
   structured = _sparse_jacobian_structured(expr, wrt)
   if structured is not None:
     return structured
-  return _colored(expr, wrt)
+  return _colored(expr, wrt, mixed=True)
 
 
 def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
@@ -235,8 +320,8 @@ def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
   for piece, row_offset in pieces:
     if is_map(piece):
       sj = _sparse_jacobian_vmap(piece, wrt)
-    elif piece.op == ExprOp.RESHAPE and piece.args[0].shape == () and wrt.type.storage_size >= 8:
-      sj = _sparse_jacobian_scalar(piece.args[0], wrt)
+    elif piece.op == ExprOp.RESHAPE and piece.args[0].shape == ():
+      sj = _colored(piece.args[0], wrt, mixed=True)
     else:
       sj = _colored(piece, wrt)
     if sj.coloring_width is not None:
@@ -255,17 +340,6 @@ def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
   flat = [a for v in global_values for a in (v.args if v.op == ExprOp.CONCAT and v.attrs.get("axis", 0) == 0 else (v,))]
   values = flat[0] if len(flat) == 1 else concat(flat, axis=0)
   return _Compact(sparsity, simplify_cse_fixpoint(values), coloring_width)
-
-
-def _sparse_jacobian_scalar(expr: Expr, wrt: Expr) -> _Compact:
-  if not _can_reverse_jacobian(expr):
-    return _colored(expr, wrt)
-  sparsity = jacobian_sparsity(expr, wrt)
-  if not sparsity.nnz:
-    return _sparse_jacobian_colored(expr, wrt, sparsity, ())
-  cols = _stored_slots(wrt.type, np.asarray(sparsity.cols, dtype=np.int64))
-  values = gather(stored_values(gradient(expr, wrt)), cols)
-  return _Compact(sparsity, values, 0)
 
 
 def _split_axis0_pieces(expr: Expr) -> list[tuple[Expr, int]] | None:

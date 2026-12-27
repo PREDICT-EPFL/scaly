@@ -218,8 +218,9 @@ A sparse Jacobian shows how passes compose. Asking for one runs, in order:
 1. **Sparsity analysis.** Walks the expression graph and tracks which input elements each output
    element can depend on. No numbers and no derivatives are involved, and the result is the
    structural pattern of the Jacobian.
-2. **Coloring.** Groups the pattern's columns so that each group can share one forward-mode
-   direction. This works on the pattern alone.
+2. **Coloring.** Groups columns so each group can share one forward-mode direction. If a few
+   rows would force many more directions, Scaly can group those rows for reverse sweeps and
+   color the remaining columns for forward mode.
 3. **Differentiation.** Applies the chain rule node by node for each direction, building new
    expression nodes, then gathers the compressed results into an array of nonzero values. The
    result is a new `Function` whose output carries the pattern.

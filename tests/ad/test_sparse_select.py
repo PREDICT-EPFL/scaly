@@ -360,3 +360,52 @@ def test_sparse_select_masks_singular_dense_operands_and_pack_input(path):
     c = np.asarray(condition)
     reference = finite_difference(lambda v: loss(v, c), point).reshape(point.shape)
     np.testing.assert_allclose(np.asarray(grad(point, c)), reference, atol=1e-7, rtol=1e-7)
+
+
+@pytest.mark.parametrize("layout", ["csr", "csc"])
+def test_wide_sparse_jacobian_uses_stored_coordinates_and_masks(monkeypatch, layout):
+  from scaly.ad import sparse as ad_sparse
+
+  n = 26
+  input_pattern = CanonicalPattern((n, 2), tuple(range(n)), tuple(i % 2 for i in range(n)))
+  output_pattern = CanonicalPattern((n, 3), tuple(range(n)), tuple((i + 1) % 3 for i in range(n)))
+
+  @sc.function(f"wide_sparse_masks_{layout}")
+  def outputs(x: Annotated[sc.AnyTensor, sc.TensorType(input_pattern.shape, pattern=input_pattern), sc.Layout(layout)]):
+    z = sc.values(x)[1:-1]
+    bounded = sc.where(z > 0, z.sqrt(), 0.0).sum()
+    return sc.pack(sc.concat([bounded.reshape((1,)), z[::-1].sin(), sc.const([0.0])]), output_pattern)
+
+  color = ad_sparse.column_coloring
+
+  def count_directions(pattern):
+    colors = color(pattern)
+    assert max(colors, default=-1) < 2
+    return colors
+
+  monkeypatch.setattr(ad_sparse, "column_coloring", count_directions)
+  point = np.linspace(-1.0, 1.0, n)
+  x = sparse.coo_array((point, (input_pattern.rows, input_pattern.cols)), shape=input_pattern.shape)
+  jac = sc.sparse_jacobian(outputs, layout=sc.Layout(layout))
+  result = jac(x)
+  assert isinstance(result, sparse.csr_array | sparse.csc_array)
+  assert result.format == layout
+  reference = sc.jacobian(outputs)(x)
+  numerical = result.toarray()
+  np.testing.assert_allclose(numerical, reference, rtol=1e-12, atol=1e-12)
+  stored = np.ravel_multi_index((input_pattern.rows, input_pattern.cols), input_pattern.shape)
+  out_row = output_pattern.cols[0]
+  interior = point[1:-1]
+  active = interior > 0
+  expected = np.zeros(n - 2)
+  expected[active] = 0.5 / np.sqrt(interior[active])
+  np.testing.assert_allclose(numerical[out_row, stored[1:-1]], expected)
+
+  @sc.function(f"wide_sparse_masks_loss_{layout}")
+  def loss(a: Annotated[sc.AnyTensor, sc.TensorType(input_pattern.shape, pattern=input_pattern), sc.Layout(layout)]):
+    return sc.values(jac(a)).sum()
+
+  grad = sparse.coo_array(sc.gradient(loss)(x)).toarray().ravel()[stored]
+  expected_grad = -np.sin(interior)
+  expected_grad[active] -= 0.25 / interior[active] ** 1.5
+  np.testing.assert_allclose(grad, np.pad(expected_grad, 1), rtol=1e-12, atol=1e-12)
