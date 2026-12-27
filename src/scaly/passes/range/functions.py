@@ -13,7 +13,7 @@ from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp
 from ...ir.types import DType, dtypes
 from ...utils.names import NameScope
-from ..expr import cse_many, simplify
+from ..expr import cse_many, fuse_scatter_adds, simplify
 
 
 ExprObserver = Callable[[str, ConcreteFunction], None]
@@ -42,6 +42,7 @@ def _normalize_function(fun: ConcreteFunction, *, residuals: bool = False) -> Co
     if all(new is old for new, old in zip(normalized, outputs, strict=True)):
       break
     outputs = normalized
+  outputs = fuse_scatter_adds(outputs)
   if len(outputs) == len(fun.outputs):
     return fun._replace(outputs=outputs, rules=None)
   extra = len(outputs) - len(fun.outputs)

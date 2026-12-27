@@ -13,6 +13,7 @@ from scaly.function.model import as_concrete
 import scaly as sc
 from typing_extensions import TypeForm
 from scaly.ir.types import Lowering
+from scaly.passes.expr import fuse_scatter_adds
 
 
 @pytest.mark.parametrize("dense_first", [False, True])
@@ -31,6 +32,23 @@ def test_small_constant_scatter_still_folds() -> None:
   folded = sc.simplify(_scatter_zero(values, [0, 1, 4, 4], (6,)))
   assert folded.op == sc.ExprOp.CONST
   np.testing.assert_array_equal(folded.value, [2.0, 1.0, 0.0, 0.0, 2.0, 0.0])
+
+
+def test_scatter_add_fuses_only_an_unshared_scatter_with_one_update_per_entry() -> None:
+  total, value = sc.sym("total", 8), sc.sym("value", ())
+  index = sc.sym("index", (), dtype=sc.dtypes.int64)
+  update = _scatter_zero(value, index, total.shape, mode="fill")
+  result = total + update
+  assert fuse_scatter_adds((result,)) == (sc.scatter(total, index, value, mode="fill"),)
+  assert fuse_scatter_adds((result, update)) == (result, update)
+
+  repeated = _scatter_zero(sc.stack([value, value]), sc.stack([index, index]), total.shape)
+  result = total + repeated
+  assert fuse_scatter_adds((result,)) == (result,)
+
+  printed = sc.print("base {}", sc.const(np.zeros(total.shape)))
+  result = total + sc.scatter(printed, index, value)
+  assert fuse_scatter_adds((result,)) == (result,)
 
 
 def test_cse_merges_equivalent_subgraphs() -> None:

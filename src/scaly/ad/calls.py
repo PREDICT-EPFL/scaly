@@ -31,7 +31,7 @@ from ..ir.expr import (
 from ..ir.types import TensorType, dtypes, _uniform_value
 from ..passes.expr import simplify_cse_fixpoint
 from .helpers import HelperKey, helper_name
-from .rules import _accumulate_broadcast, _mask_of, _masked, _sample_stored, accumulate, activity, carry_masks, cotangent_mask, move_mask
+from .rules import _mask_of, _masked, _sample_stored, accumulate, activity, carry_masks, cotangent_mask, move_mask
 from .sparsity import _callee_mask, _depends_on, _incidence, _mask_sparsity, _prunable_support, _stored_slots, column_coloring
 
 _Pushforward = Callable[[Sequence[Expr], dict[Expr, Expr], int, str], tuple[Expr | None, ...]]
@@ -902,7 +902,7 @@ def _loop_vjp(
       if trajectory in seeds:
         grads[i] = grads[i] + seeds[trajectory]
     # Broadcast contributions can read the old cotangents before the carry updates overwrite them.
-    outputs = (*[_accumulate_broadcast(sums[i], grads[skip + i]) for i in params], *[grads[i] for i in carries], *[grads[skip + i] for i in sliced])
+    outputs = (*[sums[i] + grads[skip + i] for i in params], *[grads[i] for i in carries], *[grads[skip + i] for i in sliced])
     used = set(topo(outputs))
     history = tuple(carry for carry in callee.inputs[:nc] if carry in used)
     inputs = (*sums.values(), *lams.values(), *callee.inputs[nc:skip], *history, *callee.inputs[skip:], *seeds.values())

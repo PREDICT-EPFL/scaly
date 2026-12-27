@@ -25,10 +25,9 @@ from ..ir.expr import (
   where,
   zeros_like,
 )
-from ..ir.match import toposort
 from ..ir.program import ProgramOp
 from ..ir.support import project_entries, reduce_entries
-from ..ir.types import TensorType, _uniform_value, dtypes, stored_indices, stored_slots
+from ..ir.types import TensorType, dtypes, stored_indices, stored_slots
 
 
 def scatter_weights(expr: Expr) -> tuple[Expr, Expr]:
@@ -418,56 +417,6 @@ def accumulate(total: Expr, cot: Expr) -> Expr:
     combined = pack(_sample_stored(a_condition, total.type) | _sample_stored(b_condition, total.type), total.type.pattern, shape=total.shape)
     return where(combined, total + cot, zeros_like(total))
   return where(a_condition | b_condition, total + cot, _const(0, total))
-
-
-def _accumulate_broadcast(total: Expr, cot: Expr) -> Expr:
-  """Accumulate a loop cotangent at one address when its pointwise expression is zero everywhere else."""
-  if cot.type.pattern is not None or cot.size <= 1:
-    return total + cot
-
-  zero_preserving = {ExprOp.ADD, ExprOp.SELECT}
-
-  def operands(node: Expr) -> tuple[Expr, ...]:
-    # Addition, selection and boolean ops cannot turn the sign of a scatter's zero into a nonzero value.
-    pointwise = node.op in zero_preserving or (node.type.dtype.is_bool and node.op in ELEMENTWISE)
-    return node.args if node.size > 1 and pointwise else ()
-
-  address = None
-  scalars: dict[Expr, Expr] = {}
-  zero_elsewhere: set[Expr] = set()
-  for node in toposort((cot,), operands):
-    if node.type.pattern is not None:
-      return total + cot
-    if args := operands(node):
-      scalars[node] = Expr(
-        node.op, tuple(scalars[a] for a in args), TensorType((), node.type.dtype, node.type.diff), attrs=dict(node.attrs), lowering=node.lowering
-      )
-      # Only the value operands determine whether a select is zero away from the address.
-      if node.op in zero_preserving and all(a in zero_elsewhere for a in args[-2:]):
-        zero_elsewhere.add(node)
-    elif node.op == ExprOp.SCATTER and node.shape == cot.shape and node.attrs["combine"] == "add":
-      base, index, update = node.args
-      initial = None if base.value is None else _uniform_value(base.value)
-      if update.size != 1 or index.value is not None or initial is None or initial != 0 or np.signbit(initial):
-        return total + cot
-      location = (index, node.attrs["mode"])
-      if address is not None and address != location:
-        return total + cot
-      address = location
-      scalars[node] = update.reshape(())
-      zero_elsewhere.add(node)
-    elif node.value is not None and (constant := _uniform_value(node.value)) is not None:
-      scalars[node] = Expr.const(constant, dtype=node.type.dtype)
-      if constant == 0 and not np.signbit(constant):
-        zero_elsewhere.add(node)
-    elif node.size == 1:
-      scalars[node] = node.reshape(())
-    else:
-      return total + cot
-  if address is None or cot not in zero_elsewhere:
-    return total + cot
-  index, mode = address
-  return scatter(total, index, scalars[cot], mode=mode)
 
 
 # A flag is a top-level where(c, inner, 0), also recognised under PACK or with its branches reversed.

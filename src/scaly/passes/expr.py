@@ -6,6 +6,7 @@ How a rewrite is defined and applied — ``Pattern``, ``PatternMatcher``, the wa
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Iterable
 
 import numpy as np
@@ -65,6 +66,37 @@ def cse_many(outputs: Iterable[Expr]) -> tuple[Expr, ...]:
     cur = _replace_args(node, replacements)
     key = _structural_key(cur)
     cur = memo.setdefault(key, cur)
+    replacements[node.id] = cur
+  return tuple(replacements[out.id] for out in outputs)
+
+
+def fuse_scatter_adds(outputs: tuple[Expr, ...]) -> tuple[Expr, ...]:
+  """Add at the destinations of a zero-based scatter with at most one update per entry."""
+  nodes = topo(outputs)
+  uses = Counter(arg for node in nodes for arg in node.args if arg.op == ExprOp.SCATTER)
+  if not uses:
+    return outputs
+  uses.update(outputs)
+  replacements: dict[int, Expr] = {}
+  for node in nodes:
+    cur = _replace_args(node, replacements)
+    if node.op == ExprOp.ADD:
+      for i, term in enumerate(node.args):
+        # A private runtime scatter would otherwise materialize a temporary. Static scatters can be read by coordinate.
+        if term.op != ExprOp.SCATTER or uses[term] != 1 or term is not cur.args[i] or term.args[1].value is not None:
+          continue
+        total, (zero, indices, updates) = cur.args[1 - i], term.args
+        if (
+          term.attrs["combine"] == "add"
+          and indices.size == 1
+          and total.shape == term.shape == node.shape
+          and total.type.dtype == term.type.dtype == node.type.dtype
+          and total.type.pattern is term.type.pattern is node.type.pattern is None
+          and zero.op == ExprOp.CONST
+          and _is_zero(zero)
+        ):
+          cur = Expr(ExprOp.SCATTER, (total, indices, updates), node.type, attrs=dict(term.attrs), lowering=node.lowering)
+          break
     replacements[node.id] = cur
   return tuple(replacements[out.id] for out in outputs)
 

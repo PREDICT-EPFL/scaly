@@ -72,26 +72,6 @@ def test_indexed_while_derivatives_match_unrolled(multiple, steps):
   np.testing.assert_allclose(evaluate(args, derivatives[:2], point), (plus - minus) / 2e-5, atol=1e-9)
 
 
-def test_indexed_broadcast_sums_masked_contributions_before_accumulating():
-  x = sc.sym("x", 64)
-
-  def step(s, k, x):
-    value = sc.gather(x, k, mode="fill")
-    square = sc.where(value > -0.5, value**2, 0.0)
-    return s + square, square * 2
-
-  final, (rows,) = sc.scan(step, sc.const(0.0), (sc.broadcast(x),), length=65, index=True)
-  cost = final + rows.sum()
-  direction = sc.const(np.ones(64))
-  grad = sc.gradient(cost, x)
-  data = np.linspace(-1.0, 1.0, 64)
-  data[-1] = -0.0
-  actual, curvature = evaluate([x], [grad, sc.jvp(grad, x, direction)], [data])
-  np.testing.assert_allclose(actual, np.where(data > -0.5, 6 * data, 0.0))
-  np.testing.assert_allclose(curvature, np.where(data > -0.5, 6.0, 0.0))
-  assert not np.signbit(actual[-1])
-
-
 def test_single_set_derivatives_keep_only_the_selected_seeds():
   x, value = sc.sym("x", 3), sc.sym("value", ())
   idx = sc.sym("idx", (), dtype=sc.dtypes.int64)

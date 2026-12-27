@@ -236,9 +236,9 @@ control sequence, seed buffers and generated constants grow with the horizon. Us
 for scalar costs differentiated with respect to per-step inputs.
 
 A step can accumulate the gradient of a single indexed read directly into the gradient of a
-broadcast array. If the read is inside a `cond` branch, the branch derivative can still build a
-gradient the size of the array at each step. The work is quadratic when the array grows with the
-number of steps.
+broadcast array. A `cond` branch that returns a full array gradient, or a step that combines
+several masked contributions, can still do array-sized work at each step. The work is quadratic
+when the array grows with the number of steps.
 
 The standalone [Sinkhorn example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/sinkhorn_transport.py) differentiates a regularized
 transport cost through the iterations of a `while_loop` and compares the gradient with the dual
