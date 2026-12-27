@@ -197,7 +197,6 @@ def test_stages_apart_call_one_kernel_in_the_generated_c():
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason="no issue yet: an inner loop of the stage run vectorizes at horizon 40 but not at 15")
 def test_stage_code_is_the_same_at_every_horizon(tmp_path):
   """The loops over the run of regular stages have bodies of the same size at horizons 15 and 40."""
   import re

@@ -9,6 +9,7 @@ import scaly as sc
 
 from scaly import linalg
 from scaly.codegen import render_c_module
+from scaly.function.concrete import ConcreteFunction
 from scaly.ir import range as r
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.range_spec import spec_expanded, verify_range
@@ -697,3 +698,22 @@ def test_sparse_stage_substitutions_stay_straight_line_at_every_horizon(isolated
     assert not np.asarray(statuses).any()
   assert len(bodies) == 1
   assert max(sizes) - min(sizes) < 0.02 * min(sizes)
+
+
+@pytest.mark.parametrize("work", ["products", "shared"])
+def test_a_repeated_stage_compiles_alike_at_every_horizon(work: str) -> None:
+  # A short horizon fits the budget for writing out a called Function, and a long one does not. Every horizon fills the lanes.
+  bodies = []
+  for stages in (24, 40, 100):
+    if work == "products":
+      args = sc.sym("a", (stages, 5, 4)), sc.sym("x", 4 * stages), sc.sym("y", 5 * stages)
+      value = (args[0] @ args[1].reshape((stages, 4, 1))).reshape((5 * stages,)) - args[2]
+    else:
+      args = sc.sym("a", (stages, 5, 4)), sc.sym("x", 4)
+      value = args[0] @ args[1]
+    names = [str(arg.name) for arg in args]
+    stage = ConcreteFunction._from_exprs("stages", list(args), [value], names, ["out"])
+    host = ConcreteFunction._from_exprs("host", list(args), [stage(*args)], names, ["out"])
+    (callee,) = [proc for proc in lower_function(host, vector_width=4).args if proc.attrs["name"].startswith("stages")]
+    bodies.append([node.op for node in walk_program(callee)])
+  assert bodies[0] == bodies[1] == bodies[2]

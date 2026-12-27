@@ -308,9 +308,13 @@ the loop and
 `passes/range/schedule.py`: 4096 scalar operations for the ranges one function
 writes out, where a value that several entries share counts once, and 256 for a
 fixed-length `sc.scan`, which is unrolled below that limit even in the entry
-point. A solver call also keeps its caller in loop form. A derivative built
-from a hinted function inherits the hint, so a scalar stage model gets scalar
-derivative procedures too.
+point. A function that computes a matrix product for every stage of a horizon
+keeps its loops whatever its size, so the code of such a product is the same at
+every horizon. This needs an axis that counts the stages. In a product with one
+tall matrix that holds the rows of all stages, nothing marks a stage, and the
+size limit decides. A solver call also keeps its caller in loop form. A
+derivative built from a hinted function inherits the hint, so a scalar stage
+model gets scalar derivative procedures too.
 
 Calls follow the same policy. A small function that neither prints nor calls
 external C is written out into its caller in place of the call, except in the

@@ -587,6 +587,26 @@ def _foldable_product(value: RangeNode, loops: Sequence[RangeNode], budget: int,
   return False
 
 
+def _repeats(node: RangeNode) -> bool:
+  """Whether ``node`` stores a product for every stage of a horizon.
+
+  In a product of two matrices, one factor changes with the row and the other with the column. A factor that changes
+  with two loops, or a loop that changes both factors, also counts stages. A sparse product finds its entries through
+  a table, which says nothing about stages.
+  """
+  loops = set(node.args[3:])
+
+  def direct(factor: RangeNode) -> set[RangeNode]:
+    return loops.intersection(toposort((factor,), lambda n: () if n.op == RangeOp.INDEX and is_table(n.args[0]) else scalar_args(n)))
+
+  for n in toposort((node.args[2],), scalar_args):
+    if n.op == RangeOp.REDUCE and n.attrs["kind"] == "add" and n.args[1].op == ProgramOp.MUL:
+      left, right = map(direct, n.args[1].args)
+      if len(left) > 1 or len(right) > 1 or left & right:
+        return True
+  return False
+
+
 def _reorders(store: RangeNode) -> bool:
   """Whether ``store`` only copies values, to places other than a shift of where it reads them."""
   _, position, value, *_ = store.args
@@ -677,7 +697,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     total, control_cost = costs(g)
     in_branch = branch_budget is not None
     available = max(0, (target.scalarize_budget if branch_budget is None else branch_budget) - total - control_cost)
-    small = not rolled and total <= target.scalarize_budget
+    # A graph that repeats a stage compiles alike at every horizon, so a short horizon does not make it small.
+    small = not rolled and total <= target.scalarize_budget and not any(n.op == RangeOp.STORE and _repeats(n) for n in nodes)
     exhausted = False
     small_carry = not carried_body or total < target.unroll_budget
     protected = set(g.hoisted)
