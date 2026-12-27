@@ -95,6 +95,10 @@ plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_kkt_terminates_at_initial_boun
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_maps_lower_and_full_hessian_patterns_to_first_canonical_sources[full-symmetric-scrambled]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_maps_lower_and_full_hessian_patterns_to_first_canonical_sources[lower-scrambled]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_max_iter_status
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_preserves_the_correction_for_a_hessian_with_flat_leaves[0-dense]
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_preserves_the_correction_for_a_hessian_with_flat_leaves[0-sparse]
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_preserves_the_correction_for_a_hessian_with_flat_leaves[6-dense]
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_preserves_the_correction_for_a_hessian_with_flat_leaves[6-sparse]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_raises_a_negative_pivot_to_its_magnitude
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_recovers_from_negative_curvature_in_the_warm_start_hessian[False]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_recovers_from_negative_curvature_in_the_warm_start_hessian[True]

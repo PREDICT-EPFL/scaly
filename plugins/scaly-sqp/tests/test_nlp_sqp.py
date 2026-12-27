@@ -155,11 +155,39 @@ def test_sqp_convexifies_a_hub_first_hessian_without_fill(qp: str) -> None:
     options={"qp": qp, "tol": 1e-8, "qp_tol": 1e-9},
   )
   # Eliminating the hub first makes the factor dense. Eliminating the leaves keeps only the original edges.
-  assert _c_table(render_c_source(solver.function), "ldl_p")[-1] == len(weights)
+  assert _c_table(render_c_source(solver.function), "ldl_probe_p")[-1] == len(weights)
   out = solve_nlp(solver, np.r_[0.3, np.zeros(n - 1)], np.zeros(0), np.zeros(0), np.zeros(n))
   assert solver.stats().status == sc.ScalySolveStatus.OK
   assert abs(out["x"][0]) == pytest.approx(1.0, abs=1e-7)
   np.testing.assert_allclose(out["x"][1:], -out["x"][0] * weights, atol=1e-7)
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("qp", ["sparse", "dense"])
+@pytest.mark.parametrize("hub", [0, 6])
+def test_sqp_preserves_the_correction_for_a_hessian_with_flat_leaves(qp: str, hub: int) -> None:
+  x = sc.sym("x", 7)
+  leaves = x[1:] if hub == 0 else x[:-1]
+  regularization = 1e-6
+  solver = build_nlp(
+    x=x,
+    f=0.5 * (x[hub] - 1.0) ** 2 + (2.0 + x[hub]) * leaves.sum(),
+    x_lb=np.zeros(7),
+    x_ub=np.full(7, 2.0),
+    solver="sqp",
+    options={"qp": qp, "qp_tol": 1e-10, "regularization": regularization, "max_iter": 1},
+  )
+  out = solve_nlp(solver, np.zeros(7), np.zeros(0), np.zeros(0), np.zeros(7))
+  target = np.zeros(7)
+  if hub == 0:
+    assert solver.stats().status == sc.ScalySolveStatus.OK
+    target[hub] = 1.0 / (1.0 + regularization)
+  else:
+    assert solver.stats().status == sc.ScalySolveStatus.MAX_ITER
+    # Each leaf contributes 1 / regularization to the hub pivot. Raising that pivot to its
+    # magnitude adds twice the deficit to the hub's curvature in the quadratic subproblem.
+    target[hub] = 1.0 / (12.0 / regularization - (1.0 + regularization))
+  np.testing.assert_allclose(out["x"], target, atol=1e-9)
 
 
 @pytest.mark.solver("sqp")

@@ -98,8 +98,7 @@ def render_wrapper(fun: ConcreteFunction, ctx: SolverWrapperCtx) -> list[str]:
       ptr, rows, _, src = _csc(
         [(min(iperm[r], iperm[c]), max(iperm[r], iperm[c]), k) for k, (r, c) in enumerate(zip(p_rows, p_cols, strict=True))], n
       )
-      ldl_ordered = ptr, rows, src, [p_diag[i] for i in ordered.perm]
-      analysis = ordered
+      ldl_ordered = ordered.parent, ordered.l_ptr, ptr, rows, src
   ldl_parent, ldl_ptr, nnz_l = list(analysis.parent), list(analysis.l_ptr), analysis.nnz_l
   normal_slot = [p_slot[(r, c)] for r, c, _, _ in normal_terms]
   normal_a = [ka for _, _, ka, _ in normal_terms]

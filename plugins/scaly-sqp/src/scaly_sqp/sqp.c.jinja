@@ -1,23 +1,16 @@
 {% macro int_table(ctype, name, values) %}
   static {{ ctype }} {{ name }}[{{ [values|length, 1]|max }}] = { {{ values|join(', ') if values else '0' }} };
 {%- endmacro %}
-{# Assemble P = H + normal_shift * A.T @ A + min_reg * I and convexify it
-with a modified sparse LDL^T: factorize, and whenever a pivot is not at
-least min_reg raise it to its own magnitude. Because only diagonal entries
-are touched, L*D*L^T equals the assembled P plus that diagonal, so the
-correction is an exact diagonal shift and `shift` is zero wherever the
-assembled matrix is already positive definite with pivots above min_reg. #}
-{% macro convexify() %}
-for (int k = 0; k < {{ nnz_p }}; ++k) { int src = P_src[k]; P_x[k] = src >= 0 ? hess_buf[src] : 0.0; }
-{% if nh %}
-if (normal_shift > 0.0) for (int k = 0; k < {{ n_normal }}; ++k) P_x[normal_slot[k]] += normal_shift * jac_buf[normal_a[k]] * jac_buf[normal_b[k]];
-{% endif %}
-for (int i = 0; i < {{ n }}; ++i) P_x[P_diag[i]] += min_reg;
-shift = 0.0;
+{% macro ldl_workspace(entries) %}
+  static int ldl_i[{{ [entries, 1]|max }}], ldl_nz[{{ n }}], ldl_flag[{{ n }}], ldl_pattern[{{ n }}];
+  static double ldl_x[{{ [entries, 1]|max }}], ldl_y[{{ n }}], ldl_d[{{ n }}];
+{%- endmacro %}
+{% macro factorize(probe) %}
+{% set prefix = 'ldl_probe' if probe else 'ldl' %}
 for (int i = 0; i < {{ n }}; ++i) { ldl_flag[i] = -1; ldl_y[i] = 0.0; }
 for (int k = 0; k < {{ n }}; ++k) {
   int top = {{ n }}; ldl_flag[k] = k; ldl_nz[k] = 0;
-{% if ldl_ordered %}
+{% if probe %}
   for (int p = ldl_a_p[k]; p < ldl_a_p[k + 1]; ++p) {
     int i = ldl_a_i[p];
     ldl_y[i] += P_x[ldl_a_src[p]];
@@ -27,23 +20,65 @@ for (int k = 0; k < {{ n }}; ++k) {
     ldl_y[i] += P_x[p];
 {% endif %}
     int len = 0;
-    for (; ldl_flag[i] != k; i = ldl_parent[i]) { ldl_pattern[len++] = i; ldl_flag[i] = k; }
+    for (; ldl_flag[i] != k; i = {{ prefix }}_parent[i]) { ldl_pattern[len++] = i; ldl_flag[i] = k; }
     while (len > 0) ldl_pattern[--top] = ldl_pattern[--len];
   }
-  double dk = ldl_y[k]; ldl_y[k] = 0.0;
+  double dk = ldl_y[k]{{ ' + diagonal' if probe else '' }}; ldl_y[k] = 0.0;
   for (; top < {{ n }}; ++top) {
     int i = ldl_pattern[top]; double yi = ldl_y[i]; ldl_y[i] = 0.0;
-    for (int p = ldl_p[i]; p < ldl_p[i] + ldl_nz[i]; ++p) ldl_y[ldl_i[p]] -= ldl_x[p] * yi;
+    for (int p = {{ prefix }}_p[i]; p < {{ prefix }}_p[i] + ldl_nz[i]; ++p) ldl_y[ldl_i[p]] -= ldl_x[p] * yi;
     double lki = yi / ldl_d[i]; dk -= lki * yi;
-    ldl_i[ldl_p[i] + ldl_nz[i]] = k; ldl_x[ldl_p[i] + ldl_nz[i]] = lki; ldl_nz[i]++;
+    ldl_i[{{ prefix }}_p[i] + ldl_nz[i]] = k; ldl_x[{{ prefix }}_p[i] + ldl_nz[i]] = lki; ldl_nz[i]++;
   }
+{% if probe %}
+  if (!isfinite(dk)) return 0;
+  if (dk <= tolerance) return dk < -tolerance ? -1 : 0;
+{% else %}
 {# Raise a small pivot to its magnitude, never clamp it to min_reg: dividing
    by a near-zero pivot drives subsequent pivots negative and the shift
    runs away (9.4e19 -> 2.0e46 -> 4.8e89 on canonical race). #}
   double target = fabs(dk); if (target < min_reg) target = min_reg;
-  if (target > dk) { double e = target - dk; P_x[{{ 'ldl_diag' if ldl_ordered else 'P_diag' }}[k]] += e; if (e > shift) shift = e; dk = target; }
+  if (target > dk) { double e = target - dk; P_x[P_diag[k]] += e; if (e > shift) shift = e; dk = target; }
+{% endif %}
   ldl_d[k] = dk;
 }
+{%- endmacro %}
+{% macro regularize() %}
+for (int i = 0; i < {{ n }}; ++i) P_x[P_diag[i]] += min_reg;
+shift = 0.0;
+{%- endmacro %}
+{% macro convexify(discard_correction='0') %}
+for (int k = 0; k < {{ nnz_p }}; ++k) { int src = P_src[k]; P_x[k] = src >= 0 ? hess_buf[src] : 0.0; }
+{% if nh %}
+if (normal_shift > 0.0) for (int k = 0; k < {{ n_normal }}; ++k) P_x[normal_slot[k]] += normal_shift * jac_buf[normal_a[k]] * jac_buf[normal_b[k]];
+{% endif %}
+{% if ldl_ordered %}
+{# P_x holds B - min_reg * I here. If it is positive definite, B's pivots
+   are above min_reg in any order. If B itself has negative curvature, a
+   retry that would discard the correction only needs a nonzero shift. #}
+double scale = min_reg;
+for (int k = 0; k < {{ nnz_p }}; ++k) if (fabs(P_x[k]) > scale) scale = fabs(P_x[k]);
+double pivot_tol = ({{ n }} * DBL_EPSILON) * scale;
+int needs_correction = {{ raw_symbol }}_ldl_probe(P_x, 0.0, pivot_tol) <= 0;
+{% if discard_correction != '0' %}
+if (needs_correction && ({{ discard_correction }}) && {{ raw_symbol }}_ldl_probe(P_x, min_reg, pivot_tol) < 0) {
+  shift = min_reg;
+} else {
+{{ regularize()|indent(2, true) }}
+  if (needs_correction) {
+{{ factorize(false)|indent(4, true) }}
+  }
+}
+{% else %}
+{{ regularize() }}
+if (needs_correction) {
+{{ factorize(false)|indent(2, true) }}
+}
+{% endif %}
+{% else %}
+{{ regularize() }}
+{{ factorize(false) -}}
+{% endif %}
 {%- endmacro %}
 {% macro violation(values, point, target) %}
 double {{ target }} = 0.0;
@@ -66,6 +101,20 @@ for (int i = 0; i < {{ m }}; ++i) trial_ok = trial_ok && isfinite(trial_g[i]);
 {%- endmacro %}
 
 #include <stdio.h>
+{% if ldl_ordered %}
+#include <float.h>
+{% set probe_parent, probe_ptr, probe_a_ptr, probe_a_rows, probe_a_src = ldl_ordered %}
+static int {{ raw_symbol }}_ldl_probe(const double* P_x, double diagonal, double tolerance) {
+{{ int_table('const int', 'ldl_probe_parent', probe_parent) }}
+{{ int_table('const int', 'ldl_probe_p', probe_ptr) }}
+{{ int_table('const int', 'ldl_a_p', probe_a_ptr) }}
+{{ int_table('const int', 'ldl_a_i', probe_a_rows) }}
+{{ int_table('const int', 'ldl_a_src', probe_a_src) }}
+{{ ldl_workspace(probe_ptr[-1]) }}
+{{ factorize(true)|indent(2, true) }}
+  return 1;
+}
+{% endif %}
 static double {{ raw_symbol }}_option_number(const scaly_solver_option* options, const char* name) {
   while (strcmp(options->name, name)) ++options;
   return options->kind == 0 ? (double)options->integer : options->number;
@@ -89,9 +138,7 @@ static void {{ raw_symbol }}({{ signature }}) {
 {# Oracle values use their sparsity's COO order; fills use source-index tables. #}
 {{ int_table('const int', 'jac_rows', jrows) }}
 {{ int_table('const int', 'jac_cols', jcols) }}
-{% if qp_mode == 'sparse' or not ldl_ordered %}
 {{ int_table('piqp_int', 'P_p', p_ptr) }}
-{% endif %}
 {{ int_table('piqp_int', 'P_i', p_rows) }}
 {% if qp_mode == 'dense' %}
 {{ int_table('const int', 'P_j', p_cols) }}
@@ -102,20 +149,12 @@ static void {{ raw_symbol }}({{ signature }}) {
 {# Symbolic LDL^T of the P pattern for the modified factorization. #}
 {{ int_table('const int', 'ldl_parent', ldl_parent) }}
 {{ int_table('const int', 'ldl_p', ldl_ptr) }}
-{% if ldl_ordered %}
-{% set ptr, rows, src, diag = ldl_ordered %}
-{{ int_table('const int', 'ldl_a_p', ptr) }}
-{{ int_table('const int', 'ldl_a_i', rows) }}
-{{ int_table('const int', 'ldl_a_src', src) }}
-{{ int_table('const int', 'ldl_diag', diag) }}
-{% endif %}
 {% if nh %}
 {{ int_table('const int', 'normal_slot', normal_slot) }}
 {{ int_table('const int', 'normal_a', normal_a) }}
 {{ int_table('const int', 'normal_b', normal_b) }}
 {% endif %}
-  static int ldl_i[{{ [nnz_l, 1]|max }}], ldl_nz[{{ n }}], ldl_flag[{{ n }}], ldl_pattern[{{ n }}];
-  static double ldl_x[{{ [nnz_l, 1]|max }}], ldl_y[{{ n }}], ldl_d[{{ n }}];
+{{ ldl_workspace(nnz_l) }}
 {% if qp_mode == 'sparse' %}
   static piqp_csc P_csc = { {{ n }}, {{ n }}, {{ nnz_p }}, P_p, P_i, P_x };
 {% else %}
@@ -219,9 +258,10 @@ manifold before damping the diagonal: A.T @ A is constant over that
 manifold, so it convexifies the QP without shrinking the feasible SQP
 direction, which a diagonal shift does (it costs canonical race its
 superlinear rate — stationarity then decays by only ~0.7 per iteration). #}
+{% set damping_attempts = 10 %}
     double normal_shift = 0.0, shift = 0.0;
-    for (int attempt = 0; attempt < 10; ++attempt) {
-{{ convexify()|indent(6, true) }}
+    for (int attempt = 0; attempt < {{ damping_attempts }}; ++attempt) {
+{{ convexify('attempt < ' ~ (damping_attempts - 1) ~ ' || exact_hessian')|indent(6, true) }}
       if (shift == 0.0) break;
       normal_shift = normal_shift == 0.0 ? 1.0 : 10.0 * normal_shift;
     }

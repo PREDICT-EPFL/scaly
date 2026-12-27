@@ -241,27 +241,33 @@ are equalities, the pattern of \(A^\top A\), where \(A=\nabla h(x_k)\).
 1. Assemble \(B=\nabla^2_{xx}\mathcal{L}+\nu A^\top A+\delta I\), where
    \(\delta\) is the `regularization` option and \(\nu=0\) at first. The
    \(\delta I\) term is always added.
-2. Factorize \(B\) into \(LDL^\top\) in the order chosen at code generation.
-   Use approximate minimum degree ordering when it removes at least one factor
-   entry for every entry read from the upper triangle of \(B\)[^ldl].
-   Whenever a pivot \(d_k\) falls below \(\delta\), raise it to
-   \(\max(|d_k|,\delta)\) and add the same amount to the corresponding
-   diagonal of \(B\) in the original variable order. This factorizes \(B+E\)
-   for a diagonal \(E\) that depends on the pivot order, in the spirit of
-   modified Cholesky methods[^nw].
-3. With equalities, if \(E\neq 0\), start again from step 1 with
+2. When approximate minimum degree ordering saves at least one factor entry
+   per entry of the upper triangle, probe curvature in that order[^ldl]. If
+   \(B-\delta I\) is positive definite, every pivot of \(B\) is at least
+   \(\delta\) and the wrapper can use \(B\) as assembled. If \(B\) itself has
+   negative curvature and the next damping attempt or the objective-only
+   fallback will discard the correction, skip straight to that attempt.
+   A pivot near zero leaves the probe inconclusive.
+3. If the probe cannot decide how to proceed, or there is no probe, factorize
+   \(B=LDL^\top\) in the original variable order. Whenever a pivot \(d_k\) falls
+   below \(\delta\), raise it to \(\max(|d_k|,\delta)\) and add the same amount
+   to \(B_{kk}\). This factorizes \(B+E\) for a diagonal \(E\), in the spirit of
+   modified Cholesky methods[^nw]. Keeping the original pivot order for this
+   step preserves the size of the correction.
+4. With equalities, if a correction is needed, start again from step 1 with
    \(\nu=1,10,100,\dots\), up to ten attempts in all. Adding \(\nu A^\top A\)
    leaves the curvature along the linearized constraints unchanged and makes
    \(B\) positive definite once \(\nu\) is large enough, as long as the
    curvature along the constraints is positive, the same argument as for the
    augmented Lagrangian[^nw]. A diagonal shift would instead distort the step
    within the constraints.
-4. If \(E\) is still nonzero after that, the exact Hessian has negative
-   curvature along the constraints too. The wrapper evaluates the Hessian
-   again with \(\lambda=0\), which is the objective Hessian, sets \(\nu=0\) and
-   repeats step 2 once, accepting whatever \(E\) it produces.
+5. If the exact Hessian still needs a correction after that, the wrapper
+   evaluates the Hessian again with \(\lambda=0\), which is the objective
+   Hessian, sets \(\nu=0\) and runs steps 1 to 3 once more. It passes the
+   resulting matrix to PIQP. With the objective Hessian from the start, the
+   wrapper passes the last matrix from step 4 to PIQP.
 
-Without equalities only steps 1 and 2 run. With `hessian="objective"`,
+Without equalities only steps 1 to 3 run. With `hessian="objective"`,
 \(\lambda=0\) from the start. Raising a small pivot to its magnitude, rather
 than clamping it to \(\delta\), matters in practice: dividing by near-zero
 pivots drives later pivots negative and the shift grows without bound.
