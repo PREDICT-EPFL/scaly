@@ -467,10 +467,7 @@ class _Bufferize:
     self.nest(loops[skip:], scopes, store)
 
   def steps(self, first: ProgramNode, last: ProgramNode, step: int, scopes: list[_Scope], body: Callable[[ProgramNode, list[_Scope]], None]) -> None:
-    """Run ``body`` at every ``step``-th index, without a loop when there is one."""
-    if fold_program(p.sub(last, first)) is p.const_int(step):
-      body(first, scopes)
-      return
+    """Run ``body`` at every ``step``-th index."""
     name = self.names.allocate("i")
     inner = _Scope(scopes[-1].bound, [], scopes[-1].lowered.new_child())
     body(p.var(name), [*scopes, inner])
@@ -643,7 +640,7 @@ class _Bufferize:
           lowered[n] = p.load(_view(self.table(source) if is_table(source) else self.buffer(source), lowered[position]))
       else:
         scalar = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
-        lowered[n] = fold_program(scalar, strict=True)
+        lowered[n] = fold_program(scalar, strict=True) if scalar.dtype.is_floating else scalar
       if depth < len(scopes) - 1 and n.op not in (RangeOp.RANGE, RangeOp.CONST, RangeOp.REDUCE):
         name = self.names.allocate("v")
         scopes[depth].statements.append(p.assign(name, lowered[n], n.dtype, declare=True))

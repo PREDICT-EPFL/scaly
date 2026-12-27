@@ -31,11 +31,3 @@ vectorizes the loop over their terms, transposes the operand and adds in order.
 ## Left out
 - The 64x512x12 product is 17 to 26% slower than before #703 with both compilers on x86 (main is 2.7 to 3.8 times slower). Its sums
   do not fit in L1, so `accumulate` interchanges the loops instead of grouping the sums. Owner: #74, which does not say so yet.
-
-## To do once #706 has merged
-
-- It writes every loop of one step out in place (`remove_trivial_loops` in `_Bufferize.run`), so the one-step case of `steps` in
-  `bufferize.py` is no longer needed. Remove it, then check that the emitted C does not change.
-- It conflicts with this branch in `tests/passes/range/test_nest.py` only.
-- #709, #710, #712 and #713 are on main too: run `uv sync` (ty 1.5.0), then `uv run ty check --error-on-warning` (`ConcreteFunction` is
-  `[Parameters, Result]`, `Solver` is `[V, P]`), and refresh the node-ID baseline against main, checked with `uv run pytest --collect-only -q -m=`.
