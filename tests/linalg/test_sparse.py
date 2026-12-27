@@ -222,8 +222,10 @@ def test_an_unusable_pivot_sets_the_status_in_the_reordered_numbering(routine: s
   assert _status_of(negative, routine, ordering) == (iperm[3] + 1 if routine == "cholesky" else 0)
 
   # Two unusable pivots: the status names the first in the reordered numbering.
-  both = zero.copy()
-  both[5, 5] = 0.0
+  both = a.copy()
+  both[5, 5] = np.nan
+  assert _status_of(both, routine, ordering) == iperm[5] + 1
+  both[3, 3] = 0.0
   assert _status_of(both, routine, ordering) == min(iperm[3], iperm[5]) + 1
 
   # A diagonal entry the pattern does not store is a zero pivot.

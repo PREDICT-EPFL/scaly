@@ -189,13 +189,10 @@ def _column(kind: str) -> Function:
     else:
       usable, value = pivot > _eps(A) * diagonal.abs(), pivot.sqrt()
     LTx, w = _ragged(_store, (LTx, w), gather(lt_start, j), gather(lt_stop, j), n, broadcast(lt_cols), broadcast(value))
-    if kind == "cholesky":
-      # Earlier failures get larger ranks. Keeping the pivot check independent of the prior
-      # rank avoids expensive jump threading in GCC when the column loop is unrolled.
-      failed = where(usable, _status(0), _status(n - j))
-      status = where(status > failed, status, failed)
-    else:
-      status = where(usable | not_equal(status, 0), status, _status(j + 1))
+    # The earliest failed pivot has the largest rank n - j, with zero meaning success.
+    # Independent pivot checks also avoid expensive jump threading in GCC when unrolled.
+    failed = where(usable, _status(0), _status(n - j))
+    status = where(status > failed, status, failed)
     return tup(LTx, scatter(d, j, value, combine="set"), w, status)
 
   return column
@@ -221,8 +218,7 @@ def _factor_parts(kind: str, A: Expr, tables: _Tables) -> tuple[Expr, Expr, Expr
     length=analysis.n,
     index=True,
   )
-  if kind == "cholesky":
-    status = where(not_equal(status, 0), _status(analysis.n) - status + _status(1), status)
+  status = where(not_equal(status, 0), _status(analysis.n) - status + _status(1), status)
   return LTx, d, status
 
 
