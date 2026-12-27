@@ -64,7 +64,7 @@ def test_grouped_cholesky_and_triangular_solve_match_numpy(monkeypatch, isolated
   from scaly.codegen import jit
   from scaly.codegen.toolchain import BuildRecipe
 
-  n, rhs = 17, 7
+  n, rhs = 25, 7  # large enough that the solve is not written out
 
   @sc.function
   def factor_and_solve(A: Annotated[sc.MatrixXd, (n, n)], b: Annotated[sc.MatrixXd, (n, rhs)]):
