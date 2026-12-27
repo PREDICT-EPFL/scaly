@@ -13,7 +13,7 @@ from typing import Literal
 import numpy as np
 
 from ..function.sugar import _mapped_call
-from ..ir.expr import Expr, ExprOp, is_map, _index_values, callees_of, concat, gather, pack, _scatter_zero, topo, values as stored_values
+from ..ir.expr import Expr, ExprOp, is_map, _index_values, callees_of, concat, gather, pack, _scatter_zero, topo, values as stored_values, where
 from ..passes.expr import cse, simplify, simplify_cse_fixpoint
 from .derivatives import gradient, jacobian
 from .calls import _call_jvp_many_const_function, map_window
@@ -31,7 +31,6 @@ from .sparsity import (
   jacobian_sparsity,
   star_coloring,
 )
-from ..ir.expr import where
 from ..ir.types import SparsityPattern, stored_indices
 
 
