@@ -173,6 +173,25 @@ def test_sparse_input_arrow_hessian_recovers_in_stored_coordinates(monkeypatch, 
     np.testing.assert_allclose(gradient[coordinates], expected_gradient, rtol=1e-6, atol=1e-7)
 
 
+def test_sparse_input_hessian_keeps_mixed_precision_orientations():
+  n = 65
+  pattern = CanonicalPattern((n, 2), tuple(range(n)), tuple(i % 2 for i in range(n)))
+  leaf = Annotated[sc.AnyTensor, TensorType(pattern.shape, pattern=pattern)]
+
+  @sc.function
+  def loss(x: leaf):
+    z = sc.values(x)
+    return 1e40 * z[0] * sc.cast(sc.cast(z[1:], sc.dtypes.float32).sum(), sc.dtypes.float64)
+
+  x = sparse.coo_array((np.zeros(n), (pattern.rows, pattern.cols)), shape=pattern.shape)
+  expected = sc.hessian(loss)(x)
+  assert expected[0, 3] == 1e40
+  assert np.isinf(expected[3, 0])
+  for triangle in ("full", "upper"):
+    numerical = sparse.coo_array(sc.sparse_hessian(loss, triangle=triangle)(x)).toarray()
+    np.testing.assert_array_equal(numerical, expected if triangle == "full" else np.triu(expected))
+
+
 @pytest.mark.parametrize("shape", [(), (3,), (2, 1)])
 def test_sparse_forward_broadcast_keeps_seed_axis_separate(shape):
   import scaly as sc

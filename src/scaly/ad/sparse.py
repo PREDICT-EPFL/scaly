@@ -92,6 +92,13 @@ class _Compact:
     return pack(values, pattern, shape=pattern.shape)
 
 
+def _changes_float_dtype(expr: Expr) -> bool:
+  if expr.op != ExprOp.CAST:
+    return False
+  source, target = expr.args[0].type.dtype, expr.type.dtype
+  return source.is_floating and target.is_floating and source != target
+
+
 def sparse_jacobian_reference(expr: Expr, wrt: Expr) -> Expr:
   """Reference sparse Jacobian path: build the dense Jacobian and keep its structural nonzeros.
 
@@ -429,7 +436,11 @@ def _compact_hessian_coloring(expr: Expr, pattern: SparsityPattern) -> tuple[tup
     width = lengths.max()
     # A long row forces at least this many column colors. Star recovery is worthwhile when
     # a few such rows dominate otherwise sparse work, and uses symmetry across the two orientations.
-    if width >= 64 and pattern.nnz <= 8 * np.count_nonzero(lengths) and not any(callees_of(node) for node in topo((expr,))):
+    if (
+      width >= 64
+      and pattern.nnz <= 8 * np.count_nonzero(lengths)
+      and not any(callees_of(node) or _changes_float_dtype(node) for node in topo((expr,)))
+    ):
       colors = star_coloring(pattern)
       if 4 * (max(colors) + 1) <= width:
         return colors, _star_recovery_indices(pattern, colors)
