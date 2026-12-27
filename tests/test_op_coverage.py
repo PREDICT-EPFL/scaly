@@ -25,6 +25,8 @@ EXISTING_ELEMENTWISE_REFERENCES = {
   ("ad/rules.py", "_extremum_partial"): "MAXIMUM",
   ("ir/expr_spec.py", "_elementwise_shape_dtype"): "CAST",
   ("ad/sparse.py", "_changes_float_dtype"): "CAST",
+  # Loop adjoints drop activity masks, so eligible operations need finite partials at finite primal values.
+  ("ad/sparse.py", "_REVERSE_LOOP_BODY_OPS"): "ADD SUB MUL NEG SIN COS MINIMUM MAXIMUM",
   # A sum of scatters accumulates into one buffer at lowering.
   ("passes/range/rangeify.py", "_terms"): "ADD",
 }
