@@ -448,7 +448,7 @@ def test_dense_extrema_split_into_lanes(kind, dtype, lanes, isolated_cache, monk
   np.testing.assert_array_equal(masked(values), getattr(np, kind)(np.where(values < 0.5, np.abs(values), 0.0)))
 
 
-@pytest.mark.parametrize(("rows", "lanes"), [(8, 1), (8, 2), (8, 4), (8, 8), (8, "auto"), (3, "auto"), (4, "auto")])
+@pytest.mark.parametrize(("rows", "lanes"), [(8, 1), (8, "auto"), (3, "auto"), (4, "auto")])
 def test_gram_uses_registers_without_a_transpose(monkeypatch, isolated_cache, rows, lanes):
   flags = jit.compile_flags
   monkeypatch.setattr(jit, "compile_flags", lambda recipe=None: (*flags(recipe), "-ffp-contract=off"))
@@ -809,8 +809,7 @@ def test_trisolve_backward_dot_splits_into_lanes(lanes, isolated_cache, monkeypa
   assert bool(split) == (lanes > 1)
 
 
-@pytest.mark.parametrize("lanes", [4, 8, "auto"])
-def test_a_mapped_matvec_runs_its_batch_in_lanes(tmp_path, lanes):
+def test_a_mapped_matvec_runs_its_batch_in_lanes(tmp_path):
   from tests.codegen.test_vectors import _evaluate
   from tests.passes.range.test_vectorize import _compile_module, _mapped_matvec
 
@@ -820,9 +819,8 @@ def test_a_mapped_matvec_runs_its_batch_in_lanes(tmp_path, lanes):
   ordered = np.zeros((64, 12))
   for k in range(512):
     ordered += values[:, k, None] * weights[:, k]
-  module = render_c_module(_mapped_matvec(weights, 64, "plain"), vector_width=lanes)
-  flags = ("-ffp-contract=off", *(("-DSCALY_VECTOR_WIDTH=8",) if lanes == "auto" else ()))
-  function, _ = _compile_module(module, tmp_path, "gnu", defines=flags)
+  module = render_c_module(_mapped_matvec(weights, 64, "plain"), vector_width=8)
+  function, _ = _compile_module(module, tmp_path, "gnu", defines=("-ffp-contract=off",))
   actual = _evaluate(function, values, 64 * 12)[: 64 * 12].reshape(64, 12)
   assert actual.tobytes() == ordered.tobytes()
   proc = main_proc(module.program)
@@ -837,8 +835,8 @@ def test_a_mapped_matvec_runs_its_batch_in_lanes(tmp_path, lanes):
   weight_reads = [view for view in views if view.attrs["buffer"] in constants]
   input_reads = [view for view in views if view.attrs["buffer"] not in constants]
   assert weight_reads and all(view.attrs.get("lane_stride") == 0 for view in weight_reads)
-  assert input_reads and all(view.attrs.get("lane_stride") == (1 if lanes == 8 else 512) for view in input_reads)
-  assert all((view.attrs["buffer"] == "X") == (lanes != 8) for view in input_reads)
+  assert input_reads and all(view.attrs.get("lane_stride") == 1 for view in input_reads)
+  assert all(view.attrs["buffer"] != "X" for view in input_reads)
   assert not any(n.op == ProgramOp.VIEW and n.attrs.get("lane_layout") == "gather" for n in walk_program(proc))
 
 

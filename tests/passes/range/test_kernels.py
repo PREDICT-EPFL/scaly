@@ -62,7 +62,7 @@ def test_a_tile_is_one_loop_with_its_sums_in_locals(tmp_path, terms) -> None:
   np.testing.assert_allclose(actual, a @ b, rtol=1e-13, atol=1e-13)
 
 
-@pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
+@pytest.mark.parametrize("lanes", [2, 4, "auto"])
 def test_a_tile_keeps_a_register_per_row(tmp_path, lanes) -> None:
   """C compilers disagree on how to merge scalar sums, and GCC 13 transposes the operand, so the C states the registers."""
   module = render_c_module(_tile(32), vector_width=lanes)

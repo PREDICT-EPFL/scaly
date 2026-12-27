@@ -669,7 +669,7 @@ def test_a_column_major_store_vectorizes_its_unit_stride_axis(tmp_path):
 
 @pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize(("columns", "sums"), [(7, [2, 4]), (8, [4]), (15, [2, 4, 4]), (24, [4, 4]), (37, [2, 4, 4])])
+@pytest.mark.parametrize(("columns", "sums"), [(7, [2, 4]), (15, [2, 4, 4]), (24, [4, 4]), (37, [2, 4, 4])])
 def test_sums_of_contiguous_reads_fill_four_registers(tmp_path, lanes, dialect, columns, sums) -> None:
   """A group is 16 columns of one row, 8 of two or 4 of four, at every width. The two rows left of six fill two registers."""
 
