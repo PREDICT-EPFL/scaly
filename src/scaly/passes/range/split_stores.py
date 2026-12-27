@@ -302,7 +302,7 @@ def split_stores(g: RangeGraph, *, inlined: bool = False, mapped: bool = False) 
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
         continue
       data = [a.astype(np.int64) for a in tabulate(atoms, (r,), (n,))]
-      if (tile := periodic(np.stack(data))) is not None and tile[2] > 1:
+      if (tile := periodic(np.stack(data), minimum=(3 * n + 3) // 4)) is not None and tile[2] > 1:
         start, stop, width = tile
         out = dest
         for lo, hi in ((0, start), (start, stop), (stop, n)):

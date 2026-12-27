@@ -37,8 +37,8 @@ def runs(data: np.ndarray) -> list[tuple[int, int]]:
   return out
 
 
-def periodic(data: np.ndarray) -> tuple[int, int, int] | None:
-  """A tiled region covering at least three quarters of every row, as ``(start, stop, tile)``.
+def periodic(data: np.ndarray, minimum: int) -> tuple[int, int, int] | None:
+  """A tiled region of at least ``minimum`` entries per row, as ``(start, stop, tile)``.
 
   Each tile's entries advance by the same per-entry strides. Three tiles are needed to
   distinguish repetition from an arbitrary pair of tables. Probe short windows, verify the
@@ -52,12 +52,12 @@ def periodic(data: np.ndarray) -> tuple[int, int, int] | None:
   if not bends.any():
     return None
   bends_at = np.array([bends.argmax() + 1, len(bends) - bends[::-1].argmax()])
-  minimum = (3 * size + 3) // 4
   best: tuple[int, int, int] | None = None
   for at in dict.fromkeys((size // 3, size // 2, size // 4, size // 6, size // 8)):
     entries = np.arange(at, at + window)
-    for chunk in range(1, (size - at - window) // 2 + 1, 256):
-      widths = np.arange(chunk, min(chunk + 256, (size - at - window) // 2 + 1))
+    limit = min(size // 3, (size - at - window) // 2) + 1
+    for chunk in range(1, limit, 256):
+      widths = np.arange(chunk, min(chunk + 256, limit))
       span = np.maximum(3, (minimum + widths - 1) // widths) * widths
       fits = span <= size
       widths, span = widths[fits], span[fits]
@@ -71,8 +71,7 @@ def periodic(data: np.ndarray) -> tuple[int, int, int] | None:
         continue
       first, second, third = (data[:, entries[None, :] + k * widths[:, None]] for k in range(3))
       candidates = widths[((third - second) == (second - first)).all(axis=(0, 2))]
-      for width in candidates:
-        w = int(width)
+      for w in map(int, candidates):
         same = ((data[:, 2 * w :] - data[:, w:-w]) == (data[:, w:-w] - data[:, : -2 * w])).all(axis=0)
         breaks = np.flatnonzero(~same)
         start = int(breaks[breaks < at].max(initial=-1)) + 1

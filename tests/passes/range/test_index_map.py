@@ -55,12 +55,12 @@ def test_affine_runs_compare_differences_without_integer_overflow() -> None:
     assert runs(np.array([limits.min, limits.max, limits.max - 1])) == [(0, 2), (2, 3)]
 
 
-def _periodic_reference(data: np.ndarray) -> tuple[int, int, int] | None:
+def _periodic_reference(data: np.ndarray, minimum: int) -> tuple[int, int, int] | None:
   size = data.shape[1]
   window = min(64, size // 16)
   if window < 2 or not (np.diff(data, n=2, axis=1) != 0).any():
     return None
-  best, covered = None, 0
+  best, covered = None, minimum - 1
   for at in dict.fromkeys((size // 3, size // 2, size // 4, size // 6, size // 8)):
     for w in range(1, (size - at - window) // 2 + 1):
       if not np.array_equal(
@@ -74,9 +74,9 @@ def _periodic_reference(data: np.ndarray) -> tuple[int, int, int] | None:
       length = (end - start) // w * w
       if length >= 3 * w and length > covered:
         best, covered = (start, start + length, w), length
-      if covered >= size * 0.9:
-        return best
-  return best if covered >= size * 0.75 else None
+        if covered >= size * 0.9:
+          return best
+  return best
 
 
 def test_periodic_search_matches_full_verification() -> None:
@@ -84,7 +84,8 @@ def test_periodic_search_matches_full_verification() -> None:
     for entries in itertools.product((0, 1), repeat=size):
       row = np.array([entries], dtype=np.int64)
       for data in (row, np.tile(row, (1, 41 // max(1, size) + 1))):
-        np.testing.assert_equal(periodic(data), _periodic_reference(data))
+        minimum = (3 * data.shape[1] + 3) // 4
+        assert periodic(data, minimum) == _periodic_reference(data, minimum)
 
   rng = np.random.default_rng(763)
   for _ in range(64):
@@ -94,22 +95,21 @@ def test_periodic_search_matches_full_verification() -> None:
     body = (tile[:, None, :] + np.array([-3, 4])[:, None, None] * np.arange(repeats)[None, :, None]).reshape(2, -1)
     prefix, tail = (rng.integers(-16, 17, (2, int(rng.integers(0, body.shape[1] // 4 + 1)))) for _ in range(2))
     data = np.concatenate((prefix, body, tail), axis=1)
-    np.testing.assert_equal(periodic(data), _periodic_reference(data))
-    data[1, len(prefix[1]) + body.shape[1] // 2] += 1
-    data = data[:, ::-1]
-    np.testing.assert_equal(periodic(data), _periodic_reference(data))
+    minimum = int(rng.integers(data.shape[1] // 2, data.shape[1] + 1))
+    assert periodic(data, minimum) == _periodic_reference(data, minimum)
+    data[1, prefix.shape[1] + body.shape[1] // 2] += 1
+    assert periodic(data[:, ::-1], minimum) == _periodic_reference(data[:, ::-1], minimum)
 
   body = np.tile(rng.integers(-16, 17, (2, 64)), (1, 3))
   prefix, tail = (rng.integers(-16, 17, (2, 32)) for _ in range(2))
   data = np.concatenate((prefix, body, tail), axis=1)
-  assert periodic(data) == _periodic_reference(data) == (32, 224, 64)
-  data = np.pad(data, ((0, 0), (0, 1)))
-  assert periodic(data) is _periodic_reference(data) is None
+  assert periodic(data, 192) == (32, 224, 64)
+  assert periodic(data, 193) is None
 
   late_tile = np.zeros(257, dtype=np.int64)
   late_tile[-1] = 1
   data = np.tile(late_tile, (1, 12))
-  assert periodic(data) == _periodic_reference(data) == (0, data.shape[1], 257)
+  assert periodic(data, data.shape[1]) == (0, data.shape[1], 257)
 
 
 def test_short_periodic_region_does_not_trigger_a_scan_per_width(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,7 +126,7 @@ def test_short_periodic_region_does_not_trigger_a_scan_per_width(monkeypatch: py
     return flatnonzero(mask)
 
   monkeypatch.setattr(np, "flatnonzero", count_entries)
-  tile = periodic(data)
+  tile = periodic(data, 3 * data.shape[1] // 4)
   assert inspected <= 4 * data.shape[1]
   assert tile is None
 
