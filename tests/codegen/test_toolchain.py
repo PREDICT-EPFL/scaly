@@ -506,7 +506,7 @@ def test_native_recipe_uses_compiler_target_macros(tmp_path, monkeypatch, macros
 
   executable = tmp_path / "cc"
   executable.touch()
-  toolchain._native_recipe.cache_clear()
+  toolchain._host_libc.cache_clear()
   commands = []
 
   def preprocess(command, **kwargs):
@@ -520,18 +520,18 @@ def test_native_recipe_uses_compiler_target_macros(tmp_path, monkeypatch, macros
   assert recipe.vector_width == expected
   assert recipe.vector_libm == "none"
   assert commands[0][-5:] == ["-dM", "-E", "-x", "c", "-"]
-  toolchain._native_recipe.cache_clear()
+  toolchain._host_libc.cache_clear()
 
 
 @pytest.mark.parametrize("libc,version,expected", [("glibc", "2.35", "glibc"), ("glibc", "2.34", "none"), ("musl", "1.2", "none")])
 def test_native_recipe_checks_vector_libm_host(monkeypatch, libc: str, version: str, expected: str) -> None:
   from scaly.codegen import toolchain
 
-  toolchain._native_recipe.cache_clear()
+  toolchain._host_libc.cache_clear()
   monkeypatch.setattr(toolchain, "_native_macros", lambda command: "#define __AVX__ 1\n#define __x86_64__ 1\n")
   monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: (libc, version))
   assert toolchain.native_recipe(("cc",)).vector_libm == expected
-  toolchain._native_recipe.cache_clear()
+  toolchain._host_libc.cache_clear()
 
 
 def test_native_recipe_uses_fixed_sve_width(monkeypatch):
@@ -561,7 +561,7 @@ def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monke
     if args[-1] == "--version":
       return subprocess.CompletedProcess(args, 0, outputs["version"], "")
     probes += 1
-    version = kwargs["env"].get("SCALY_TEST_CC_VERSION", first.read_text())
+    version = os.environ.get("SCALY_TEST_CC_VERSION", first.read_text().strip())
     target = "__aarch64__" if "-mcpu=native" in args and "--target=plain" not in args else "PLAIN"
     macros = f"{outputs['macros']}#define __clang_major__ {version}\n#define {target} 1\n"
     return subprocess.CompletedProcess(args, 0, macros, "")
@@ -588,6 +588,7 @@ def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monke
       cc.unlink()
       cc.symlink_to(second)
   elif change == "executable":
+    second.write_text("19\n")
     second.replace(first)
   elif change == "environment":
     monkeypatch.setenv("SCALY_TEST_CC_VERSION", "19")

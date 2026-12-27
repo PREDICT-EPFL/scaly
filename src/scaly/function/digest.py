@@ -10,8 +10,7 @@ import os
 import struct
 import sys
 import weakref
-from collections.abc import Iterable
-from importlib.metadata import EntryPoint
+from importlib.metadata import entry_points
 from types import MappingProxyType
 from typing import Any
 
@@ -292,7 +291,8 @@ def _source_stat(path: str, stat: os.stat_result, *, follow_symlinks: bool = Tru
     _close_handle(handle)
 
 
-def _packages(plugins: Iterable[EntryPoint]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+def _packages(include_plugins: bool) -> tuple[tuple[str, tuple[str, ...]], ...]:
+  plugins = entry_points(group="scaly.solvers") if include_plugins else ()
   found = []
   for package in sorted({"scaly", *(ep.module.partition(".")[0] for ep in plugins)}):
     spec = importlib.util.find_spec(package)
@@ -300,8 +300,8 @@ def _packages(plugins: Iterable[EntryPoint]) -> tuple[tuple[str, tuple[str, ...]
   return tuple(found)
 
 
-def source_digest(plugins: Iterable[EntryPoint] = ()) -> str | None:
-  """A digest of the installed source of Scaly and the supplied solver plugins: every file's path and
+def source_digest(include_plugins: bool = True) -> str | None:
+  """A digest of the installed source of Scaly and optionally its solver plugins: every file's path and
   contents, and the interpreter's and NumPy's versions. Each file is read once per process.
 
   None when the files on disk may not be the code this process runs: a file, a link or a directory
@@ -309,7 +309,7 @@ def source_digest(plugins: Iterable[EntryPoint] = ()) -> str | None:
   bytecode older than its source's last change that Python would still load in its place."""
   digest = hashlib.sha256(f"{sys.version}\0{np.__version__}\0".encode())
   mark = LOADED_AT_NS - _CLOCK_SLACK_NS
-  for package, roots in _packages(plugins):
+  for package, roots in _packages(include_plugins):
     digest.update(f"{package}\0".encode())
     if not roots or not all(_scan(root, digest, mark) for root in roots):
       return None

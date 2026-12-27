@@ -49,7 +49,6 @@ from .abi import c_ident
 from .external import LibraryBuild, compile_library, libraries_of, link_flags, prepare_library
 from .aot import _RENDER_OBSERVERS, CModule, render_c_module
 from ..solvers.graph import solver_functions, solver_stats_symbols
-from ..solvers.registry import _backend_discovery, _solver_entry_points
 from ..ir.layout import DenseLayout, SparseLayout
 from ..passes import program
 from ..passes import range as range_ir
@@ -403,8 +402,7 @@ def _index_key(fun: ConcreteFunction, compiler: Compiler) -> str | None:
   if (key := _graph_key(fun)) is None:
     return None
   graph, uses_solver = key
-  plugins = _solver_entry_points() if uses_solver else ()
-  if (source := source_digest(plugins)) is None:
+  if (source := source_digest(uses_solver)) is None:
     return None
   recipe = _host_recipe(compiler.command)
   try:
@@ -490,7 +488,6 @@ def _write_cached_text(path: Path, text: str) -> None:
   _publish(temporary, path)
 
 
-@_backend_discovery()
 def _build_artifact(fun: ConcreteFunction) -> _Artifact:
   """Render, compile (if needed), and return a path to ``fun``'s cached shared object.
 

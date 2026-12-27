@@ -269,24 +269,13 @@ def _use_avx512() -> bool:
   return _native_avx512_supported(_host_cpu()) if AVX512 is None else AVX512
 
 
-@dataclass(frozen=True, slots=True)
-class _CompilerInputs:
-  command: tuple[str, ...]
-  executable: str
-  size: int
-  mtime_ns: int
-  file_identity: tuple[int, int, int]
-  cwd: str
-  environment: frozenset[tuple[str, str]]
+type _CompilerKey = tuple[tuple[str, ...], str, int, int, frozenset[tuple[str, str]]]
 
 
-def _compiler_inputs(command: tuple[str, ...]) -> _CompilerInputs:
+def _compiler_key(command: tuple[str, ...]) -> _CompilerKey:
   executable = Path(shutil.which(command[0]) or command[0]).resolve()
   stat = executable.stat()
-  # Wrappers can read arbitrary environment variables or resolve relative paths.
-  return _CompilerInputs(
-    command, str(executable), stat.st_size, stat.st_mtime_ns, (stat.st_dev, stat.st_ino, stat.st_ctime_ns), os.getcwd(), frozenset(os.environ.items())
-  )
+  return command, str(executable), stat.st_size, stat.st_mtime_ns, frozenset(os.environ.items())
 
 
 def _native_flags(command: tuple[str, ...]) -> tuple[str, ...]:
@@ -294,20 +283,13 @@ def _native_flags(command: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _native_macros(command: tuple[str, ...]) -> str:
-  return _probe_native_macros(_compiler_inputs(command), _native_flags(command))
+  return _probe_native_macros(_compiler_key(command), _native_flags(command))
 
 
 @lru_cache(maxsize=8)
-def _probe_native_macros(inputs: _CompilerInputs, flags: tuple[str, ...]) -> str:
-  return subprocess.run(
-    [*inputs.command, *flags, "-dM", "-E", "-x", "c", "-"],
-    input="",
-    text=True,
-    capture_output=True,
-    check=True,
-    cwd=inputs.cwd,
-    env=dict(inputs.environment),
-  ).stdout
+def _probe_native_macros(key: _CompilerKey, flags: tuple[str, ...]) -> str:
+  command, *_ = key
+  return subprocess.run([*command, *flags, "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True).stdout
 
 
 @lru_cache(maxsize=8)
@@ -317,26 +299,26 @@ def _macro_values(macros: str) -> dict[str, str]:
 
 def native_recipe(command: tuple[str, ...]) -> BuildRecipe:
   """Resolve the fixed host vector width and the available native math library for JIT compilation."""
-  return _native_recipe(_native_macros(command), AVX512)
-
-
-@lru_cache(maxsize=8)
-def _native_recipe(raw_macros: str, avx512: bool | None) -> BuildRecipe:
-  macros = _macro_values(raw_macros)
+  macros = _macro_values(_native_macros(command))
   sve256 = macros.get("__ARM_FEATURE_SVE_BITS", "0").isdigit() and int(macros.get("__ARM_FEATURE_SVE_BITS", "0")) >= 256
   vector_width = (
     8
-    if "__AVX512F__" in macros and not _gcc_avx512_workaround(macros, avx512)
+    if "__AVX512F__" in macros and not no_avx512_flags(command)
     else 4
     if "__AVX__" in macros or sve256
     else 2
     if {"__SSE2__", "__aarch64__"} & macros.keys()
     else 1
   )
-  libc, version = platform.libc_ver()
+  libc, version = _host_libc()
   version_parts = tuple(int(part) for part in version.split(".")[:2]) if version and all(p.isdigit() for p in version.split(".")[:2]) else ()
   vector_libm = "glibc" if "__x86_64__" in macros and libc == "glibc" and version_parts >= (2, 35) and vector_width > 1 else "none"
   return BuildRecipe(cpu="native", vector_width=vector_width, vector_libm=vector_libm)
+
+
+@lru_cache(maxsize=1)
+def _host_libc() -> tuple[str, str]:
+  return platform.libc_ver()
 
 
 def _is_zig(command: tuple[str, ...]) -> bool:
@@ -361,14 +343,14 @@ def no_gather_flags(command: tuple[str, ...]) -> tuple[str, ...]:
     return ()
   if _is_zig(command):
     return (_zig_cpu(),)
-  return _probe_no_gather_flags(_compiler_inputs(command))
+  return _probe_no_gather_flags(_compiler_key(command))
 
 
 @lru_cache(maxsize=8)
-def _probe_no_gather_flags(inputs: _CompilerInputs) -> tuple[str, ...]:
+def _probe_no_gather_flags(key: _CompilerKey) -> tuple[str, ...]:
+  command, *_ = key
   flags = ("-mno-gather", "-mno-scatter")
-  probe = subprocess.run([*inputs.command, *flags, "-E", "-x", "c", "-"], input="", capture_output=True, cwd=inputs.cwd, env=dict(inputs.environment))
-  return flags if probe.returncode == 0 else ()
+  return flags if subprocess.run([*command, *flags, "-E", "-x", "c", "-"], input="", capture_output=True).returncode == 0 else ()
 
 
 def no_avx512_flags(command: tuple[str, ...]) -> tuple[str, ...]:
@@ -377,14 +359,11 @@ def no_avx512_flags(command: tuple[str, ...]) -> tuple[str, ...]:
   They turn a shuffle that moves entries of a 512-bit vector between pairs into ``vpermilpd``,
   which cannot, and their own vectorizer writes such shuffles.
   """
-  return ("-mno-avx512f",) if _gcc_avx512_workaround(_macro_values(_native_macros(command)), AVX512) else ()
-
-
-def _gcc_avx512_workaround(macros: dict[str, str], avx512: bool | None) -> bool:
-  if avx512 or "__clang__" in macros or not {"__GNUC__", "__x86_64__"} <= macros.keys():
-    return False
+  macros = _macro_values(_native_macros(command))
+  if AVX512 or "__clang__" in macros or not {"__GNUC__", "__x86_64__"} <= macros.keys():
+    return ()
   version = int(macros["__GNUC__"]), int(macros["__GNUC_MINOR__"])
-  return version < (13, 4) or (14, 0) <= version < (14, 3)
+  return ("-mno-avx512f",) if version < (13, 4) or (14, 0) <= version < (14, 3) else ()
 
 
 def no_slp_flags(command: tuple[str, ...]) -> tuple[str, ...]:
@@ -428,15 +407,14 @@ def compiler_fingerprint(command: tuple[str, ...]) -> str:
   output, and its native target macros, so a wrapper, a patched compiler at the same path or another
   CPU misses the cache. The probes are reused for the same executable and invocation inputs.
   """
-  return _executable_fingerprint(_compiler_inputs(command), _native_flags(command))
+  return _executable_fingerprint(_compiler_key(command), _native_flags(command))
 
 
 @lru_cache(maxsize=8)
-def _executable_fingerprint(inputs: _CompilerInputs, flags: tuple[str, ...]) -> str:
-  version = subprocess.run(
-    [*inputs.command, "--version"], text=True, capture_output=True, check=True, cwd=inputs.cwd, env=dict(inputs.environment)
-  ).stdout
-  parts = [inputs.command, inputs.executable, inputs.size, inputs.mtime_ns, version, _probe_native_macros(inputs, flags)]
+def _executable_fingerprint(key: _CompilerKey, flags: tuple[str, ...]) -> str:
+  command, executable, size, mtime_ns, _ = key
+  version = subprocess.run([*command, "--version"], text=True, capture_output=True, check=True).stdout
+  parts = [command, executable, size, mtime_ns, version, _probe_native_macros(key, flags)]
   return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 

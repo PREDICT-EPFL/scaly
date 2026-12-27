@@ -14,7 +14,7 @@ from .model import SolverFunction
 from .nlp import build_nlp
 from .qp import build_qp
 from .problem import Problem
-from .registry import _backend_discovery, get_backend, require_backend
+from .registry import get_backend, require_backend
 from .stats import SolverStats
 
 if TYPE_CHECKING:
@@ -78,7 +78,6 @@ class Solver[V, P]:
     return self.function.solver_stats()
 
 
-@_backend_discovery()
 def solver[V: Dual[Any, Any], P: Dual[Any, Any]](
   problem: Problem[V, P],
   backend: str,

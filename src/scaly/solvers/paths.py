@@ -22,10 +22,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ..utils.env import ToolchainError, env_bool, env_path, shared_lib_ext
-from .registry import _backend_discovery, installed_backend_paths, loaded_backends
+from .registry import installed_backend_paths, loaded_backends
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
+
+  from .registry import SolverBackend
 
 
 class SolverLibraryError(ToolchainError):
@@ -44,6 +46,7 @@ class SolverPaths:
   # experimental fallback); None when the backend's library was not found.
   loads: dict[str, str | None]
   source: str
+  backends: dict[str, SolverBackend]
 
 
 def _package_root() -> Path:
@@ -149,19 +152,13 @@ def solver_paths(required: bool = False) -> SolverPaths:
   if required and (not loads or any(load is None for load in loads.values())):
     raise SolverLibraryError(solver_diagnostic())
 
-  return SolverPaths(include_tuple, lib_tuple, loads, source)
+  return SolverPaths(include_tuple, lib_tuple, loads, source, backends)
 
 
-def _backend_header(name: str) -> Path | None:
-  backend = loaded_backends().get(name)
-  return Path(backend.header) if backend is not None else None
-
-
-@_backend_discovery()
 def solver_header_include(name: str) -> str:
   paths = solver_paths()
-  rel = _backend_header(name)
-  if rel is not None:
+  if (backend := paths.backends.get(name)) is not None:
+    rel = Path(backend.header)
     for inc in paths.include_dirs:
       if (inc / rel).exists():
         return rel.as_posix()
@@ -169,24 +166,21 @@ def solver_header_include(name: str) -> str:
 
 
 def _header_available(paths: SolverPaths, name: str, extra_include_dirs: tuple[Path, ...] = ()) -> bool:
-  rel = _backend_header(name)
-  return rel is not None and any((inc / rel).exists() for inc in (*paths.include_dirs, *extra_include_dirs))
+  backend = paths.backends.get(name)
+  return backend is not None and any((inc / backend.header).exists() for inc in (*paths.include_dirs, *extra_include_dirs))
 
 
-@_backend_discovery()
 def solver_discoverable(name: str) -> bool:
   """Return whether Scaly can find the named solver plugin's library and C headers."""
   paths = solver_paths()
   return paths.loads.get(name) is not None and _header_available(paths, name)
 
 
-@_backend_discovery()
 def solver_loadable(name: str) -> bool:
   """Return whether the discovered solver can be dlopened and has headers for JIT/AOT codegen."""
-  if not solver_discoverable(name):
+  paths = solver_paths()
+  if (load_name := paths.loads.get(name)) is None or not _header_available(paths, name):
     return False
-  load_name = solver_paths().loads[name]
-  assert load_name is not None
   if sys.platform == "linux":
     return (
       subprocess.run(
@@ -218,7 +212,6 @@ def _include_dirs_from_cflags(cflags: list[str]) -> tuple[Path, ...]:
   return _dedup_paths([Path(flag[2:]) for flag in cflags if flag.startswith("-I") and len(flag) > 2])
 
 
-@_backend_discovery()
 def backend_compile_flags(names: Sequence[str], *, rpath: bool = True) -> list[str]:
   """Include/lib/rpath/link flags for the named solver plugins, in order.
 

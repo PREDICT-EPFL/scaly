@@ -85,14 +85,14 @@ def test_a_process_with_another_hash_seed_loads_the_library_without_lowering(tmp
 
 def test_plain_function_index_skips_solver_plugin_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
   calls = 0
-  discover = jit._solver_entry_points
+  discover = digest.entry_points
 
-  def count():
+  def count(**kwargs):
     nonlocal calls
     calls += 1
-    return discover()
+    return discover(**kwargs)
 
-  monkeypatch.setattr(jit, "_solver_entry_points", count)
+  monkeypatch.setattr(digest, "entry_points", count)
   assert _index_key(_fn()) is not None
   assert calls == 0
 

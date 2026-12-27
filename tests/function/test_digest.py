@@ -182,7 +182,7 @@ def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
   (root / "module.py").write_text("SCALE = 2.0\n")
   (root / "sub").mkdir()
   (root / "sub" / "rules.py").write_text("RULES = ()\n")
-  monkeypatch.setattr(digest, "_packages", lambda plugins: (("pkg", (str(root),)),))
+  monkeypatch.setattr(digest, "_packages", lambda include_plugins: (("pkg", (str(root),)),))
   _loaded(monkeypatch)
   return root
 
