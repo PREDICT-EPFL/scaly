@@ -9,6 +9,8 @@ from scipy import sparse
 from scaly.codegen import render_c_module
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
+from scaly.passes.range import lower_function
+from tests.passes.range.counting import executed
 
 
 def _arithmetic(node):
@@ -141,3 +143,30 @@ def test_specialized_scalar_sparse_extrema_keep_outer_coordinates(kind):
     for (value, index), axis in zip(host(x), axes, strict=True):
       np.testing.assert_equal(value.toarray() if sparse.issparse(value) else value, reference(dense, axis=axis, keepdims=True))
       np.testing.assert_equal(index, arg_reference(dense, axis=axis if axis != () else 1, keepdims=True))
+
+
+@pytest.mark.parametrize("width", [16, 128])
+def test_products_of_any_size_skip_the_columns_known_to_be_zero(width):
+  mask = np.zeros(12)
+  mask[[1, 2, 3, 8]] = 1
+  matrix, square, vector = Annotated[sc.MatrixXd, (width, 12)], Annotated[sc.MatrixXd, (width, width)], Annotated[sc.VectorXd, width]
+
+  def layers(x, w, gate):
+    d = x * mask
+    for _ in range(3):
+      d = gate[:, None] * (w @ d) + d
+    return d
+
+  inner = sc.Function.build(layers, (Annotated[matrix, "x"], Annotated[square, "w"], Annotated[vector, "gate"]), name="absent_columns")
+
+  @sc.function
+  def host(x: matrix, w: square, gate: vector):
+    return inner(x, w, gate)
+
+  rng = np.random.default_rng(613)
+  args = rng.normal(size=(width, 12)), rng.normal(size=(width, width)) / width, rng.normal(size=width)
+  np.testing.assert_allclose(host(*args), layers(*args), rtol=1e-12, atol=1e-14)
+  counts = executed(lower_function(host))
+  assert counts[ProgramOp.SELECT] == 0
+  # Three products and gates over the four active columns, after one multiplication by the mask.
+  assert counts[ProgramOp.MUL] <= 3 * 4 * width * (width + 1) + 12 * width

@@ -149,7 +149,6 @@ def rangeify(
   *,
   symbols: dict[ConcreteFunction, str],
   residuals: frozenset[ConcreteFunction],
-  scalarize: bool,
   argument_support: tuple[Support, ...] | None,
   specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str],
   graphs: Graphs,
@@ -162,7 +161,6 @@ def rangeify(
     private,
     symbols,
     residuals,
-    scalarize=scalarize,
     argument_support=argument_support,
     specialize=specialize,
     graphs=graphs,
@@ -180,7 +178,6 @@ class _Rangeify:
     residuals: frozenset[ConcreteFunction],
     *,
     normalize: Callable[[ConcreteFunction], ConcreteFunction] | None = None,
-    scalarize: bool = True,
     argument_support: tuple[Support, ...] | None = None,
     specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
     graphs: Graphs | None = None,
@@ -194,11 +191,6 @@ class _Rangeify:
     self.links = links
     self.fun = self.share(fun)
     self.graphs = {} if graphs is None else graphs
-    self.scalarize = (
-      scalarize
-      and fun._effective_lowering not in {"block", "opaque"}
-      and (fun._effective_lowering == "scalar" or sum(n.type.storage_size for n in fun.nodes if n.op in ELEMENTWISE) <= 4096)
-    )
     self.symbols, self.residuals = symbols, residuals
     self.specialize = specialize
     self.support_of = (lambda node: node.support) if argument_support is None else specialize_support(self.fun, argument_support, OP_INFO, is_map)
@@ -812,12 +804,10 @@ class _Rangeify:
 
   def read(self, node: Expr, coords: Coords) -> RangeNode:
     if node in self.bound:
-      return index(self.bound[node], self.position(node, coords))
+      return self.supported(node, coords, index(self.bound[node], self.position(node, coords)))
     if node.op == ExprOp.INPUT:
       buffer, layout = self.params[node]
-      value = index(buffer, self.layout_position(node, coords, layout))
-      valid = self.support_mask(node, coords)
-      return value if valid is None else alu(ProgramOp.SELECT, valid, value, const(0, node.type.dtype))
+      return self.supported(node, coords, index(buffer, self.layout_position(node, coords, layout)))
     if node.op == ExprOp.CONST:
       data = np.asarray(node.value)
       # A broadcast constant, such as a large zero base, repeats one entry without storing the others.
@@ -838,12 +828,14 @@ class _Rangeify:
   def reader(self, node: Expr) -> Reader:
     return lambda coords: self.read(node, coords)
 
-  def support_mask(self, node: Expr, coords: Coords) -> RangeNode | None:
+  def supported(self, node: Expr, coords: Coords, value: RangeNode) -> RangeNode:
+    """``value``, or zero outside the support of ``node``. Later passes find most zeros from those of the operands, but not
+    those of a sum, which can stay a loop, nor those of an input or of a value stored before the loop that reads it."""
     support = self.support_of(node)
     if support is None or len(support) >= node.type.storage_size:
-      return None
+      return value
     mask = np.fromiter((at in support for at in stored_indices(node.type)), dtype=bool, count=node.type.storage_size)
-    return index(table(mask), self.position(node, coords))
+    return alu(ProgramOp.SELECT, index(table(mask), self.position(node, coords)), value, const(0, node.type.dtype))
 
   # --- rules -----------------------------------------------------------------------------------
 
@@ -864,9 +856,9 @@ class _Rangeify:
         # Targets too many to tabulate: each scatter pushes its sources into its target instead.
         planned = runtime_scatter(self, node, dense) if op == ExprOp.SCATTER else rule(self, node, dense)
       reads, build = self.sparse_operands(*planned)
-    if self.scalarize and not _is_view(node) and (valid := self.support_mask(node, coords)) is not None:
-      previous = build
-      build = lambda values: alu(ProgramOp.SELECT, valid, previous(values), const(0, node.type.dtype))
+    if node.op in (ExprOp.MATMUL, ExprOp.REDUCE):
+      total = build
+      build = lambda values: self.supported(node, coords, total(values))
     return _Plan([(arg, c if c is WHOLE else tuple(map(self.simplify, c))) for arg, c in reads], build)
 
   def sparse_operands(self, reads: Reads, build: Build) -> tuple[Reads, Build]:

@@ -64,6 +64,10 @@ _ARITH: Arith[RangeNode] = Arith(
 )
 
 
+_FACTORS = {ProgramOp.MUL: 2, ProgramOp.DIV: 1}
+"""How many of an operation's first operands make it zero when they are."""
+
+
 class _Dynamic(Exception):
   pass
 
@@ -141,6 +145,9 @@ def _fold(node: RangeNode, *, strict: bool = False, memo: dict[RangeNode, RangeN
     return node
   if (strict or node.attrs.get("strict")) and node.dtype.is_floating and node.op != ProgramOp.SELECT:
     return RangeNode(node.op, node.args, {**node.attrs, "strict": True}, dtype=node.dtype)
+  # As with an operand that is not a constant, a known zero stays zero whatever multiplies or divides it.
+  if node.dtype.is_floating and any(is_const(a) and a.attrs["value"] == 0 for a in node.args[: _FACTORS.get(node.op, 0)]):
+    return const(0, node.dtype)
   if node.args and all(is_const(a) for a in node.args):
     value = evaluate(node.op, [a.attrs["value"] for a in node.args], node.dtype)
     return node if value is None else const(value, node.dtype)
@@ -614,7 +621,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     known: dict[RangeNode, _Buffer] = {}
     scalar_stores: dict[RangeNode, _Buffer] = {}
     simplify_memo: dict[RangeNode, RangeNode] = {}
-    contraction_values: set[RangeNode] = set()
+    written: set[RangeNode] = set()  # what the stores written out so far compute
     explicit_axes = any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in nodes)
     scan_index = g.inputs[0] if indexed_scan else None
     scalars: dict[RangeNode, _ScalarFacts] = {}
@@ -689,12 +696,11 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         growth -= used
       assert budget.work is not None
       work_left = budget.work
+      written.update(budget.seen)
       return used
 
     def new_budget(cap: int = target.scalarize_budget) -> _Budget:
-      return _Budget(
-        None if forced else min(remaining, growth, cap), work=work_left, longest=None if forced else target.unroll_budget, paid=contraction_values
-      )
+      return _Budget(None if forced else min(remaining, growth, cap), work=work_left, longest=None if forced else target.unroll_budget, paid=written)
 
     def emit(dest: RangeNode, array: _Buffer, size: int) -> RangeNode:
       for at in range(size):
@@ -845,8 +851,6 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           for at in range(size):
             budget.spend(array[at])
           commit(budget)
-          if node.op == RangeOp.SPARSE_CONTRACT:
-            contraction_values.update(budget.seen)
           result = emit(dest, array, size)
         except _Dynamic:
           pass

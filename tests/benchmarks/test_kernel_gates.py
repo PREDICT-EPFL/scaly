@@ -22,6 +22,7 @@ from scaly.passes.range import lower_function, main_proc
 from benchmarks import registry
 from benchmarks.harness.cell import render
 from benchmarks.harness.dispatch import dispatch_metrics
+from tests.passes.range.counting import executed
 
 pytestmark = pytest.mark.slow
 
@@ -74,6 +75,13 @@ def test_chain_jacobian_preserves_the_mass_loop(tmp_path: Path) -> None:
     assert bodies
     lines.append(sum(len(body.splitlines()) for body in bodies))
   assert lines[1] < 1.2 * lines[0]
+
+
+@pytest.mark.parametrize(("case", "size", "multiplies"), [("npmpc/jac/scaly", 12, 102_876), ("npmpc_decoder/jac/scaly", 64, 352_380)])
+def test_npmpc_jacobian_tests_no_support_at_run_time(case: str, size: int, multiplies: int) -> None:
+  counts = executed(lower_function(as_concrete(registry.CASES[case].build(size))))
+  assert counts[ProgramOp.SELECT] <= 2700
+  assert counts[ProgramOp.MUL] <= multiplies
 
 
 def test_npmpc_jacobian_source_is_independent_of_horizon_and_width(tmp_path: Path) -> None:

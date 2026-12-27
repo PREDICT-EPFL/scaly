@@ -111,7 +111,6 @@ def lower_function(
       lambda: scope.allocate("t"),
       symbols=symbols,
       residuals=residuals,
-      scalarize=original is not fun or normalized._effective_lowering == "scalar",
       argument_support=arguments,
       specialize=specialize,
       graphs=nested,
