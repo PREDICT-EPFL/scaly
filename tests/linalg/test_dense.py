@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated
 from functools import partial
+from itertools import product
 
 import numpy as np
 import pytest
@@ -16,6 +17,7 @@ import scipy.linalg
 
 import scaly as sc
 from scaly import linalg
+from scaly.function.model import as_concrete
 import scaly.passes.range as range_ir
 from scaly.ir.program import ProgramOp, walk_program
 
@@ -186,6 +188,99 @@ def test_cholesky_derivatives_match_the_unrolled_reference() -> None:
   reference = sc.Function.build(reference_body, (Annotated[sc.Expr[np.ndarray], N * N, "p"],), outputs=outputs, name="reference")
 
   _check_derivatives(factor, reference, _spd(np.random.default_rng(3)).reshape(-1), "L")
+
+
+def test_cholesky_hessian_uses_the_factor_tangent_in_the_lowered_program() -> None:
+  n = 60
+  k = 2.0 * np.eye(n) + 0.1 * np.ones((n, n))
+
+  def logdet(s):
+    L, _ = linalg.cholesky(sc.const(k) * s.exp())
+    return sc.diag(L).log().sum()
+
+  @sc.function
+  def hessian(s: sc.Scalar64):
+    return sc.hessian(logdet(s), s)
+
+  program = range_ir.lower_function(hessian)
+  forward = [proc for proc in program.args if proc.attrs["name"].startswith(f"cholesky_{n}x{n}_") and "_fwd_" in proc.attrs["name"]]
+  assert not [
+    proc.attrs["name"] for proc in forward if any(node.op == ProgramOp.FOR and node.args[0].attrs.get("carried") for node in walk_program(proc))
+  ]
+  assert len(forward) == 1  # the output and saved factor use the same tangent helper
+  np.testing.assert_allclose(hessian(np.array(0.7)), 0.0, atol=1e-12)
+
+
+def _finite_hessian(cost, point: np.ndarray) -> np.ndarray:
+  eps = 2e-4
+  steps = eps * np.eye(len(point))
+  return np.array(
+    [[(cost(point + a + b) - cost(point + a - b) - cost(point - a + b) + cost(point - a - b)) / (4 * eps**2) for b in steps] for a in steps]
+  )
+
+
+@pytest.mark.parametrize("routine", ["cholesky", "pos"])
+@pytest.mark.parametrize("n", [1, N])
+def test_batched_hessians_and_status(routine, n) -> None:
+  rng = np.random.default_rng(42)
+  k0 = np.stack([_spd(rng, n) for _ in range(3)])
+  dk = rng.normal(size=k0.shape)
+  b0, db = rng.normal(size=(2, 3, n, 2))
+  failing_entry = np.zeros_like(k0)
+  failing_entry[0, 0, 0] = 1.0
+
+  @sc.function
+  def curvature(p: sc.Vector2d, offset: sc.Scalar64):
+    k = sc.const(k0) + p[0] * sc.const(dk) + offset * sc.const(failing_entry)
+    b = sc.const(b0) + p.sum() * sc.const(db)
+    x, status = linalg.cholesky(k) if routine == "cholesky" else linalg.solve(k, b, assume="pos")
+    return sc.tup(status, sc.hessian(0.5 * sc.sumsqr(x + 1.0), p))
+
+  def cost(p):
+    k = np.tril(k0 + p[0] * dk)
+    k += np.swapaxes(np.tril(k, -1), -1, -2)
+    b = b0 + p.sum() * db
+    x = np.linalg.cholesky(k) if routine == "cholesky" else np.linalg.solve(k, b)
+    return 0.5 * np.sum((x + 1.0) ** 2)
+
+  p = np.array([0.2, -0.3])
+  status, hess = curvature(p, np.array(0.0))
+  np.testing.assert_array_equal(status, [0, 0, 0])
+  np.testing.assert_allclose(hess, _finite_hessian(cost, p), atol=1e-7, rtol=1e-6)
+  np.testing.assert_array_equal(curvature(p, np.array(-2.0 * k0[0, 0, 0]))[0], [1, 0, 0])
+
+
+@pytest.mark.parametrize(("lower", "trans", "unit"), list(product((False, True), repeat=3)))
+def test_triangular_hessian_with_matrix_and_rhs_active(lower, trans, unit) -> None:
+  rng = np.random.default_rng(28)
+  t, b = _triangular(rng), rng.normal(size=(N, 3))
+  dt, db = rng.normal(size=t.shape), rng.normal(size=b.shape)
+
+  @sc.function
+  def curvature(p: sc.Vector2d):
+    T, B = sc.const(t) + p[0] * sc.const(dt), sc.const(b) + p[1] * sc.const(db)
+    x = linalg.solve_triangular(T, B, lower=lower, trans=trans, unit_diagonal=unit)
+    return sc.hessian(0.5 * sc.sumsqr(x), p)
+
+  def cost(p):
+    T = t + p[0] * dt
+    T = np.tril(T, -int(unit)) if lower else np.triu(T, int(unit))
+    if unit:
+      T += np.eye(N)
+    x = np.linalg.solve(T.T if trans else T, b + p[1] * db)
+    return 0.5 * np.sum(x * x)
+
+  p = np.array([0.2, -0.3])
+  np.testing.assert_allclose(curvature(p), _finite_hessian(cost, p), atol=1e-6, rtol=1e-6)
+
+
+def test_triangular_rhs_tangent_does_not_read_the_original_rhs() -> None:
+  @sc.function
+  def rhs_tangent(T: Annotated[sc.MatrixXd, (N, N)], B: Annotated[sc.MatrixXd, (N, 3)], dB: Annotated[sc.MatrixXd, (N, 3)]):
+    return sc.jvp(linalg.solve_triangular(T, B, lower=True), B, dB)
+
+  fn = as_concrete(rhs_tangent)
+  assert fn.inputs[1] not in fn.nodes
 
 
 @pytest.mark.parametrize(("lower", "trans", "unit"), [(True, False, False), (False, True, True)])

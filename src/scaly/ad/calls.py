@@ -59,15 +59,21 @@ def body_tangents(
   """Tangents of the selected results of ``callee``, with ``seeds`` keyed by input index.
 
   An output with a forward rule, ``jvp`` or ``tangent``, maps the single-seed rule over the seeds.
-  Every other result, residuals included, differentiates the body with the caller's seed-axis
-  traversal.
+  A designated residual shares that rule. Other results differentiate the body with the caller's
+  seed-axis traversal.
   """
+  outputs = tuple(_tangent_output(callee, i) for i in outputs)
   ruled = _forward_rule(callee) is not None
   body = [i for i in outputs if not ruled or i >= len(callee.outputs)]
   tangents = dict(
     zip(body, pushforward([callee.results[i] for i in body], {callee.inputs[k]: seed for k, seed in seeds.items()}, nseed, callee.name))
   )
   return tuple(tangents[i] if i in tangents else _rule_tangent(callee, i, seeds, nseed) for i in outputs)
+
+
+def _tangent_output(callee: ConcreteFunction[Any, Any], result: int) -> int:
+  rules = callee.rules
+  return rules.forward_results[result] if rules is not None and result < len(rules.forward_results) else result
 
 
 def _forward_rule(callee: ConcreteFunction[Any, Any]) -> ConcreteFunction[Any, Any] | None:
@@ -78,19 +84,22 @@ def _forward_rule(callee: ConcreteFunction[Any, Any]) -> ConcreteFunction[Any, A
 
 def _rule_tangent(callee: ConcreteFunction[Any, Any], output: int, seeds: dict[int, Expr], nseed: int) -> Expr:
   """The rule mapped over the seeds. A ``tangent`` rule reads the residuals of a call of ``callee``
-  on its own inputs, which a forward helper receives from its caller's invocation."""
+  on its own inputs, which a forward helper receives from its caller's invocation. Simplify absent
+  directions before collecting residuals so unused work stays out of the call."""
   rule = _forward_rule(callee)
   assert rule is not None and callee.rules is not None
-  reads = _reads(callee, output)
   leading = callee._call(callee.inputs)[len(callee.outputs) :] if rule is callee.rules.tangent else callee.inputs
+  if rule is callee.rules.tangent and not callee.rules.forward_results:
+    leading = tuple(res if res.op == ExprOp.INPUT else arg for res, arg in zip(callee.rules.residuals, leading, strict=True))
   specs = [(values(value).ravel(), 0, 0) for value in leading]
   for k, inp in enumerate(callee.inputs):
-    seed = seeds.get(k) if reads[k] else None
-    specs.append(
-      (Expr.const(np.zeros(inp.type.storage_size, dtype=inp.type.dtype.numpy()), dtype=inp.type.dtype), 0, 0)
-      if seed is None
-      else (values(seed).reshape((nseed * inp.type.storage_size,)), 0, inp.type.storage_size)
-    )
+    seed = seeds.get(k)
+    specs.append((values(zeros_like(inp)).ravel(), 0, 0) if seed is None else (values(seed).ravel(), 0, inp.type.storage_size))
+  if rule is callee.rules.tangent and rule.rules is None and len(seeds) < len(callee.inputs):
+    inactive = {formal: zeros_like(formal) for k, formal in enumerate(rule.inputs[len(leading) :]) if k not in seeds}
+    rule = rule._replace(outputs=tuple(simplify_cse_fixpoint(substitute(result, inactive)) for result in rule.outputs))
+    used = set(rule.nodes)
+    specs = [spec if formal in used else (values(zeros_like(formal)).ravel(), 0, 0) for formal, spec in zip(rule.inputs, specs, strict=True)]
   return _stored_result(_mapped_call(rule, nseed, specs, output), callee.outputs[output], (nseed,))
 
 
@@ -300,6 +309,13 @@ def _sibling(expr: Expr, result: int) -> Expr:
   else:
     template = _mapped_call(callee, expr.attrs["length"], list(zip(expr.args, expr.attrs["starts"], expr.attrs["strides"], strict=True)), result)
   return Expr(expr.op, expr.args, template.type, attrs={**expr.attrs, "output": result}, lowering=expr.lowering)
+
+
+def forward_call(expr: Expr) -> Expr:
+  """Use the same call result for a forward rule and the saved copies that share it."""
+  result = expr.attrs["output"]
+  output = _tangent_output(expr.attrs["callee"], result)
+  return expr if result == output else _sibling(expr, output)
 
 
 def _inline_residuals(callee: ConcreteFunction[Any, Any], exprs: Sequence[Expr | None]) -> tuple[Expr | None, ...]:

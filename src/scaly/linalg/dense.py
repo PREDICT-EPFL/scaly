@@ -8,11 +8,11 @@ from typing import Annotated, Any
 import numpy as np
 
 from ..function.annotated import DenseTensor, Tup, tup
-from ..function.api import custom_derivative, function
+from ..function.api import _custom_derivative, custom_derivative, function
 from ..function.model import Function
 from ..function.sugar import broadcast, scan, vmap
-from ..ir.expr import Expr, _operands, argmax, as_expr, equal, gather, minimum, promote_dtype, scatter, stack, where, zeros_like
-from ..ir.types import TensorType, dtypes
+from ..ir.expr import Expr, _operands, argmax, as_expr, equal, from_dense, gather, minimum, promote_dtype, scatter, stack, where, zeros_like
+from ..ir.types import SparsityPattern, TensorType, dtypes
 
 _STATUS = TensorType((), dtypes.int32)
 type Index = Annotated[DenseTensor, TensorType((), dtypes.int64)]
@@ -97,10 +97,9 @@ def _substitution(lower: bool, trans: bool, unit: bool) -> Function:
 
 @cache
 def _triangular(lower: bool, trans: bool, unit: bool) -> Function:
-  """The substitution with reverse rules: a solve with the transposed matrix and an outer product.
+  """Substitution with derivative rules that reuse the solution of the original call.
 
-  The rule calls the plain transposed substitution, since a transposed solve with rules would call
-  this one back while its rules are bound.
+  The reverse rule calls the plain transposed substitution so binding the rules terminates.
   """
   name = _name(lower, trans, unit)
 
@@ -117,7 +116,18 @@ def _triangular(lower: bool, trans: bool, unit: bool) -> Function:
     n = T.shape[0]
     return tup(_masked(G, np.tril(np.ones((n, n)), -int(unit)) if lower else np.triu(np.ones((n, n)), int(unit))), B_bar)
 
-  return custom_derivative(_substitution(lower, trans, unit), fwd=fwd, bwd=bwd)
+  @function(f"{name}_tangent")
+  def tangent(
+    residuals: Tup[Annotated[DenseTensor, "T"], Annotated[DenseTensor, "X"]],
+    directions: Tup[Annotated[DenseTensor, "dT"], Annotated[DenseTensor, "dB"]],
+  ) -> DenseTensor:
+    (T, X), (dT, dB) = residuals, directions
+    triangle = np.tril if lower else np.triu
+    mask = triangle(np.ones(T.shape, dtype=bool), -int(unit) if lower else int(unit))
+    dT = from_dense(dT, SparsityPattern.from_mask(mask))
+    return _substitution(lower, trans, unit)(T, dB - ((dT.T if trans else dT) @ X).to_dense())
+
+  return custom_derivative(_substitution(lower, trans, unit), fwd=fwd, bwd=bwd, tangent=tangent)
 
 
 @function("cholesky_dot")
@@ -183,11 +193,8 @@ def _cholesky_bwd(L: DenseTensor, weights: Tup[Annotated[DenseTensor, "L_bar"], 
   return _lower_cotangent(S)
 
 
-_cholesky = custom_derivative(
-  function("cholesky")(_cholesky_parts),
-  fwd=_cholesky_fwd,
-  tangent=_cholesky_tangent,
-  bwd=_cholesky_bwd,
+_cholesky = _custom_derivative(
+  function("cholesky")(_cholesky_parts), fwd=_cholesky_fwd, tangent=_cholesky_tangent, bwd=_cholesky_bwd, residual_tangent_outputs=(0,)
 )
 
 

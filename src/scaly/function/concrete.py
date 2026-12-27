@@ -91,6 +91,8 @@ class CustomRules:
   output in each input, ``[output][input]``, or ``None`` for dense. ``tangent`` takes the residuals
   and then one tangent per input, flat, and returns one tangent per output; at most one of ``jvp``
   and ``tangent`` is set.
+  ``forward_results`` maps each result to the index used for its tangent, with an empty tuple
+  when every result uses its own index.
   """
 
   jvp: ConcreteFunction | None = None
@@ -98,6 +100,7 @@ class CustomRules:
   residuals: tuple[Expr, ...] = ()
   sparsity: tuple[tuple[SparsityPattern, ...], ...] | None = None
   tangent: ConcreteFunction | None = None
+  forward_results: tuple[int, ...] = ()
 
   @cached_property
   def key(self) -> tuple[str, ...]:

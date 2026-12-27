@@ -28,7 +28,7 @@ from ..ir.expr import (
 )
 from ..ir.types import CanonicalPattern, TensorType, stored_indices
 from ..passes.expr import simplify_cse_fixpoint
-from .calls import _call_jvp_many, _cond_jvp_many, _is_zero_const, _loop_jvp_many, read_args
+from .calls import _call_jvp_many, _cond_jvp_many, _is_zero_const, _loop_jvp_many, forward_call, read_args
 from .rules import (
   ELEMENTWISE,
   Mask,
@@ -106,9 +106,10 @@ def _pushforward(outputs: Sequence[Expr], seeds: dict[Expr, Expr], nseed: int, c
   tangents: dict[int, Expr | None] = {}
   pending = [(out, False) for out in reversed(outputs)]
   while pending:
-    expr, visited = pending.pop()
-    if expr.id in tangents:
+    result, visited = pending.pop()
+    if result.id in tangents:
       continue
+    expr = forward_call(result) if result.op == ExprOp.CALL or is_map(result) else result
     args = (
       ()
       if expr.op == ExprOp.STOP_GRADIENT
@@ -119,7 +120,7 @@ def _pushforward(outputs: Sequence[Expr], seeds: dict[Expr, Expr], nseed: int, c
       else expr.args
     )
     if expr.type.dtype.is_floating and nseed and args and not visited:
-      pending.append((expr, True))
+      pending.append((result, True))
       pending.extend((arg, False) for arg in reversed(args) if arg.id not in tangents)
       continue
     if not expr.type.dtype.is_floating or not nseed or expr.op in {ExprOp.CONST, ExprOp.STOP_GRADIENT}:
@@ -185,7 +186,7 @@ def _pushforward(outputs: Sequence[Expr], seeds: dict[Expr, Expr], nseed: int, c
           tangent = move_mask(
             tangent, lambda t, pattern=pattern: pack(gather(t, stored_indices(type_)).reshape(type_.storage_shape), pattern, shape=type_.shape)
           )
-    tangents[expr.id] = None if tangent is not None and _prunable_support(tangent) == frozenset() else tangent
+    tangents[result.id] = None if tangent is not None and _prunable_support(tangent) == frozenset() else tangent
   return tuple(tangents[out.id] if tangents[out.id] is not None or not out.type.dtype.is_floating else _zero_tangent(out, nseed) for out in outputs)
 
 
