@@ -14,9 +14,12 @@ from scaly.ad.forward import jvp_many
 from scaly.codegen import render_c_module
 from scaly.codegen.toolchain import find_c_compiler
 from scaly.function.concrete import ConcreteFunction
+from scaly.ir import program as p
 from scaly.ir.expr import Expr
 from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
+from scaly.ir.types import dtypes
 from scaly.passes.program._common import trip_count
+from scaly.passes.program.scheduling import remove_trivial_loops
 from scaly.passes.range import lower_function, main_proc
 from tests.passes.range.counting import executed
 
@@ -283,6 +286,17 @@ def test_no_loop_of_one_step_and_no_decided_select(case, lanes, isolated_cache) 
       condition, yes, no = node.args
       assert not any(arm.op == ProgramOp.SELECT and arm.args[0] == condition for arm in (yes, no))
   _check(f"nest_{case}_values", shapes, body, reference)
+
+
+def test_a_loop_of_one_step_takes_its_early_exit_with_it() -> None:
+  """The exit would otherwise leave the loop around it, or stand outside any loop."""
+  flag, y = p.buffer("flag", dtypes.bool_, (3,)), p.buffer("y", dtypes.float64, (3,))
+  outer = p.var("i")
+  leave = p.break_if(p.load(p.view(flag, [outer])))
+  write = p.store(p.view(y, [p.add(outer, p.var("r"))]), p.const_float(1.0))
+  inner = p.for_(p.range_("r", 0, 1, carried=True), [write, leave])
+  (loop,) = remove_trivial_loops([p.for_(p.range_("i", 0, 3, carried=True), [inner, leave])])
+  assert loop.args[1:] == (p.store(p.view(y, [outer]), p.const_float(1.0)), leave)
 
 
 def _unbound(stmt: ProgramNode, bound: frozenset[str] = frozenset()) -> set[str]:
