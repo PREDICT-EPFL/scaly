@@ -126,6 +126,53 @@ def test_sparse_gradient_and_hessian_keep_logical_coordinates_without_dense_stor
   np.testing.assert_allclose(got[1], [2, 2, 2])
 
 
+@pytest.mark.parametrize(("n", "layout", "triangle"), [(72, "csr", "full"), (72, "csc", "upper"), (72, "csr", "lower"), (32, "csc", "full")])
+def test_sparse_input_arrow_hessian_recovers_in_stored_coordinates(monkeypatch, n, layout, triangle):
+  from scaly.ad import sparse as ad_sparse
+
+  pattern = CanonicalPattern((n, 2), tuple(range(n)), tuple(i % 2 for i in range(n)))
+  leaf = Annotated[sc.AnyTensor, TensorType(pattern.shape, pattern=pattern), sc.Layout(layout)]
+
+  @sc.function(f"sparse_input_arrow_{triangle}")
+  def loss(x: leaf):
+    z = sc.values(x)
+    hub, tail = z[1], z[2:-1]
+    return hub * sc.where(tail > 0, tail.sin(), 0.0).sum() + sc.sumsqr(z[1:-1])
+
+  build = ad_sparse._sparse_jacobian_colored
+
+  def count_directions(expr, wrt, sparsity, colors, recovery_indices=None):
+    assert max(colors) + 1 == (2 if n == 72 else n - 2)
+    return build(expr, wrt, sparsity, colors, recovery_indices)
+
+  monkeypatch.setattr(ad_sparse, "_sparse_jacobian_colored", count_directions)
+  point = np.linspace(-0.3, 0.8, n)
+  coordinates = pattern.rows, pattern.cols
+  x = sparse.coo_array((point, coordinates), shape=pattern.shape)
+  compact = sc.sparse_hessian(loss, triangle=triangle, layout=sc.Layout(layout))
+  dense = sc.hessian(loss)
+  reference = dense(x)
+  expected = {"full": reference, "upper": np.triu(reference), "lower": np.tril(reference)}[triangle]
+  actual = compact(x)
+  assert isinstance(actual, sparse.csr_array | sparse.csc_array)
+  assert actual.format == layout
+  np.testing.assert_allclose(actual.toarray(), expected, rtol=1e-12, atol=1e-12)
+
+  if n == 72 and triangle == "full":
+
+    @sc.function
+    def total(x: leaf):
+      return sc.values(compact(x)).sum()
+
+    epsilon = 1e-6
+    direction = np.eye(n)
+    plus = [dense(sparse.coo_array((point + epsilon * d, coordinates), shape=pattern.shape)).sum() for d in direction]
+    minus = [dense(sparse.coo_array((point - epsilon * d, coordinates), shape=pattern.shape)).sum() for d in direction]
+    expected_gradient = (np.asarray(plus) - np.asarray(minus)) / (2 * epsilon)
+    gradient = sparse.coo_array(sc.gradient(total)(x)).toarray()
+    np.testing.assert_allclose(gradient[coordinates], expected_gradient, rtol=1e-6, atol=1e-7)
+
+
 @pytest.mark.parametrize("shape", [(), (3,), (2, 1)])
 def test_sparse_forward_broadcast_keeps_seed_axis_separate(shape):
   import scaly as sc
@@ -289,50 +336,3 @@ def test_repeated_gather_count_does_not_imply_full_jacobian_coverage():
   np.testing.assert_array_equal(compact.sparsity.to_mask(), [[True, True]])
   np.testing.assert_allclose(actual, [[2 * np.cos(0.3), 3]], rtol=1e-13, atol=1e-13)
   np.testing.assert_allclose(actual, dense, rtol=1e-13, atol=1e-13)
-
-
-@pytest.mark.parametrize(("n", "layout", "triangle"), [(72, "csr", "full"), (72, "csc", "upper"), (72, "csr", "lower"), (32, "csc", "full")])
-def test_sparse_input_arrow_hessian_recovers_in_stored_coordinates(monkeypatch, n, layout, triangle):
-  from scaly.ad import sparse as ad_sparse
-
-  pattern = CanonicalPattern((n, 2), tuple(range(n)), tuple(i % 2 for i in range(n)))
-  leaf = Annotated[sc.AnyTensor, TensorType(pattern.shape, pattern=pattern), sc.Layout(layout)]
-
-  @sc.function(f"sparse_input_arrow_{triangle}")
-  def loss(x: leaf):
-    z = sc.values(x)
-    hub, tail = z[1], z[2:-1]
-    return hub * sc.where(tail > 0, tail.sin(), 0.0).sum() + sc.sumsqr(z[1:-1])
-
-  build = ad_sparse._sparse_jacobian_colored
-
-  def count_directions(expr, wrt, sparsity, colors, recovery_indices=None):
-    assert max(colors) + 1 == (2 if n == 72 else n - 2)
-    return build(expr, wrt, sparsity, colors, recovery_indices)
-
-  monkeypatch.setattr(ad_sparse, "_sparse_jacobian_colored", count_directions)
-  point = np.linspace(-0.3, 0.8, n)
-  coordinates = pattern.rows, pattern.cols
-  x = sparse.coo_array((point, coordinates), shape=pattern.shape)
-  compact = sc.sparse_hessian(loss, triangle=triangle, layout=sc.Layout(layout))
-  dense = sc.hessian(loss)
-  reference = dense(x)
-  expected = {"full": reference, "upper": np.triu(reference), "lower": np.tril(reference)}[triangle]
-  actual = compact(x)
-  assert isinstance(actual, sparse.csr_array | sparse.csc_array)
-  assert actual.format == layout
-  np.testing.assert_allclose(actual.toarray(), expected, rtol=1e-12, atol=1e-12)
-
-  if n == 72 and triangle == "full":
-
-    @sc.function
-    def total(x: leaf):
-      return sc.values(compact(x)).sum()
-
-    epsilon = 1e-6
-    direction = np.eye(n)
-    plus = [dense(sparse.coo_array((point + epsilon * d, coordinates), shape=pattern.shape)).sum() for d in direction]
-    minus = [dense(sparse.coo_array((point - epsilon * d, coordinates), shape=pattern.shape)).sum() for d in direction]
-    expected_gradient = (np.asarray(plus) - np.asarray(minus)) / (2 * epsilon)
-    gradient = sparse.coo_array(sc.gradient(total)(x)).toarray()
-    np.testing.assert_allclose(gradient[coordinates], expected_gradient, rtol=1e-6, atol=1e-7)
