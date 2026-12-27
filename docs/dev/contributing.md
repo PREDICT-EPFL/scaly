@@ -73,7 +73,7 @@ has no license directory.
 ## Run the checks
 
 ```bash
-uv run pytest -n=auto              # tests except those marked slow, in parallel
+uv run pytest -n=auto              # default suite in parallel
 uv run ruff check                  # lint
 uv run ruff format --check         # formatting, as CI runs it; drop --check to fix
 uv run ty check --error-on-warning # types, including expected-error assertions
@@ -86,8 +86,10 @@ Type checking also covers the benchmarks. Their CasADi imports are treated as `A
 because CasADi does not supply complete type information. This exception applies only
 to benchmark files, so Scaly calls and the benchmark code's own annotations remain checked.
 
-Tests marked `@pytest.mark.slow` are deselected by default. Use `uv run pytest -n=auto -m=`
-to include every test, or `-m slow` to select only slow tests.
+The default suite skips both `slow` and `nightly` tests. Mark extra deterministic cases
+`@pytest.mark.slow` and exhaustive sweeps or fresh random searches `@pytest.mark.nightly`.
+Use `uv run pytest -n=auto -m "not nightly"` for the Platforms selection and
+`uv run pytest -n=auto -m=` for the full suite. Use `-m nightly` to run only the nightly cases.
 
 The root `conftest.py` checks the node-ID baseline when collecting the complete suite with `-m=`.
 CI checks this in `lint`. After adding, removing, or renaming a test, regenerate it from the complete
@@ -135,14 +137,14 @@ Pull requests and the merge queue run the same jobs of `ci.yml`, all on the Pyth
   `sys.version_info`, because CI runs a single Python version and would never test the other branch.
 - `docs` builds the site and fails on any warning, such as a broken link.
 - `platforms / linux-x86_64` builds the wheels and checks clean installations. Its pytest suite
-  includes the Scaly closed-loop examples and skips tests marked `slow`.
+  includes the Scaly closed-loop examples and skips tests marked `slow` or `nightly`.
 - `smoke / linux-x86_64` builds the wheels and runs the benchmark smoke checks.
 - `ci` passes only when every other job passed. It is the one required check, and its summary
   reports the Linux build, install, test and smoke results.
 
 `Platforms` runs after each push to main, except changes confined to `internal/**`. It runs the
-complete suite, including slow tests, on linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64,
-and repeats it on linux-x86_64 with JIT index verification. One push run executes at a time, with
+default and slow tests on linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64,
+and repeats them on linux-x86_64 with JIT index verification. One push run executes at a time, with
 at most one waiting. A newer push replaces the waiting run. Manual runs use separate concurrency groups per
 branch, including on main, so they cannot replace a waiting push run.
 
@@ -164,7 +166,7 @@ are cached per compiler. Release validation uses Nightly or Release artifacts, i
 ## Nightly and release checks
 
 The nightly builds wheels on all four platforms, then checks three groups. Its toolchain and
-Python groups include slow tests:
+Python groups run the full suite, including both `slow` and `nightly` tests.
 
 - `toolchain / <image> <compiler>` runs the unit tests and benchmark smoke with each compiler
   and runner image.
@@ -205,8 +207,8 @@ has its tests in `tests/passes/range/`. Outside the mirror:
   generated benchmark kernels.
   [Conventions](conventions.md#tests-against-benchmarks) explains which side a check belongs on.
 - `tests/fuzz/` draws random programs and compares their compiled results and derivatives with NumPy.
-  The programs are the same in every run. A failure prints a small program that can be pasted into a
-  test. To cover a new operation, add one `@op` function to `tests/fuzz/programs.py`.
+  The default and slow tests use fixed seeds. Nightly also draws fresh programs. A failure prints
+  a small program that can be pasted into a test. To cover a new operation, add one `@op` function to `tests/fuzz/programs.py`.
 - `tests/typing/` holds the expected-error assertions that `ty check` covers.
 - `tests/baseline/` holds `pytest_nodeids.txt` and the generated-C snapshots under `c/`, checked by
   the root-level `tests/test_c_snapshot.py`.

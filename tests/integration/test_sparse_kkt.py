@@ -98,7 +98,7 @@ def kkt_assembly(name):
   return (P, A, G), offsets, quantities, assemble
 
 
-@pytest.mark.parametrize("name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else pytest.mark.slow) for name in PROBLEMS])
+@pytest.mark.parametrize("name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else pytest.mark.nightly) for name in PROBLEMS])
 def test_maros_meszaros_kkt_and_products_without_dense_matrix_buffers(name):
   (P, A, G), offsets, quantities, assemble = kkt_assembly(name)
   n, p, m = P.shape[0], A.shape[0], G.shape[0]
