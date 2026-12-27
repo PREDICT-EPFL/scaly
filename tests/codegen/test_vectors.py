@@ -15,6 +15,7 @@ from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.types import dtypes
 from scaly.utils.names import NameScope
+from scaly.passes.program import optimize_program, prepare_scalar
 from scaly.passes.program.pack_workspace import pack_workspace
 from scaly.passes.program.vector import LaneBuilder
 from tests.compilers import c_compiler
@@ -311,6 +312,26 @@ def _lane_program(params, stages, scratch, body):
   )
   promoted = [ProgramNode(buf.op, buf.args, {**buf.attrs, "chunk_scope": loop.attrs["vector_helper"]}, dtype=buf.dtype) for buf in promoted]
   return p.program([p.proc("kernel", params, [*promoted, loop])])
+
+
+def test_outlined_vector_helper_runs_full_and_partial_chunks(tmp_path, monkeypatch):
+  stages = 17
+  x, y = (p.buffer(name, dtypes.float64, (stages,)) for name in ("x", "y"))
+  i = p.var("i")
+  value = p.load(p.view(x, [i]))
+  body = [p.store(p.view(y, [i]), p.add(p.mul(value, value), p.const_float(2.0)))]
+  program = _lane_program([x, y], stages, [], body)
+  monkeypatch.setattr(prepare_scalar, "_VECTOR_INLINE_NODE_LIMIT", 10)
+  run, source = _compile(optimize_program(program), tmp_path)
+  assert "static __attribute__((noinline)) void lanes_1(" in source
+  assert source.count("lanes_1(") == 3
+
+  inputs = np.linspace(-2.0, 2.0, stages)
+  result = np.full(stages + 1, -999.0)
+  pointer = ctypes.POINTER(ctypes.c_double)
+  run(inputs.ctypes.data_as(pointer), result.ctypes.data_as(pointer))
+  np.testing.assert_array_equal(result[:-1], inputs**2 + 2.0)
+  assert result[-1] == -999.0
 
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])

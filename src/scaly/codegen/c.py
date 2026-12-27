@@ -918,6 +918,8 @@ def _render_vector_helpers(
     ]
     params += [f"{n.dtype.c_type} {c_ident(n.attrs['name'])}" for n in variables]
     qualifier = "static inline __attribute__((always_inline))" if dialect == "gnu" else "static inline"
+    if dialect == "gnu" and not byte_workspace and stmt.attrs.get("noinline"):
+      qualifier = "static __attribute__((noinline))"
     lines.append(f"{qualifier} void {helper}({', '.join(params)}) {{")
     # Range bounds hold no BUFFER, so these are the vector body's declarations in walk order.
     local_buffers = [n for n in reversed(nodes) if n.op == ProgramOp.BUFFER]

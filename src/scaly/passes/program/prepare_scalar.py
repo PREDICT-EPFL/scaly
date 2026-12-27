@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Set
+from itertools import islice
 
 from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...utils.names import c_ident
 from .scheduling import ScalarNameAllocator, schedule_values
+
+
+_VECTOR_INLINE_NODE_LIMIT = 16384
 
 
 def prepare_scalar_expressions(prog: ProgramNode, *, scheduled: Set[ProgramNode] = frozenset()) -> ProgramNode:
@@ -20,7 +24,12 @@ def prepare_scalar_expressions(prog: ProgramNode, *, scheduled: Set[ProgramNode]
         out.append(stmt)
         continue
       if stmt.op == ProgramOp.FOR:
-        out.append(ProgramNode(stmt.op, (stmt.args[0], *rewrite_body(stmt.args[1:], names)), stmt.attrs, dtype=stmt.dtype))
+        children = rewrite_body(stmt.args[1:], names)
+        attrs = stmt.attrs
+        # A large lane body can dominate native optimization when it is forced into its callers.
+        if "vector_helper" in attrs and sum(1 for _ in islice(walk_program(children[0]), _VECTOR_INLINE_NODE_LIMIT)) == _VECTOR_INLINE_NODE_LIMIT:
+          attrs = {**attrs, "noinline": True}
+        out.append(ProgramNode(stmt.op, (stmt.args[0], *children), attrs, dtype=stmt.dtype))
         continue
       if stmt.op == ProgramOp.IF:
         declarations, (condition,) = schedule_values((stmt.args[0],), names)

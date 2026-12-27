@@ -3188,6 +3188,7 @@ tests/codegen/test_vectors.py::test_mapped_temporaries_share_unused_tail_of_larg
 tests/codegen/test_vectors.py::test_mapped_temporaries_share_unused_tail_of_larger_slot[0-gnu]
 tests/codegen/test_vectors.py::test_mapped_temporaries_share_unused_tail_of_larger_slot[65536-c]
 tests/codegen/test_vectors.py::test_mapped_temporaries_share_unused_tail_of_larger_slot[65536-gnu]
+tests/codegen/test_vectors.py::test_outlined_vector_helper_runs_full_and_partial_chunks
 tests/codegen/test_vectors.py::test_public_mapped_block_matrix_promotes_lane_scratch[c]
 tests/codegen/test_vectors.py::test_public_mapped_block_matrix_promotes_lane_scratch[gnu]
 tests/codegen/test_vectors.py::test_public_render_pipeline_keeps_ordered_reduction[2-c]
