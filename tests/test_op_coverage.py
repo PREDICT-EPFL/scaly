@@ -18,7 +18,6 @@ ELEMENTWISE = COMMON_ELEMENTWISE_UNARY | COMMON_ELEMENTWISE_BINARY | COMMON_ELEM
 # The elementwise table names every member once; elsewhere only arithmetic identities may.
 EXISTING_ELEMENTWISE_REFERENCES = {
   ("ad/rules.py", "ELEMENTWISE"): " ".join(op.name for op in ELEMENTWISE),
-  ("passes/expr.py", "fuse_scatter_adds"): "ADD",
   ("passes/expr.py", "_structural_key"): "ADD MUL",
   ("passes/expr.py", "SIMPLIFY_PATTERNS"): "ADD SUB MUL MUL DIV NEG POW",
   # The masked cotangent a select sends, and the one op whose dtype is its own target.

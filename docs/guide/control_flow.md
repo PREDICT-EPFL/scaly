@@ -221,6 +221,9 @@ A function returning both the value and its gradient runs the loop forwards once
 stored values in its backward pass. Forward over reverse computes second derivatives through the
 same executed steps, as in `root_second_derivative` above.
 
+When a conditional branch gathers one entry from an array, the backward loop can still process the
+full array at each step.
+
 `max_trajectory=` sets a conservative bound on primal trajectory storage for one user loop. The check
 counts all carries and uses the static `length` or `max_iter`. For example, a four-element carry at
 `length=200` counts as 800 trajectory elements. Stacked outputs do not count toward this limit. Each
