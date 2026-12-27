@@ -5,12 +5,112 @@ import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.codegen import render_c_module
 from scaly.function.concrete import ConcreteFunction
+from tests.passes.range.counting import executed
 
 
 def evaluate(inputs, outputs, point):
   fn = ConcreteFunction._from_exprs("loop_reverse", inputs, outputs, [x.name for x in inputs], [f"out{i}" for i in range(len(outputs))])
   return fn(*point)
+
+
+@pytest.mark.parametrize("derivative", ["reverse_read", "forward_write", "reverse_write"])
+def test_indexed_loop_derivative_work_grows_linearly(derivative):
+  def measure(n):
+    t = sc.sym("t", ())
+    a = sc.const(np.linspace(0.1, 1, n)) * t
+    if derivative == "reverse_read":
+
+      def read(s, k, a):
+        return s + sc.gather(a, k) ** 2
+
+      cost, _ = sc.scan(read, sc.const(0.0), (sc.broadcast(a),), length=n, index=True)
+    else:
+
+      def write(x, k, a):
+        return sc.scatter(x, k, sc.gather(a, k).sin(), combine="set")
+
+      x, _ = sc.scan(write, a * 0.0, (sc.broadcast(a),), length=n, index=True)
+      cost = sc.sumsqr(x)
+    result = sc.jacobian(cost, t) if derivative == "forward_write" else sc.gradient(cost, t)
+    module = render_c_module(ConcreteFunction._from_exprs("indexed_loop", [t], [result], ["t"], ["derivative"]), frame_budget=0, vector_width=1)
+    return sum(executed(module.program).values()), module.workspace_size
+
+  small_work, small_workspace = measure(64)
+  large_work, large_workspace = measure(256)
+  assert 0 < large_work <= 7 * small_work
+  assert large_workspace <= 7 * small_workspace + 128
+
+
+@pytest.mark.parametrize("multiple", [False, True])
+@pytest.mark.parametrize("steps", [0, 7])
+def test_indexed_while_derivatives_match_unrolled(multiple, steps):
+  t, init = sc.sym("t", ()), sc.sym("init", 4)
+  trip = sc.sym("trip", (), dtype=sc.dtypes.int64)
+
+  def step(x, k, t, trip):
+    i = k // 2 - 1
+    old = sc.gather(x, i, mode="fill") if multiple else sc.const(0.0)
+    update = (t + old**2 + k.cast(sc.dtypes.float64) / 10).sin()
+    if multiple:
+      i, update = sc.stack([i, i]), sc.stack([t**2, update])
+    return sc.scatter(x, i, update, combine="set", mode="fill")
+
+  final, _ = sc.while_loop(lambda x, k, t, trip: k < trip, step, init, max_iter=10, index=True, params=(t, trip), max_trajectory=40)
+  ref = init
+  for k in range(steps):
+    ref = step(ref, sc.const(np.int64(k)), t, trip)
+  cost, reference = sc.sumsqr(final), sc.sumsqr(ref)
+  derivatives = [sc.gradient(cost, t), sc.jacobian(cost, t).reshape(()), sc.gradient(cost, init), sc.hessian(cost, t)]
+  expected = [sc.gradient(reference, t), sc.gradient(reference, t), sc.gradient(reference, init), sc.hessian(reference, t)]
+  args = [t, init, trip]
+  point = [0.23, np.array([0.41, -0.54, 0.6, -0.1]), steps]
+  for actual, want in zip(evaluate(args, derivatives, point), evaluate(args, expected, point), strict=True):
+    np.testing.assert_allclose(actual, want, atol=1e-12)
+  plus, minus = [evaluate(args, [cost], [point[0] + dt, *point[1:]]) for dt in (1e-5, -1e-5)]
+  np.testing.assert_allclose(evaluate(args, derivatives[:2], point), (plus - minus) / 2e-5, atol=1e-9)
+
+
+def test_indexed_broadcast_sums_masked_contributions_before_accumulating():
+  x = sc.sym("x", 64)
+
+  def step(s, k, x):
+    value = sc.gather(x, k, mode="fill")
+    square = sc.where(value > -0.5, value**2, 0.0)
+    return s + square, square * 2
+
+  final, (rows,) = sc.scan(step, sc.const(0.0), (sc.broadcast(x),), length=65, index=True)
+  cost = final + rows.sum()
+  direction = sc.const(np.ones(64))
+  grad = sc.gradient(cost, x)
+  data = np.linspace(-1.0, 1.0, 64)
+  data[-1] = -0.0
+  actual, curvature = evaluate([x], [grad, sc.jvp(grad, x, direction)], [data])
+  np.testing.assert_allclose(actual, np.where(data > -0.5, 6 * data, 0.0))
+  np.testing.assert_allclose(curvature, np.where(data > -0.5, 6.0, 0.0))
+  assert not np.signbit(actual[-1])
+
+
+def test_single_set_derivatives_keep_only_the_selected_seeds():
+  x, value = sc.sym("x", 3), sc.sym("value", ())
+  idx = sc.sym("idx", (), dtype=sc.dtypes.int64)
+  dx, dv, seed = sc.sym("dx", 3), sc.sym("dv", ()), sc.sym("seed", 3)
+  result = sc.scatter(x, idx, value, combine="set", mode="fill")
+  tangent = sc.jvp(result, x, dx)
+  update_tangent = sc.jvp(result, value, dv)
+  base, update = sc.vjp((result,), (x, value), (seed,))
+  inputs = [x, value, idx, dx, dv, seed]
+  data = [1.0, 2.0, 3.0]
+  g = np.array([np.nan, -0.0, np.inf])
+  dot, replacement, bar, take = evaluate(inputs, [tangent, update_tangent, base, update], [data, 0.5, 0, g, -0.0, g])
+  assert bar[0] == 0.0 and np.signbit(bar[1]) and np.isposinf(bar[2]) and np.isnan(take)
+  np.testing.assert_array_equal(dot, [0.0, -0.0, np.inf])
+  assert np.signbit(dot[1]) and np.signbit(replacement[0])
+  for outside in (-1, 3):
+    bar, take = evaluate(inputs, [base, update], [data, 0.5, outside, g, -0.0, g])
+    np.testing.assert_array_equal(bar, g)
+    assert np.signbit(bar[1]) and take == 0.0
 
 
 @pytest.mark.parametrize(("length", "reverse"), [(0, False), (1, False), (4, False), (4, True)])

@@ -31,7 +31,7 @@ from ..ir.expr import (
 from ..ir.types import TensorType, dtypes, _uniform_value
 from ..passes.expr import simplify_cse_fixpoint
 from .helpers import HelperKey, helper_name
-from .rules import _mask_of, _masked, _sample_stored, accumulate, activity, carry_masks, cotangent_mask, move_mask
+from .rules import _accumulate_broadcast, _mask_of, _masked, _sample_stored, accumulate, activity, carry_masks, cotangent_mask, move_mask
 from .sparsity import _callee_mask, _depends_on, _incidence, _mask_sparsity, _prunable_support, _stored_slots, column_coloring
 
 _Pushforward = Callable[[Sequence[Expr], dict[Expr, Expr], int, str], tuple[Expr | None, ...]]
@@ -901,8 +901,11 @@ def _loop_vjp(
       trajectory = len(callee.results) + 1 + i
       if trajectory in seeds:
         grads[i] = grads[i] + seeds[trajectory]
-    inputs = (*lams.values(), *sums.values(), *callee.inputs[nc:skip], *callee.inputs[:nc], *callee.inputs[skip:], *seeds.values())
-    outputs = (*[grads[i] for i in carries], *[sums[i] + grads[skip + i] for i in params], *[grads[skip + i] for i in sliced])
+    # Broadcast contributions can read the old cotangents before the carry updates overwrite them.
+    outputs = (*[_accumulate_broadcast(sums[i], grads[skip + i]) for i in params], *[grads[i] for i in carries], *[grads[skip + i] for i in sliced])
+    used = set(topo(outputs))
+    history = tuple(carry for carry in callee.inputs[:nc] if carry in used)
+    inputs = (*sums.values(), *lams.values(), *callee.inputs[nc:skip], *history, *callee.inputs[skip:], *seeds.values())
     cache[key] = ConcreteFunction._from_exprs(
       helper_name(callee, key), inputs, outputs, [str(x.name) for x in inputs], [f"out{i}" for i in range(len(outputs))], role="adjoint"
     )
@@ -911,13 +914,15 @@ def _loop_vjp(
   stored = length * sum(inp.type.storage_size for inp in callee.inputs[:nc])
   if limit is not None and stored > limit:
     raise ValueError(f"loop {callee.name!r} would store {stored} trajectory elements, exceeding max_trajectory={limit}; use sc.custom_derivative")
-  args = [cots.get(i, zeros_like(expr.args[i])) for i in carries]
-  args += [zeros_like(callee.inputs[skip + i]) for i in params]
+  args = [zeros_like(callee.inputs[skip + i]) for i in params]
+  args += [cots.get(i, zeros_like(expr.args[i])) for i in carries]
   starts, strides = [], []
-  for i in range(nc):
-    args.append(_loop_node(callee, cond, expr.args, attrs, len(callee.results) + 1 + i))
-    starts.append(0)
-    strides.append(callee.inputs[i].type.storage_size)
+  formals = set(fn.inputs)
+  for i, carry in enumerate(callee.inputs[:nc]):
+    if carry in formals:
+      args.append(_loop_node(callee, cond, expr.args, attrs, len(callee.results) + 1 + i))
+      starts.append(0)
+      strides.append(carry.type.storage_size)
   # The primal step number occupies the backward body's index formal.
   args += list(expr.args[nc : nc + len(attrs["starts"])])
   starts += list(attrs["starts"])
@@ -947,10 +952,10 @@ def _loop_vjp(
   def result(i: int) -> Expr:
     return _loop_node(fn, None, tuple(args), backward, i)
 
-  ret = [(expr.args[i], result(j)) for j, i in enumerate(carries)]
+  ret = [(expr.args[i], result(len(params) + j)) for j, i in enumerate(carries)]
   for j, i in enumerate(params):
     formal = callee.inputs[skip + i]
-    grad = result(len(carries) + j)
+    grad = result(j)
     ret.append(
       (expr.args[nc + i], _scatter_zero(values(grad).ravel(), attrs["starts"][i] + np.arange(formal.type.storage_size), expr.args[nc + i].shape))
     )
