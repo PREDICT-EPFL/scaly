@@ -404,7 +404,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
   def overflows(reduction: RangeNode, loops: Sequence[RangeNode]) -> bool:
     """Whether a sum steps over the rows of operands that do not fit in the L1 cache, so that taking it row by row reads them in order."""
     if math.prod(length(domain_of(r)) or GROUP_SIZE + 1 for r in loops) <= GROUP_SIZE:
-      return False  # The outputs are one group, which reads its operands once.
+      return False  # A lone group takes one pass over its terms with four lanes, and at most four with one.
     reads = _reads(reduction)
     entries: Counter[RangeNode] = Counter()
     for read in reads:
