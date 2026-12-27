@@ -81,12 +81,9 @@ def test_grouped_cholesky_and_triangular_solve_match_numpy(monkeypatch, isolated
   assert status == 0
   np.testing.assert_allclose(L, expected, rtol=1e-13, atol=1e-14)
   np.testing.assert_allclose(solved, np.linalg.solve(expected, b), rtol=1e-13, atol=1e-14)
-  groups = [
-    n
-    for n in walk_program(range_ir.lower_function(factor_and_solve, vector_width=2))
-    if n.op == ProgramOp.FOR and n.args[0].args[2].attrs.get("value") == 4
-  ]
-  assert groups  # those of the factorization, as the one group of four columns in the solve needs no loop
+  loops = [n for n in walk_program(range_ir.lower_function(factor_and_solve, vector_width=2)) if n.op == ProgramOp.FOR]
+  assert any(n.args[0].args[2].attrs.get("value") == 4 for n in loops), "the factorization takes four rows at a time"
+  assert any(n.attrs.get("vector_count") == 4 for n in loops), "the solve takes four right-hand sides at a time"
 
 
 EPS = np.finfo(np.float64).eps

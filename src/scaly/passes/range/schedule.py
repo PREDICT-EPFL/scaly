@@ -146,7 +146,9 @@ def reduction_groups(value: RangeNode, axis: RangeNode) -> tuple[RangeNode, ...]
 
 def reads_neighbours(value: RangeNode, axis: RangeNode) -> bool:
   """Whether neighbouring points of the axis share each read or read neighbouring entries, so that one register holds them."""
-  return all(stride(n.args[1], axis) in (0, 1) for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX)
+  positions = (n.args[1] for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX)
+  # A cast here only promises bounds. It does not change which entry is read.
+  return all(stride(at.args[0] if at.op == ProgramOp.CAST else at, axis) in (0, 1) for at in positions)
 
 
 def _every_entry(test: RangeNode, uses: Counter[RangeNode], rewritten: dict[RangeNode, RangeNode]) -> RangeNode | None:
@@ -592,15 +594,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
   def local(value: RangeNode) -> list[RangeNode]:
     return toposort((value,), scalar_args)
 
-  @cache
-  def grouped(n: RangeNode) -> bool:
-    _, position, value, *loops = n.args
-    return stride(position, loops[-1]) == 1 and bool(reduction_groups(value, loops[-1])) and reads_neighbours(value, loops[-1])
-
   def choose(n: RangeNode, candidates: list[RangeNode]) -> RangeNode | None:
     _, position, value, *loops = n.args
-    if loops[-1] in candidates and grouped(n):
-      return loops[-1]
     contiguous = next((r for r in candidates if stride(position, r) == 1), None)
     if contiguous is not None and (product := _store_product(value)) is not None:
       _, (left, right) = product
@@ -679,18 +674,20 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
             source.op == RangeOp.CALL and source.attrs.get("pure") and templates is not None and templates(source.attrs["callee"]).scalar_kernel
           ):
             continue
+        _, position, value, *loops = n.args
+        # Outputs next to each other fill registers without moving any operand, whatever the other loops offer.
+        row = next((r for r in loops[-1:] if stride(position, r) == 1 and reduction_groups(value, r) and reads_neighbours(value, r)), None)
         candidates = [
           r
-          for r in n.args[3:]
+          for r in loops
           if r not in frozen
           and r.attrs["axis_type"] == AxisType.LOOP
           and not conflicts[r] & selected
           and isinstance(domain_of(r), (Dense, Mapped, SparseSlot))
-          and (length(domain_of(r)) or 0)
-          >= (mapped_width if isinstance(domain_of(r), Mapped) else min(width, GROUP_WIDTH) if r is n.args[-1] and grouped(n) else width)
+          and (length(domain_of(r)) or 0) >= (mapped_width if isinstance(domain_of(r), Mapped) else min(width, GROUP_WIDTH) if r is row else width)
           and independent(n, r)
         ]
-        if candidates and (chosen := choose(n, candidates)) is not None:
+        if candidates and (chosen := row if row in candidates else choose(n, candidates)) is not None:
           selected.add(chosen)
       for n in reductions:
         body = n.args[1]

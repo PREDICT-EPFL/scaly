@@ -533,6 +533,7 @@ class _Bufferize:
   def group(self, node: RangeNode, rows: list[dict[RangeNode, ProgramNode]], columns: list[ProgramNode], scopes: list[_Scope]) -> None:
     """Run the sums of the outputs at ``rows`` and ``columns`` in the same loops."""
     dest, position, value, *loops = node.args
+    target = self.buffer(dest)
     r = loops[-1]
     if isinstance(domain_of(r), Carried) and r.args:
       scopes = scopes[-1:]  # With a loaded bound, keep reads inside the group even if they do not depend on its index.
@@ -542,7 +543,6 @@ class _Bufferize:
         output[reduction] = acc
     positions = self.values_for(position, scopes, outputs)
     values_ = self.values_for(value, scopes, outputs)
-    target = self.buffer(dest)
     scopes[-1].statements.extend(p.store(_view(target, at), v) for at, v in zip(positions, values_, strict=True))
 
   def values_for(self, value: RangeNode, scopes: list[_Scope], outputs: Sequence[dict[RangeNode, ProgramNode]]) -> list[ProgramNode]:
@@ -635,7 +635,7 @@ class _Bufferize:
           lowered[n] = p.load(_view(self.table(source) if is_table(source) else self.buffer(source), lowered[position]))
       else:
         scalar = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
-        lowered[n] = fold_program(scalar, strict=True) if scalar.dtype.is_floating else scalar
+        lowered[n] = fold_program(scalar, strict=True)
       if depth < len(scopes) - 1 and n.op not in (RangeOp.RANGE, RangeOp.CONST, RangeOp.REDUCE):
         name = self.names.allocate("v")
         scopes[depth].statements.append(p.assign(name, lowered[n], n.dtype, declare=True))
