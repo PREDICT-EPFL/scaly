@@ -48,8 +48,9 @@ def _scratch(program: ProgramNode) -> list[ProgramNode]:
   return [n for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
 
 
-@pytest.mark.parametrize("terms", [5, 32, 70])
+@pytest.mark.parametrize("terms", [5, 32, 513])
 def test_a_tile_is_one_loop_with_its_sums_in_locals(tmp_path, terms) -> None:
+  """513 terms no longer fit in the L1 cache, which does not matter to a tile that reads each of them once."""
   module = render_c_module(_tile(terms), vector_width=1)
   assert _loops(module.program) == [(RangeKind.REDUCE, terms, 1)]
   assert not _scratch(module.program) and not module.workspace_size
@@ -128,6 +129,18 @@ def test_rows_of_dot_products_keep_a_register_per_row(tmp_path, lanes) -> None:
     function, _ = _compile_module(module, folder, "gnu", defines=(f"-DSCALY_VECTOR_WIDTH={width}",) if lanes == "auto" else ())
     actual = _evaluate(function, np.hstack([matrix, b]), 21 * 8)[: 21 * 8].reshape(21, 8)
     np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-12)
+
+
+@pytest.mark.parametrize(("lanes", "registers"), [(2, 2), (4, 1), (8, 1), ("auto", 2)])
+def test_a_lone_group_of_four_fills_one_register_when_the_target_has_four_lanes(lanes, registers) -> None:
+  """Two registers of two lanes cost Clang a quarter more time on x86, and one register of four runs twice on a target with two lanes."""
+
+  @sc.function
+  def solve(L: Annotated[sc.MatrixXd, (32, 32)], b: Annotated[sc.MatrixXd, (32, 4)]):
+    return sc.linalg.solve_triangular(L, b, lower=True)
+
+  program = render_c_module(solve, vector_width=lanes).program
+  assert {n.attrs["vector_registers"] for n in walk_program(program) if n.attrs.get("vector_registers")} == {registers}
 
 
 def test_a_tile_mapped_over_lanes_takes_one_row_at_a_time() -> None:

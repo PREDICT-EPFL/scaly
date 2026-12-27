@@ -198,8 +198,9 @@ def test_grouped_outputs_keep_order_with_loaded_bounds(tmp_path, rows, terms):
 
 
 @pytest.mark.parametrize("scale", [None, 0.5], ids=["alone", "scaled"])
-@pytest.mark.parametrize("cache_bytes", [0, 32 * 1024])
-def test_the_cache_budget_selects_interchange(tmp_path, cache_bytes, scale):
+@pytest.mark.parametrize(("columns", "cache_bytes"), [(17, 0), (17, 32 * 1024), (16, 0)])
+def test_the_cache_budget_selects_interchange(tmp_path, columns, cache_bytes, scale):
+  """One group of sums reads its operands once, so only several groups gain from the interchange."""
   from scaly.ir import range as r
   from scaly.ir.range_spec import spec_expanded, verify_range
   from scaly.passes.range.bufferize import bufferize
@@ -207,23 +208,51 @@ def test_the_cache_budget_selects_interchange(tmp_path, cache_bytes, scale):
   from tests.codegen.test_float32 import _run_raw
 
   dtype = dtypes.float64
-  a, w, out = (r.param(name, size, dtype, kind) for name, size, kind in (("a", 11, "input"), ("weights", 99, "input"), ("out", 9, "output")))
-  i, k = r.range_(0, r.Dense(9)), r.range_(1, r.Dense(11), axis_type=r.AxisType.REDUCE)
-  value = r.reduce("add", r.index(a, k) * r.index(w, 9 * k + i), (k,))
+  a, w, out = (
+    r.param(name, size, dtype, kind) for name, size, kind in (("a", 11, "input"), ("weights", 11 * columns, "input"), ("out", columns, "output"))
+  )
+  i, k = r.range_(0, r.Dense(columns)), r.range_(1, r.Dense(11), axis_type=r.AxisType.REDUCE)
+  value = r.reduce("add", r.index(a, k) * r.index(w, columns * k + i), (k,))
   value = value if scale is None else value * r.const(scale, dtype)
   graph = r.RangeGraph((a, w), (out,), (r.store(out, i, value, (i,)),))
   names = NameScope(("a", "weights", "out"))
   scheduled = schedule(graph, ScheduleTarget(vector_width=4, l1_bytes=cache_bytes), names=names)
   verify_range(scheduled, spec_expanded)
-  assert any(r.is_update(n) for n in r.toposort(scheduled.stores)) == (not cache_bytes)
+  assert any(r.is_update(n) for n in r.toposort(scheduled.stores)) == (columns == 17 and not cache_bytes)
   params = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, out)}
   body = bufferize(scheduled.stores, names, params)
   program = lower_vectors(p.program([p.proc("cached_group", list(params.values()), body)]))
-  weights = np.random.default_rng(867).normal(size=(11, 9))
+  weights = np.random.default_rng(867).normal(size=(11, columns))
   x = np.arange(11, dtype=float)
-  actual = np.full(9, np.nan)
+  actual = np.full(columns, np.nan)
   _run_raw(program, tmp_path, [x, weights], [actual])
   np.testing.assert_array_equal(actual, np.cumsum(x[:, None] * weights, axis=0)[-1] * (scale or 1.0))
+
+
+@pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
+def test_a_sum_leaves_a_loop_it_shares_with_grouped_outputs_out_of_lanes(tmp_path, lanes):
+  """Partial sums in registers inside outputs that already run in lanes gave wrong numbers."""
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = dtypes.float64
+  a, b, out = (r.param(name, size, dtype, kind) for name, size, kind in (("a", 5, "input"), ("b", 8, "input"), ("out", 4, "output")))
+  count = r.param("count", 1, dtypes.int64, "input", entries=(0, 5))
+  column = r.range_(0, r.Dense(4))
+  term = r.range_(1, r.Carried(5, trip=True), r.index(count, 0), axis_type=r.AxisType.REDUCE)
+  sums = [r.reduce("add", value, (term,)) for value in (r.index(a, term) * r.index(b, term + column), r.index(a, term))]
+  sums = [r.RangeNode(n.op, n.args, {**n.attrs, "promoted": True, "ordered": True}, dtype=n.dtype) for n in sums]
+  graph = r.RangeGraph((a, b, count), (out,), (r.store(out, column, sums[0] + sums[1], (column,)),))
+  names = NameScope(("a", "b", "count", "out"))
+  scheduled = schedule(graph, ScheduleTarget(vector_width=lanes), names=names)
+  params = {n.attrs["name"]: p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"],)) for n in (a, b, count, out)}
+  body = bufferize(scheduled.stores, names, params)
+  program = lower_vectors(p.program([p.proc("shared_loop", list(params.values()), body)]))
+  x, y = np.arange(1.0, 6.0), np.arange(8.0) ** 2
+  _run_raw(program, tmp_path, [x, y, np.array([4], dtype=np.int64)], [actual := np.full(4, np.nan)])
+  np.testing.assert_array_equal(actual, [x[:4] @ y[j : j + 4] + x[:4].sum() for j in range(4)])
 
 
 def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):

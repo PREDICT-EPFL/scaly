@@ -384,8 +384,10 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     }
     return materialize(substitute(read, mapping), [mapping.get(r, r) for r in axes], axes, "t_transpose")
 
-  def overflows(reduction: RangeNode) -> bool:
+  def overflows(reduction: RangeNode, loops: Sequence[RangeNode]) -> bool:
     """Whether a sum steps over the rows of operands that do not fit in the L1 cache, so that taking it row by row reads them in order."""
+    if math.prod(length(domain_of(r)) or GROUP_SIZE + 1 for r in loops) <= GROUP_SIZE:
+      return False  # The outputs are one group, which reads its operands once.
     reads = _reads(reduction)
     entries: Counter[RangeNode] = Counter()
     for read in reads:
@@ -419,7 +421,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       and stride(position, row)
       else ()
     )
-    if large := [r for r in grouped if overflows(r)]:
+    if large := [r for r in grouped if overflows(r, loops)]:
       value = substitute(value, {r: accumulate(r, loops) for r in large})
       n = RangeNode(n.op, (dest, position, value, *loops), n.attrs, dtype=n.dtype)
       grouped = reduction_groups(value, row)
@@ -691,18 +693,16 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         ]
         if candidates and (chosen := row if row in candidates else choose(n, candidates)) is not None:
           selected.add(chosen)
-      for n in reductions:
-        body = n.args[1]
-        if not eligible(body) or ranges(n) & selected:
-          continue
-        if n.attrs.get("ordered") and not n.attrs.get("promoted"):
-          continue
-        loops = n.args[2:]
-        if len(loops) == 1 and loops[0].attrs["axis_type"] == AxisType.REDUCE:
-          r = loops[0]
-          domain = domain_of(r)
-          if isinstance(domain, (Compressed, Carried)) or not ranges(n) and (length(domain) or 0) >= 2 * width:
-            selected.add(r)
+
+      def splits(n: RangeNode, r: RangeNode) -> bool:
+        """Whether the sum may keep one partial sum per lane of its loop ``r``."""
+        if not eligible(n.args[1]) or ranges(n) & selected or n.attrs.get("ordered") and not n.attrs.get("promoted"):
+          return False
+        return len(n.args) == 3 and (isinstance(domain_of(r), (Compressed, Carried)) or not ranges(n) and (length(domain_of(r)) or 0) >= 2 * width)
+
+      # Sums that share a loop run in lanes together or not at all.
+      loops = dict.fromkeys(r for n in reductions for r in n.args[2:] if r.attrs["axis_type"] == AxisType.REDUCE)
+      selected |= {r for r in loops if all(splits(n, r) for n in reductions if r in n.args[2:])}
     offsets: dict[RangeNode, RangeNode] = {}
     for n in (r for r in reductions if r.attrs.get("promoted")):
       for r in n.args[2:]:

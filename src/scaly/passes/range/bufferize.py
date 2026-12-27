@@ -521,8 +521,9 @@ class _Bufferize:
     if not lanes:
       self.steps(first, last, count, scopes, lambda at, inner: self.group(node, rows, [_strided_index(at, j) for j in range(count)], inner))
       return
-    # One register would run twice where registers have two lanes, and its sums wait for their last addition everywhere.
-    width = GROUP_WIDTH if len(rows) * count > GROUP_WIDTH else GROUP_WIDTH // 2
+    # A lone register would run twice where registers have two lanes, so without a known wider target the group takes two.
+    wide = len(rows) * count > GROUP_WIDTH or node.args[-1].attrs["vector_width"] not in ("auto", 2)
+    width = GROUP_WIDTH if wide else GROUP_WIDTH // 2
     names = [self.names.allocate("i") for _ in range(count // width)]
     inner = _Scope(scopes[-1].bound, [], scopes[-1].lowered.new_child())
     self.group(node, rows, [p.var(name) for name in names], [*scopes, inner])
