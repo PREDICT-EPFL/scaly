@@ -319,3 +319,18 @@ def test_scalar_constraint_keeps_mapped_jacobian_local(monkeypatch, packed):
   actual, reference = _evaluate("scalar_constraint_jac", [x], [sc.to_dense(jac), dense], [data])
   np.testing.assert_allclose(actual, reference)
   np.testing.assert_allclose(actual[0, stored_indices(x.type)], 2 * data)
+
+
+def test_mapped_scalar_constraint_keeps_forward_precision():
+  @sc.function
+  def stage(v: sc.Scalar32):
+    return sc.cast(v.sin(), sc.dtypes.float64)
+
+  x = sc.sym("mixed_precision_constraint_x", 16, dtype=sc.dtypes.float32)
+  budget = (1e40 * sc.cast(x, sc.dtypes.float64)).sum()
+  output = sc.concat([sc.vmap(stage, 16)(x).ravel(), budget.reshape((1,))])
+  jac = sc.sparse_jacobian(output, x)
+  actual, dense = _evaluate("mixed_precision_constraint", [x], [sc.to_dense(jac), sc.jacobian(output, x)], [np.zeros(16, dtype=np.float32)])
+  assert actual.dtype == np.float64
+  np.testing.assert_array_equal(actual[-1], np.full(16, 1e40))
+  np.testing.assert_array_equal(actual, dense)

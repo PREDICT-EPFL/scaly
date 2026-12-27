@@ -112,6 +112,17 @@ def sparse_jacobian_colored(expr: Expr, wrt: Expr) -> Expr:
   return _colored(expr, wrt).leaf()
 
 
+def _can_reverse_jacobian(expr: Expr) -> bool:
+  for node in topo((expr,)):
+    if callees_of(node) or node.op == ExprOp.MATMUL:
+      return False
+    if node.op == ExprOp.CAST:
+      source, target = node.args[0].type.dtype, node.type.dtype
+      if source.is_floating and target.is_floating and source != target:
+        return False
+  return True
+
+
 def _colored(expr: Expr, wrt: Expr) -> _Compact:
   _check_wrt(wrt)
   expr = cse(expr)
@@ -247,8 +258,7 @@ def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
 
 
 def _sparse_jacobian_scalar(expr: Expr, wrt: Expr) -> _Compact:
-  # Keep the forward path for custom rules, trajectory limits, and products that drop reverse activity masks.
-  if any(callees_of(node) or node.op == ExprOp.MATMUL for node in topo((expr,))):
+  if not _can_reverse_jacobian(expr):
     return _colored(expr, wrt)
   sparsity = jacobian_sparsity(expr, wrt)
   if not sparsity.nnz:
