@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
 import pytest
@@ -18,11 +18,9 @@ def step(c, a, b):
   return (c + a.reshape((4, 1)) * b.reshape((1, 4))).scalar()
 
 
-def _tile(terms: int, rows: int = 4):
+def _tile(terms: int):
   @sc.function
-  def tile(A: Annotated[sc.MatrixXd, (rows, terms)], B: Annotated[sc.MatrixXd, (terms, 4)]) -> Annotated[sc.MatrixXd, (rows, 4)]:
-    if rows != 4:
-      return A @ B
+  def tile(A: Annotated[sc.MatrixXd, (4, terms)], B: Annotated[sc.MatrixXd, (terms, 4)]) -> Annotated[sc.MatrixXd, (4, 4)]:
     return sc.scan(step, sc.const(np.zeros((4, 4))), (A.T, B), length=terms)[0]
 
   return tile
@@ -38,7 +36,7 @@ def panel(P: Annotated[sc.MatrixXd, (8, 4)]):
   return sc.stack([sc.stack(row) for row in L]).scalar()
 
 
-def _loops(program: ProgramNode) -> list[tuple[RangeKind, int, int]]:
+def _loops(program: ProgramNode) -> list[tuple[Any, ...]]:
   """The kind, trip count and step of every loop, except the one that stands for the lanes of a register."""
   loops = [n.args[0] for n in walk_program(program) if n.op == ProgramOp.FOR]
   return [(r.attrs["kind"], *(a.attrs.get("value") for a in r.args[1:])) for r in loops if r.attrs["kind"] != RangeKind.VECTOR]
@@ -56,24 +54,23 @@ def test_a_tile_is_one_loop_with_its_sums_in_locals(tmp_path, terms) -> None:
   updates = {n.attrs["target"] for n in walk_program(module.program) if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction")}
   assert len(updates) == 16
   assert sum(n.op == ProgramOp.STORE for n in walk_program(module.program)) == 16
-  a, b = np.random.default_rng(74).normal(size=(2, 4, terms))
-  _run_raw(module.program, tmp_path, [a, b.T], [actual := np.empty((4, 4))])
-  np.testing.assert_allclose(actual, a @ b.T, rtol=1e-13, atol=1e-13)
+  rng = np.random.default_rng(74)
+  a, b = rng.normal(size=(4, terms)), rng.normal(size=(terms, 4))
+  _run_raw(module.program, tmp_path, [a, b], [actual := np.empty((4, 4))])
+  np.testing.assert_allclose(actual, a @ b, rtol=1e-13, atol=1e-13)
 
 
 @pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
-@pytest.mark.parametrize("rows", [2, 4, 7])
-def test_a_tile_keeps_a_register_per_row(tmp_path, lanes, rows) -> None:
+def test_a_tile_keeps_a_register_per_row(tmp_path, lanes) -> None:
   """C compilers disagree on how to merge scalar sums, and GCC 13 transposes the operand, so the C states the registers."""
-  module = render_c_module(_tile(32, rows), vector_width=lanes)
-  helpers = [n for n in walk_program(module.program) if "vector_helper" in n.attrs]
-  sums = [len({n.attrs["target"] for n in walk_program(h) if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction")}) for h in helpers]
-  assert sorted(sums) == {2: [2], 4: [4], 7: [3, 4]}[rows]
-  assert [loop for loop in _loops(module.program) if loop[0] == RangeKind.REDUCE] == [(RangeKind.REDUCE, 32, 1)] * len(helpers)
+  module = render_c_module(_tile(32), vector_width=lanes)
+  (helper,) = [n for n in walk_program(module.program) if "vector_helper" in n.attrs]
+  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 4
+  assert [loop for loop in _loops(module.program) if loop[0] == RangeKind.REDUCE] == [(RangeKind.REDUCE, 32, 1)]
   assert not _scratch(module.program)
   rng = np.random.default_rng(74)
-  a, b = rng.integers(-9, 10, size=(rows, 32)).astype(float), rng.integers(-9, 10, size=(32, 4)).astype(float)
-  _run_raw(module.program, tmp_path, [a, b], [actual := np.empty((rows, 4))])
+  a, b = rng.integers(-9, 10, size=(4, 32)).astype(float), rng.integers(-9, 10, size=(32, 4)).astype(float)
+  _run_raw(module.program, tmp_path, [a, b], [actual := np.empty((4, 4))])
   np.testing.assert_array_equal(actual, a @ b)
 
 

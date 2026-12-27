@@ -200,6 +200,8 @@ def lower_vectors(prog: ProgramNode, reserved: Collection[str] = ()) -> ProgramN
           return 0
         if node.op in (ProgramOp.ADD, ProgramOp.SUB) and steps[0] is not None and steps[1] is not None:
           return steps[0] + (steps[1] if node.op == ProgramOp.ADD else -steps[1])
+        if node.op == ProgramOp.CAST and node.dtype == node.args[0].dtype:
+          return steps[0]
         if node.op == ProgramOp.NEG and steps[0] is not None:
           return -steps[0]
         if node.op == ProgramOp.MUL:

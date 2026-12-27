@@ -113,8 +113,9 @@ def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeN
   return None
 
 
-GROUP_WIDTH = 4  # outputs computed together, and the most lanes one register of a wider group holds
-LANE_GROUPS = (4 * GROUP_WIDTH, 2 * GROUP_WIDTH)  # Sums in one register would each wait for their last addition.
+GROUP_WIDTH = 4  # neighbouring outputs computed together, and the most lanes one register of a group holds
+LANE_GROUPS = (4 * GROUP_WIDTH, 2 * GROUP_WIDTH, GROUP_WIDTH)
+GROUP_SIZE = LANE_GROUPS[0]  # Sums that fill fewer registers would each wait for their last addition, so narrow groups take several rows.
 
 
 def _reads(value: RangeNode) -> list[RangeNode]:
@@ -141,6 +142,11 @@ def reduction_groups(value: RangeNode, axis: RangeNode) -> tuple[RangeNode, ...]
     if any(axis not in ranges(read) for read in reads) and any(axis in ranges(read) for read in reads):
       groups.append(node)
   return tuple(groups)
+
+
+def reads_neighbours(value: RangeNode, axis: RangeNode) -> bool:
+  """Whether neighbouring points of the axis share each read or read neighbouring entries, so that one register holds them."""
+  return all(stride(n.args[1], axis) in (0, 1) for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX)
 
 
 def _every_entry(test: RangeNode, uses: Counter[RangeNode], rewritten: dict[RangeNode, RangeNode]) -> RangeNode | None:
@@ -416,14 +422,19 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       n = RangeNode(n.op, (dest, position, value, *loops), n.attrs, dtype=n.dtype)
       grouped = reduction_groups(value, row)
     if grouped:
-      contiguous = stride(position, row) == 1 and all(
-        stride(n.args[1], row) in (0, 1) for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX
-      )
-      if vectors and not (contiguous and (length(domain_of(row)) or 0) >= LANE_GROUPS[-1]):
+      contiguous = stride(position, row) == 1 and reads_neighbours(value, row)
+      if vectors and not contiguous:
         scalar = range_(row.attrs["id"], domain_of(row), *row.args)
         position, value = (substitute(a, {row: scalar}) for a in (position, value))
         loops[-1] = scalar
-      return RangeNode(n.op, (dest, position, value, *loops), {**n.attrs, "reduction_schedule": "registers"}, dtype=n.dtype)
+      rows = (
+        contiguous
+        and not row.args
+        and len(loops) > 1
+        and isinstance(domain_of(loops[-2]), Dense)
+        and not any(loops[-2] in ranges(limit) for r in grouped for limit in r.args[2].args)
+      )
+      return RangeNode(n.op, (dest, position, value, *loops), {**n.attrs, "reduction_schedule": "rows" if rows else "registers"}, dtype=n.dtype)
     if active or vectors or any(not isinstance(domain_of(r), Dense) for r in loops) or (product := _store_product(value)) is None:
       return n
     reduction, operands = product
@@ -581,8 +592,15 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
   def local(value: RangeNode) -> list[RangeNode]:
     return toposort((value,), scalar_args)
 
+  @cache
+  def grouped(n: RangeNode) -> bool:
+    _, position, value, *loops = n.args
+    return stride(position, loops[-1]) == 1 and bool(reduction_groups(value, loops[-1])) and reads_neighbours(value, loops[-1])
+
   def choose(n: RangeNode, candidates: list[RangeNode]) -> RangeNode | None:
     _, position, value, *loops = n.args
+    if loops[-1] in candidates and grouped(n):
+      return loops[-1]
     contiguous = next((r for r in candidates if stride(position, r) == 1), None)
     if contiguous is not None and (product := _store_product(value)) is not None:
       _, (left, right) = product
@@ -668,7 +686,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           and r.attrs["axis_type"] == AxisType.LOOP
           and not conflicts[r] & selected
           and isinstance(domain_of(r), (Dense, Mapped, SparseSlot))
-          and (length(domain_of(r)) or 0) >= (mapped_width if isinstance(domain_of(r), Mapped) else width)
+          and (length(domain_of(r)) or 0)
+          >= (mapped_width if isinstance(domain_of(r), Mapped) else min(width, GROUP_WIDTH) if r is n.args[-1] and grouped(n) else width)
           and independent(n, r)
         ]
         if candidates and (chosen := choose(n, candidates)) is not None:

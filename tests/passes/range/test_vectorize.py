@@ -669,9 +669,9 @@ def test_a_column_major_store_vectorizes_its_unit_stride_axis(tmp_path):
 
 @pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize(("columns", "registers"), [(7, []), (8, [2]), (15, [2]), (24, [2, 4]), (37, [4])])
-def test_sums_of_contiguous_reads_fill_several_registers(tmp_path, lanes, dialect, columns, registers) -> None:
-  """Blocks of 16 and 8 outputs run in lanes at every width, and the other outputs in scalar sums."""
+@pytest.mark.parametrize(("columns", "sums"), [(7, [2, 4]), (8, [4]), (15, [2, 4, 4]), (24, [4, 4]), (37, [2, 4, 4])])
+def test_sums_of_contiguous_reads_fill_four_registers(tmp_path, lanes, dialect, columns, sums) -> None:
+  """A group is 16 columns of one row, 8 of two or 4 of four, at every width. The two rows left of six fill two registers."""
 
   @sc.function
   def update(b: Annotated[sc.MatrixXd, (5, columns)]):
@@ -679,7 +679,8 @@ def test_sums_of_contiguous_reads_fill_several_registers(tmp_path, lanes, dialec
     return (1 - a @ b).block()
 
   module = render_c_module(update, vector_width=lanes, dialect=dialect)
-  assert [n.attrs["vector_registers"] for n in walk_program(module.program) if "vector_registers" in n.attrs] == registers
+  helpers = [n for n in walk_program(module.program) if "vector_helper" in n.attrs]
+  assert sorted(len({n.attrs["target"] for n in walk_program(h) if n.attrs.get("ordered_reduction")}) for h in helpers) == sums
   b = np.random.default_rng(3).integers(-9, 10, size=(5, columns)).astype(float)
   for width in (1, 2, 4, 8) if lanes == "auto" else (lanes,):
     (folder := tmp_path / str(width)).mkdir()

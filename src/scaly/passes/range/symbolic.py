@@ -452,6 +452,8 @@ def linear(node: RangeNode) -> tuple[dict[RangeNode, int], int]:
 
 def stride(node: RangeNode, axis: RangeNode) -> int | None:
   """The exact affine stride along ``axis``, or ``None`` when an axis-dependent term is not affine."""
+  if node.op == ProgramOp.CAST and "bounds" in node.attrs:
+    return stride(node.args[0], axis)
   terms, _ = linear(node)
   return None if any(axis in ranges(term) for term in terms if term is not axis) else terms.get(axis, 0)
 

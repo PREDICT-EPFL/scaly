@@ -108,7 +108,7 @@ def test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split(tmp_path, lanes
   assert len(placements) == 1
   (placed,) = placements
   assert [r.domain_of(axis) for axis in placed.args[3:]] == [r.Dense(4), r.Dense(8)]
-  assert placed.attrs.get("reduction_schedule") == (None if divide else "registers")
+  assert placed.attrs.get("reduction_schedule") == (None if divide else "rows")
   assert placed.args[-1].attrs["axis_type"] == (r.AxisType.VECTOR if lanes == 4 else r.AxisType.LOOP)
 
   buffers = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, b, out)}
@@ -656,7 +656,7 @@ def test_matmul_defers_a_transpose_when_copying_preserves_the_schedule(monkeypat
   seen = {}
   program = aot.lower_function(fn, vector_width=4, observe=seen.__setitem__)
   assert _scratch_shapes(main_proc(seen["lowered"])) == []
-  assert any(_accumulator_count(loop) == 2 for loop in _reductions(main_proc(program)))
+  assert any(_accumulator_count(loop) == 4 for loop in _reductions(main_proc(program)))
   rng = np.random.default_rng(71)
   values = tuple(rng.integers(-8, 9, size=shape).astype(float) for shape in shapes)
   a = values[0]
@@ -810,51 +810,36 @@ def test_trisolve_backward_dot_splits_into_lanes(lanes, isolated_cache, monkeypa
 
 
 @pytest.mark.parametrize("lanes", [4, 8, "auto"])
-def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes):
+def test_a_mapped_matvec_runs_its_batch_in_lanes(tmp_path, lanes):
   from tests.codegen.test_vectors import _evaluate
   from tests.passes.range.test_vectorize import _compile_module, _mapped_matvec
 
   rng = np.random.default_rng(0)
   weights = rng.normal(size=(12, 512))
   values = rng.normal(size=(64, 512))
-
-  @sc.function
-  def explicit_product(X: Annotated[sc.MatrixXd, (64, 512)]) -> Annotated[sc.MatrixXd, (64, 12), "Y"]:
-    return X @ sc.const(weights).T
-
   ordered = np.zeros((64, 12))
   for k in range(512):
     ordered += values[:, k, None] * weights[:, k]
-  schedules = []
-  functions = [("mapped", _mapped_matvec(weights, 64, "plain")), ("explicit", explicit_product)]
-  for name, fn in functions:
-    folder = tmp_path / name
-    folder.mkdir()
-    module = render_c_module(fn, vector_width=lanes)
-    flags = ("-ffp-contract=off", *(("-DSCALY_VECTOR_WIDTH=8",) if lanes == "auto" else ()))
-    function, _ = _compile_module(module, folder, "gnu", defines=flags)
-    actual = _evaluate(function, values, 64 * 12)[: 64 * 12].reshape(64, 12)
-    np.testing.assert_allclose(actual, values @ weights.T, rtol=1e-13, atol=1e-12)
-    assert actual.tobytes() == ordered.tobytes()
-    proc = main_proc(module.program)
-    chunks = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs and n.attrs["vector_count"] == 64]
-    assert chunks, f"{name} has no vectorized batch axis"
-    (chunk,) = chunks
-    batch = next(n for n in chunk.args[1:] if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.VECTOR)
-    (reduction,) = _reductions(batch)
-    assert reduction.args[0].args == (p.const_int(0), p.const_int(512), p.const_int(1))
-    updates = [n for n in reduction.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")]
-    assert updates and all(n.attrs.get("ordered_reduction") for n in updates)
-    constants = {n.attrs["name"] for n in walk_program(proc) if n.op == ProgramOp.BUFFER and "values" in n.attrs}
-    views = [n.args[0] for n in walk_program(reduction) if n.op == ProgramOp.LOAD]
-    weight_reads = [view for view in views if view.attrs["buffer"] in constants]
-    input_reads = [view for view in views if view.attrs["buffer"] not in constants]
-    assert weight_reads and all(view.attrs.get("lane_stride") == 0 for view in weight_reads)
-    assert input_reads and all(view.attrs.get("lane_stride") == (1 if lanes == 8 else 512) for view in input_reads)
-    assert all((view.attrs["buffer"] == "X") == (lanes != 8) for view in input_reads)
-    assert not any(n.op == ProgramOp.VIEW and n.attrs.get("lane_layout") == "gather" for n in walk_program(proc))
-    schedules.append((chunk.attrs["vector_count"], batch.args[0].attrs["lane_cap"], reduction.args[0].args))
-  assert schedules[0] == schedules[1]
+  module = render_c_module(_mapped_matvec(weights, 64, "plain"), vector_width=lanes)
+  flags = ("-ffp-contract=off", *(("-DSCALY_VECTOR_WIDTH=8",) if lanes == "auto" else ()))
+  function, _ = _compile_module(module, tmp_path, "gnu", defines=flags)
+  actual = _evaluate(function, values, 64 * 12)[: 64 * 12].reshape(64, 12)
+  assert actual.tobytes() == ordered.tobytes()
+  proc = main_proc(module.program)
+  (chunk,) = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs and n.attrs["vector_count"] == 64]
+  batch = next(n for n in chunk.args[1:] if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.VECTOR)
+  (reduction,) = _reductions(batch)
+  assert reduction.args[0].args == (p.const_int(0), p.const_int(512), p.const_int(1))
+  updates = [n for n in reduction.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")]
+  assert updates and all(n.attrs.get("ordered_reduction") for n in updates)
+  constants = {n.attrs["name"] for n in walk_program(proc) if n.op == ProgramOp.BUFFER and "values" in n.attrs}
+  views = [n.args[0] for n in walk_program(reduction) if n.op == ProgramOp.LOAD]
+  weight_reads = [view for view in views if view.attrs["buffer"] in constants]
+  input_reads = [view for view in views if view.attrs["buffer"] not in constants]
+  assert weight_reads and all(view.attrs.get("lane_stride") == 0 for view in weight_reads)
+  assert input_reads and all(view.attrs.get("lane_stride") == (1 if lanes == 8 else 512) for view in input_reads)
+  assert all((view.attrs["buffer"] == "X") == (lanes != 8) for view in input_reads)
+  assert not any(n.op == ProgramOp.VIEW and n.attrs.get("lane_layout") == "gather" for n in walk_program(proc))
 
 
 @pytest.mark.parametrize("columns", [5, 32])

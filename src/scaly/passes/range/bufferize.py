@@ -13,6 +13,7 @@ from bisect import bisect_right
 from collections import ChainMap, Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import groupby
 
 import numpy as np
@@ -51,7 +52,7 @@ from ..program._common import rebuild_program
 from ..program.scheduling import ScalarNameAllocator, remove_trivial_loops, schedule_values
 from .demand import always, choice, test_of
 from .scalarize import enters_loop
-from .schedule import GROUP_WIDTH, LANE_GROUPS, reduction_groups
+from .schedule import GROUP_SIZE, GROUP_WIDTH, LANE_GROUPS, reads_neighbours, reduction_groups
 from .symbolic import (
   WORK_LIMIT,
   ScalarReads,
@@ -448,8 +449,9 @@ class _Bufferize:
     ):
       return
     scopes = [self.top] if scopes is None else scopes
-    if node.attrs.get("reduction_schedule") == "registers":
-      self.nest(loops[skip:-1], scopes, lambda inner: self.batched(node, inner))
+    if (batched := node.attrs.get("reduction_schedule")) is not None:
+      rows = batched == "rows" and skip < len(loops) - 1
+      self.nest(loops[skip : -2 if rows else -1], scopes, lambda inner: self.batched(node, inner, loops[-2] if rows else None))
       return
     target = self.buffer(dest)
 
@@ -464,41 +466,84 @@ class _Bufferize:
 
     self.nest(loops[skip:], scopes, store)
 
-  def batched(self, node: RangeNode, scopes: list[_Scope]) -> None:
-    dest, position, value, *loops = node.args
-    r = loops[-1]
+  def steps(self, first: ProgramNode, last: ProgramNode, step: int, scopes: list[_Scope], body: Callable[[ProgramNode, list[_Scope]], None]) -> None:
+    """Run ``body`` at every ``step``-th index, without a loop when there is one."""
+    if fold_program(p.sub(last, first)) is p.const_int(step):
+      body(first, scopes)
+      return
+    name = self.names.allocate("i")
+    inner = _Scope(scopes[-1].bound, [], scopes[-1].lowered.new_child())
+    body(p.var(name), [*scopes, inner])
+    scopes[-1].statements.append(p.for_(p.range_(name, first, last, step=step), inner.statements))
+
+  def batched(self, node: RangeNode, scopes: list[_Scope], axis: RangeNode | None = None) -> None:
+    """Compute neighbouring outputs of the last loop side by side, and those of several iterations of ``axis`` while registers are left."""
+    r = node.args[-1]
     domain = domain_of(r)
     size = length(domain)  # a loop that runs in lanes has no other bound, so the wide groups end where it says
     assert size is not None
-    target = self.buffer(dest)
     dynamic = isinstance(domain, Carried) and bool(r.args)
     stop = self.lower(r.args[0], scopes) if dynamic else p.const_int(size)
     width = GROUP_WIDTH
     split = p.mul(p.div(stop, p.const_int(width)), p.const_int(width)) if dynamic else p.const_int(size // width * width)
-    reductions = reduction_groups(value, r)
     lanes = LANE_GROUPS if r.attrs["axis_type"] == AxisType.VECTOR else ()
     ends = [0, *(size // group * group for group in lanes)]
     groups = [(p.const_int(first), p.const_int(last), group) for first, last, group in zip(ends, ends[1:], lanes)]
     for first, last, count in (*groups, (p.const_int(ends[-1]), split, width), (split, stop, 1)):
       if first is last:
         continue
-      registers = [self.names.allocate("i") for _ in range(count // width)] if count in lanes else []
-      name = registers[0] if registers else self.names.allocate("i")
-      statements: list[ProgramNode] = []
-      group = _Scope(scopes[-1].bound, statements, scopes[-1].lowered.new_child())
-      # With a loaded bound, keep reads inside the group even if they do not depend on its index.
-      inside = [group] if dynamic else [*scopes, group]
-      outputs = [{r: p.var(i)} for i in registers] or [{r: _strided_index(p.var(name), j)} for j in range(count)]
-      for reduction in reductions:
-        for output, acc in zip(outputs, self.reduce_outputs(reduction, inside, outputs), strict=True):
-          output[reduction] = acc
-      positions = self.values_for(position, inside, outputs)
-      values_ = self.values_for(value, inside, outputs)
-      statements.extend(p.store(_view(target, at), v) for at, v in zip(positions, values_, strict=True))
-      if registers:
-        self.vector(r, p.range_(name, first, last, kind=RangeKind.GLOBAL), statements, scopes[-1].statements, registers=registers)
-      else:
-        scopes[-1].statements.append(p.for_(p.range_(name, first, last, step=count), statements))
+      columns = partial(self.columns, node, first, last, count, count in lanes)
+      if axis is None:
+        columns([{}], scopes)
+        continue
+      rows = length(domain_of(axis))
+      assert rows is not None
+      together = GROUP_SIZE // count if count > 1 else 1
+      whole = rows // together * together
+      for start, end, n in ((0, whole, together), (whole, rows, rows - whole)):
+        if start < end:
+          self.steps(
+            p.const_int(start),
+            p.const_int(end),
+            n,
+            scopes,
+            lambda at, inner, n=n, columns=columns, axis=axis: columns([{axis: _strided_index(at, j)} for j in range(n)], inner),
+          )
+
+  def columns(
+    self,
+    node: RangeNode,
+    first: ProgramNode,
+    last: ProgramNode,
+    count: int,
+    lanes: bool,
+    rows: list[dict[RangeNode, ProgramNode]],
+    scopes: list[_Scope],
+  ) -> None:
+    """Compute ``count`` neighbouring outputs at a time from ``first`` to ``last``, for all of ``rows`` together."""
+    if not lanes:
+      self.steps(first, last, count, scopes, lambda at, inner: self.group(node, rows, [_strided_index(at, j) for j in range(count)], inner))
+      return
+    names = [self.names.allocate("i") for _ in range(count // GROUP_WIDTH)]
+    inner = _Scope(scopes[-1].bound, [], scopes[-1].lowered.new_child())
+    self.group(node, rows, [p.var(name) for name in names], [*scopes, inner])
+    rng = p.range_(names[0], first, last, kind=RangeKind.GLOBAL)
+    self.vector(node.args[-1], rng, inner.statements, scopes[-1].statements, registers=names if len(names) > 1 else ())
+
+  def group(self, node: RangeNode, rows: list[dict[RangeNode, ProgramNode]], columns: list[ProgramNode], scopes: list[_Scope]) -> None:
+    """Run the sums of the outputs at ``rows`` and ``columns`` in the same loops."""
+    dest, position, value, *loops = node.args
+    r = loops[-1]
+    if isinstance(domain_of(r), Carried) and r.args:
+      scopes = scopes[-1:]  # With a loaded bound, keep reads inside the group even if they do not depend on its index.
+    outputs = [{**row, r: at} for row in rows for at in columns]
+    for reduction in reduction_groups(value, r):
+      for output, acc in zip(outputs, self.reduce_outputs(reduction, scopes, outputs), strict=True):
+        output[reduction] = acc
+    positions = self.values_for(position, scopes, outputs)
+    values_ = self.values_for(value, scopes, outputs)
+    target = self.buffer(dest)
+    scopes[-1].statements.extend(p.store(_view(target, at), v) for at, v in zip(positions, values_, strict=True))
 
   def values_for(self, value: RangeNode, scopes: list[_Scope], outputs: Sequence[dict[RangeNode, ProgramNode]]) -> list[ProgramNode]:
     shared = scopes[-1]
@@ -1047,8 +1092,6 @@ class _Bufferize:
     statements = scopes[-1].statements
     accs = self.accumulators(start, scopes, outputs)
     identity = constant({"add": 0, "max": -float("inf"), "min": float("inf")}[kind], node.dtype)
-    partials = [[self.names.allocate("acc") for _ in accs] for _ in range(width)]
-    statements.extend(p.assign(name, identity, node.dtype, declare=True) for lane in partials for name in lane)
 
     def terms(at: ProgramNode, into: list[ProgramNode]) -> list[ProgramNode]:
       inner = _Scope(scopes[-1].bound | {r}, into, scopes[-1].lowered.new_child({r: p.sub(at, first) if len(r.args) == 2 else at}))
@@ -1060,15 +1103,30 @@ class _Bufferize:
       self.scheduled.update(declarations)
       return list(shared)
 
-    updates: list[ProgramNode] = []
-    for lane, names in enumerate(partials):
-      terms_ = terms(_strided_index(p.var(block), lane), updates)
-      updates.extend(p.assign(name, combine_reduction(p.var(name, node.dtype), term, kind)) for name, term in zip(names, terms_, strict=True))
-    statements.append(p.for_(p.range_(block, first, end, step=width, kind=RangeKind.REDUCE), updates))
-    for names in partials:
-      statements.extend(
-        p.assign(acc.attrs["name"], combine_reduction(acc, p.var(name, node.dtype), kind)) for acc, name in zip(accs, names, strict=True)
-      )
+    def sums(positions: Sequence[ProgramNode], into: list[ProgramNode]) -> list[list[ProgramNode]]:
+      """Sum the terms at each of ``positions`` over all blocks, for every output."""
+      partials = [[p.var(self.names.allocate("acc"), node.dtype) for _ in accs] for _ in positions]
+      into.extend(p.assign(acc.attrs["name"], identity, node.dtype, declare=True) for names in partials for acc in names)
+      updates: list[ProgramNode] = []
+      for at, names in zip(positions, partials, strict=True):
+        terms_ = terms(at, updates)
+        updates.extend(p.assign(acc.attrs["name"], combine_reduction(acc, term, kind)) for acc, term in zip(names, terms_, strict=True))
+      into.append(p.for_(p.range_(block, first, end, step=width, kind=RangeKind.REDUCE), updates))
+      return partials
+
+    if len(accs) > 1 and reads_neighbours(body, r):
+      # One register per output. C compilers can vectorize separate scalars across the outputs instead, which transposes the operand.
+      buf = self.scratch(node.dtype, len(accs) * width)
+      lane = p.var(self.names.allocate("i"))
+      inner: list[ProgramNode] = []
+      (registers,) = sums([p.add(p.var(block), lane)], inner)
+      inner.extend(p.store(_view(buf, p.add(p.const_int(j * width), lane)), acc) for j, acc in enumerate(registers))
+      self.vector(r, p.range_(lane.attrs["name"], 0, width, kind=RangeKind.GLOBAL), inner, statements)
+      partials = [[p.load(_view(buf, p.const_int(j * width + i))) for j in range(len(accs))] for i in range(width)]
+    else:
+      partials = sums([_strided_index(p.var(block), i) for i in range(width)], statements)
+    for lane_sums in partials:
+      statements.extend(p.assign(acc.attrs["name"], combine_reduction(acc, part, kind)) for acc, part in zip(accs, lane_sums, strict=True))
     tail = self.names.allocate("r")
     remainder: list[ProgramNode] = []
     values_ = terms(p.var(tail), remainder)
