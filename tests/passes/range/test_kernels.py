@@ -128,3 +128,22 @@ def test_rows_of_dot_products_keep_a_register_per_row(tmp_path, lanes) -> None:
     function, _ = _compile_module(module, folder, "gnu", defines=(f"-DSCALY_VECTOR_WIDTH={width}",) if lanes == "auto" else ())
     actual = _evaluate(function, np.hstack([matrix, b]), 21 * 8)[: 21 * 8].reshape(21, 8)
     np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-12)
+
+
+def test_a_tile_mapped_over_lanes_takes_one_row_at_a_time() -> None:
+  """Every sum of a mapped body fills a register of its own, so four outputs already fill four."""
+
+  @sc.function
+  def tile(a: Annotated[sc.MatrixXd, (3, 9)], b: Annotated[sc.MatrixXd, (9, 4)]) -> Annotated[sc.MatrixXd, (3, 4)]:
+    return (a @ b).block()
+
+  @sc.function
+  def mapped(
+    a: Annotated[sc.DenseTensor, sc.TensorType((16, 3, 9))], b: Annotated[sc.MatrixXd, (9, 4)]
+  ) -> Annotated[sc.DenseTensor, sc.TensorType((16, 3, 4))]:
+    return sc.vmap(tile, 16)(a, sc.broadcast(b))
+
+  program = render_c_module(mapped, vector_width=4).program
+  assert any(n.attrs.get("vector_mapped") for n in walk_program(program))
+  loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  assert {len({n.attrs["target"] for n in loop.args if n.attrs.get("ordered_reduction")}) for loop in loops} == {4}
