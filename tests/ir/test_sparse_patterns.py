@@ -122,6 +122,74 @@ def test_binary_patterns_match_numpy(op: ExprOp, reference) -> None:
     verify_expr(result)
 
 
+def test_combining_a_pattern_with_itself_skips_canonicalization(monkeypatch) -> None:
+  x = _input("same_pattern_arithmetic", np.eye(32, dtype=bool))
+  checks = 0
+  validate = SparsityPattern.__post_init__
+
+  def count_validation(pattern):
+    nonlocal checks
+    checks += 1
+    validate(pattern)
+
+  monkeypatch.setattr(SparsityPattern, "__post_init__", count_validation)
+  results = (x + x, x * x)
+  assert all(result.type.pattern is x.type.pattern for result in results)
+  verify_expr(results)
+  assert checks == 0
+
+
+def test_sparse_slices_project_the_stored_pattern_like_numpy() -> None:
+  mask = np.array([[True, False, True], [False, True, False]])
+  for matrix in (mask, mask[:, :1], mask[:0], mask[:, :0], np.zeros_like(mask)):
+    for batch in ((4, 1), (0, 1)):
+      x = _input("slice_pattern", matrix, batch)
+      stored = np.broadcast_to(matrix, x.shape)
+      indices = [
+        np.s_[:, :, :],
+        np.s_[-10:10:2, ..., -9:9],
+        np.s_[::-1, :, 0 : matrix.shape[0] : 1, : matrix.shape[1]],
+        np.s_[:0, ...],
+        np.s_[..., ::-1],
+        np.s_[..., :0, :],
+      ]
+      if batch[0]:
+        indices.append(np.s_[-1, 0, ...])
+      if matrix.shape[0]:
+        indices.append(np.s_[:, :, -1, :])
+      if matrix.shape[0] and matrix.shape[1]:
+        indices.append(np.s_[..., -1, 0])
+      if batch[0] and matrix.shape[1]:
+        indices.append(np.s_[-1, 0, :, -1])
+      for index in indices:
+        expected = stored[index]
+        result = x[index]
+        assert result.shape == expected.shape
+        pattern = _pattern(np.asarray(expected.any(axis=tuple(range(expected.ndim - 2))))) if expected.ndim >= 2 else None
+        assert result.type.pattern is pattern
+        verify_expr(result)
+
+
+def test_slicing_sparse_batch_axes_does_not_enumerate_coordinates(monkeypatch) -> None:
+  from scaly.ir import expr
+
+  x = _input("slice_pattern_work", np.eye(16, dtype=bool), (32,))
+  work = 0
+  stored_indices = expr.stored_indices
+
+  def count_entries(type_):
+    nonlocal work
+    entries = stored_indices(type_)
+    work += len(entries)
+    return entries
+
+  monkeypatch.setattr(expr, "stored_indices", count_entries)
+  stages = tuple(x[i, 0:16, -16:16] for i in range(-x.shape[0], 0))
+  assert all(stage.type.pattern is x.type.pattern for stage in stages)
+  verify_expr(stages)
+  assert work == 0
+
+
 def test_broadcasting_shares_batch_pattern_and_expands_matrix_axes() -> None:
   a = np.array([[True, False, True]])
   b = np.array([[False], [True]])

@@ -24,7 +24,17 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from .layout import _is_scipy_sparse, SparseArray
-from .support import Support, compute_support, index_entries, index_shape, reduce_entries, slice_entries, transpose_entries, _constant_condition
+from .support import (
+  Support,
+  compute_support,
+  index_entries,
+  index_shape,
+  reduce_entries,
+  slice_entries,
+  transpose_entries,
+  _constant_condition,
+  _is_full_slice,
+)
 from .types import (
   CanonicalPattern,
   SparsityPattern,
@@ -377,6 +387,11 @@ def stored_pattern(
       return None
     if all(axis < types[0].ndim - 2 for axis in attrs["axes"]) and all(types[0].shape[axis] for axis in attrs["axes"]):
       return types[0].pattern
+  # An empty batch has no stored coordinates to project onto the matrix axes.
+  if op == ExprOp.SLICE and attrs is not None and len(shape) >= 2 and all(shape[:-2]):
+    source = types[0]
+    if all(_is_full_slice(item, dim) for item, dim in zip(attrs["index"][-2:], source.shape[-2:], strict=True)):
+      return source.pattern
   if op == ExprOp.RESHAPE and shape == types[0].shape:
     return types[0].pattern
   if op == ExprOp.TRANSPOSE and attrs is not None and attrs["axes"] == tuple(range(types[0].ndim)):

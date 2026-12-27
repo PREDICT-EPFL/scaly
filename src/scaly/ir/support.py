@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Set, Iterator, Sequence
 from dataclasses import dataclass, field
+from math import prod
 from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
@@ -437,7 +438,14 @@ def _rule(node: Expr, op: str | None, support_of: Callable[[Expr], Support]) -> 
     if op == "transpose":
       entries = transpose_entries(entries, node.args[0].shape, node.attrs["axes"])
     elif op == "slice":
-      entries, _ = slice_entries(entries, node.args[0].shape, node.attrs["index"])
+      shape, index = node.args[0].shape, node.attrs["index"]
+      if isinstance(support, _SupportSet) and shape and isinstance(index[0], int):
+        width = prod(shape[1:])
+        entries = _window_entries(entries, (index[0] % shape[0]) * width, width)
+        shape, index = shape[1:], index[1:]
+        if all(_is_full_slice(item, dim) for dim, item in zip(shape, index, strict=True)):
+          return _make_support(entries)
+      entries, _ = slice_entries(entries, shape, index)
     else:
       if node.args[1].value is None:
         return frozenset() if not len(entries) and node.attrs.get("fill_value", 0) == 0 else None
@@ -527,6 +535,10 @@ def transpose_entries(entries: np.ndarray, shape: tuple[int, ...], axes: tuple[i
     return entries
   coords = np.unravel_index(entries, shape)
   return np.ravel_multi_index(tuple(coords[axis] for axis in axes), tuple(shape[axis] for axis in axes))
+
+
+def _is_full_slice(item: int | slice, dim: int) -> bool:
+  return isinstance(item, slice) and item.indices(dim) == (0, dim, 1)
 
 
 def slice_entries(entries: np.ndarray, shape: tuple[int, ...], index: tuple[Any, ...]) -> tuple[np.ndarray, np.ndarray]:
