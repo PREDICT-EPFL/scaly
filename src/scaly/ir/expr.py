@@ -563,6 +563,11 @@ class Expr[Storage: np.ndarray | SparseArray]:
     key = _intern_key(op, args, type_eff, name, value, attrs_eff, lowering)
     cached = _NODE_CACHE.get(key)
     if cached is not None:
+      active = _ACTIVE_CREATED.get()
+      if active and op not in (ExprOp.INPUT, ExprOp.CONST):
+        node_id = id(cached)
+        for bucket in active:
+          bucket.add(node_id)
       return cached
     instance = object.__new__(cls)
     put = object.__setattr__
@@ -579,6 +584,11 @@ class Expr[Storage: np.ndarray | SparseArray]:
     put(instance, "_support_cache", None)
     put(instance, "_custom_derivative_cache", None)
     _NODE_CACHE[key] = instance
+    active = _ACTIVE_CREATED.get()
+    if active and op not in (ExprOp.INPUT, ExprOp.CONST):
+      node_id = id(instance)
+      for bucket in active:
+        bucket.add(node_id)
     return instance
 
   @staticmethod
@@ -1216,6 +1226,47 @@ def print_pieces(fmt: str) -> tuple[str, ...]:
 
 
 _PRINT_TRACE: ContextVar[list[Expr] | None] = ContextVar("print_trace", default=None)
+_TRACE_DEPTH: ContextVar[int] = ContextVar("trace_depth", default=0)
+_ACTIVE_CREATED: ContextVar[tuple[set[int], ...]] = ContextVar("active_created", default=())
+
+
+@contextmanager
+def trace_scope(*, isolate_top_level: bool = False) -> Generator[object | None]:
+  """Enter a tracing scope, yielding a unique ``_trace`` token for nested inputs (or ``None`` at top level)."""
+  depth = _TRACE_DEPTH.get()
+  tag = object() if (depth > 0 or isolate_top_level) else None
+  token = _TRACE_DEPTH.set(depth + 1)
+  try:
+    yield tag
+  finally:
+    _TRACE_DEPTH.reset(token)
+
+
+@contextmanager
+def tracking_created() -> Generator[set[int]]:
+  """Record every non-leaf ``Expr`` evaluated (cache hit or miss) while tracing a closure.
+
+  Recording hits as well as misses ensures an expression built inside a branch or loop is never
+  mistaken for a pre-computed outer value even if an earlier function already interned it in
+  ``_NODE_CACHE``.
+  """
+  created: set[int] = set()
+  active = _ACTIVE_CREATED.get()
+  token = _ACTIVE_CREATED.set((*active, created))
+  try:
+    yield created
+  finally:
+    _ACTIVE_CREATED.reset(token)
+
+
+@contextmanager
+def pause_tracking_created() -> Generator[None]:
+  """Temporarily suspend ``tracking_created`` while building canonical ``ConcreteFunction`` graphs."""
+  token = _ACTIVE_CREATED.set(())
+  try:
+    yield
+  finally:
+    _ACTIVE_CREATED.reset(token)
 
 
 @contextmanager
@@ -2143,8 +2194,10 @@ def format_expr(outputs: Expr | Iterable[Expr]) -> str:
   return "\n".join(lines)
 
 
-def substitute(expr: Expr, replacements: Mapping[Expr, Expr]) -> Expr:
-  """Replace expressions simultaneously and rebuild only their changed ancestors."""
+def substitute_many(exprs: Sequence[Expr], replacements: Mapping[Expr, Expr]) -> tuple[Expr, ...]:
+  """Replace expressions simultaneously across multiple roots in one traversal."""
+  if not replacements:
+    return tuple(exprs)
   for source, replacement in replacements.items():
     if source.shape != replacement.shape or source.type.dtype != replacement.type.dtype or source.type.pattern is not replacement.type.pattern:
       raise ValueError(
@@ -2152,7 +2205,7 @@ def substitute(expr: Expr, replacements: Mapping[Expr, Expr]) -> Expr:
         f"{replacement.name or replacement.op} {_type_text(replacement.type)}"
       )
   rebuilt = {source.id: replacement for source, replacement in replacements.items()}
-  for node in topo((expr,)):
+  for node in topo(exprs):
     if node.id in rebuilt:
       continue
     args = tuple(rebuilt[arg.id] for arg in node.args)
@@ -2161,7 +2214,12 @@ def substitute(expr: Expr, replacements: Mapping[Expr, Expr]) -> Expr:
       if all(before is after for before, after in zip(node.args, args, strict=True))
       else Expr(node.op, args, node.type, node.name, node.value, dict(node.attrs), node.lowering)
     )
-  return rebuilt[expr.id]
+  return tuple(rebuilt[expr.id] for expr in exprs)
+
+
+def substitute(expr: Expr, replacements: Mapping[Expr, Expr]) -> Expr:
+  """Replace expressions simultaneously and rebuild only their changed ancestors."""
+  return substitute_many((expr,), replacements)[0]
 
 
 def topo(outputs: Iterable[Expr]) -> list[Expr]:

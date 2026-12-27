@@ -8,7 +8,17 @@ import hashlib
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Literal, Mapping, Sequence, cast, overload
 
 
-from ..ir.expr import Expr, ExprOp, check_prints_reach, linear_combination, recording_prints, topo
+from ..ir.expr import (
+  Expr,
+  ExprOp,
+  check_prints_reach,
+  linear_combination,
+  pause_tracking_created,
+  recording_prints,
+  substitute_many,
+  topo,
+  trace_scope,
+)
 from ..ir.expr_spec import verify_expr
 from ..ir.layout import LeafLayout, sparse_layout
 from ..ir.match import _apply_lowering
@@ -195,21 +205,36 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     output_layout: Literal["csr"] | None = None,
     symbolic_only: bool = False,
   ) -> ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]:
-    symbolic_inputs = inputs.symbols()
-    input_exprs = inputs.flatten_symbolic(symbolic_inputs, f"{name} inputs")
-    with recording_prints() as prints:
-      symbolic_outputs = fn(*cast(tuple[Any, ...], symbolic_inputs))
-    if outputs is None:
-      outputs = inferred_outputs(symbolic_outputs, output_name or name, output_layout)
-    elif outputs.is_variadic:
-      outputs = outputs.materialize(symbolic_outputs, f"{name} outputs")
-    try:
-      output_exprs = outputs.flatten_symbolic(symbolic_outputs, f"{name} outputs")
-    except ValueError as exc:
-      raise TypeError(str(exc)) from exc
-    check_prints_reach(prints, output_exprs, f"function {name!r}")
-    output_types = outputs.resolved(tuple(expr.type for expr in output_exprs))
-    return cls.build(name, inputs, input_exprs, outputs.with_types(output_types), output_exprs, symbolic_only=symbolic_only)
+    with pause_tracking_created(), trace_scope() as trace_tag:
+      symbolic_inputs = inputs.symbols(trace=trace_tag)
+      input_exprs = inputs.flatten_symbolic(symbolic_inputs, f"{name} inputs")
+      with recording_prints() as prints:
+        symbolic_outputs = fn(*cast(tuple[Any, ...], symbolic_inputs))
+      if outputs is None:
+        outputs = inferred_outputs(symbolic_outputs, output_name or name, output_layout)
+      elif outputs.is_variadic:
+        outputs = outputs.materialize(symbolic_outputs, f"{name} outputs")
+      try:
+        output_exprs = outputs.flatten_symbolic(symbolic_outputs, f"{name} outputs")
+      except ValueError as exc:
+        raise TypeError(str(exc)) from exc
+      declared = {e.id for e in input_exprs}
+      missing = [e.name or f"%{e.id}" for e in topo(output_exprs) if e.op == ExprOp.INPUT and e.id not in declared]
+      if missing:
+        if trace_tag is not None:
+          raise ValueError(
+            f"function {name!r} captures undeclared symbolic inputs: {missing} from an enclosing scope; "
+            "pass them as arguments or use an inline callable in sc.cond, sc.scan or sc.while_loop"
+          )
+        raise ValueError(f"function {name!r} has undeclared symbolic inputs: {missing}")
+      if trace_tag is not None:
+        canonical_inputs = inputs.flatten_symbolic(inputs.symbols(), f"{name} inputs")
+        output_exprs = substitute_many(output_exprs, dict(zip(input_exprs, canonical_inputs, strict=True)))
+      else:
+        canonical_inputs = input_exprs
+      check_prints_reach(prints, output_exprs, f"function {name!r}")
+      output_types = outputs.resolved(tuple(expr.type for expr in output_exprs))
+      return cls.build(name, inputs, canonical_inputs, outputs.with_types(output_types), output_exprs, symbolic_only=symbolic_only)
 
   @classmethod
   def _from_exprs(
