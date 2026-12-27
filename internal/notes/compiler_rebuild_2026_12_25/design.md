@@ -276,8 +276,8 @@ Open:
 2. **May the order of a sum depend on the size budget?** It does on `main` too: a five-term sum is written out in order, or is a
    loop with partial sums, depending on how much else is written out.
 3. **Vector lanes always use the full width**, except in outputs computed together, which use registers of at most four lanes.
-4. **Who picks block sizes.** Decision 14 of the roadmap leaves them to the author. The branch lets the compiler compute four
-   independent outputs together, or 16 and 8 in lanes, and nothing larger.
+4. **Who picks block sizes.** Decision 14 of the roadmap leaves them to the author. The branch lets the compiler compute up to
+   sixteen independent outputs together, enough to fill four registers, and nothing larger.
 
 The branch departs from the roadmap in the last point, and from `range_ir_2026_12_02/design.md` in having no scatter-add operation, no
 separate in-place proof, and one more step between scheduling and storage.
@@ -322,6 +322,15 @@ The last two rows turn AVX-512 off with `SCALY_AVX512=0`, which is what la015 us
 Solvers and derivatives alone (39 programs) take 0.70 with GCC and 0.72 with Clang. With GCC 13 these are slower: `micro_tile/product/32` at 3.9, for the reason given
 above and in the range of [#74](https://github.com/PREDICT-EPFL/scaly/issues/74), `cholesky/factor/32` at 1.30, the dense PIQP solver at 1.17 and 1.21 for horizons 10 and 20,
 `npmpc_decoder/hess/64` at 1.05 to 1.07 and `unbumpercars/hess/4` at 1.04. With Clang 20, `cholesky/factor/16` is at 1.15 and `micro_panel/factor/8` at 1.06.
+
+**Since then**, sums computed together are written as vector registers in the C, so no compiler has to find them. A group fills four
+registers with 16 columns of one row, 8 columns of two rows or 4 columns of four rows. Timed on 2026-12-27 at four lanes on an Intel
+Xeon 8573C and an AMD EPYC 9V74, 60 programs take 0.60 of the time of `main` before the rebuild with GCC 13 and 0.65 to 0.66 with Clang 20.
+With GCC 13, `micro_tile/product/32` is at 0.38, `cholesky/factor/32` at 0.62 and 0.54, and the dense PIQP solver at 0.83 to 0.86 for
+horizons 10 and 20. All three had the same cause. Still slower than before the rebuild are `micro_product/product/64512012` at 1.17 to 1.26
+with both compilers, whose loops are interchanged instead of grouped (what the remaining gap comes from was not isolated), and four programs whose time this change leaves alone:
+`unbumpercars/hess/4` at 1.19 with GCC on the EPYC, `npmpc_decoder/hess/64` at 1.05 with GCC, `micro_panel/factor/8` at 1.06 and 1.37 with Clang, and
+`cholesky/factor/16` at 1.14 with Clang on the Xeon.
 
 ## Tried and dropped: decide which entries are stored in one place
 

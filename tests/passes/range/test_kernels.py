@@ -1,0 +1,176 @@
+"""Dense kernels written by hand keep their structure: blocks stay in C locals and registers, and slices are read in place."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+import numpy as np
+import pytest
+
+import scaly as sc
+from scaly.codegen import render_c_module
+from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
+from tests.codegen.test_float32 import _run_raw
+from tests.codegen.test_vectors import _evaluate
+from tests.passes.range.test_vectorize import _compile_module
+
+
+@sc.function
+def step(c, a, b):
+  return (c + a.reshape((4, 1)) * b.reshape((1, 4))).scalar()
+
+
+def _tile(terms: int):
+  @sc.function
+  def tile(A: Annotated[sc.MatrixXd, (4, terms)], B: Annotated[sc.MatrixXd, (terms, 4)]) -> Annotated[sc.MatrixXd, (4, 4)]:
+    return sc.scan(step, sc.const(np.zeros((4, 4))), (A.T, B), length=terms)[0]
+
+  return tile
+
+
+@sc.function
+def panel(P: Annotated[sc.MatrixXd, (8, 4)]):
+  L = [[sc.const(0.0)] * 4 for _ in range(8)]
+  for j in range(4):
+    for i in range(j, 8):
+      v = P[i, j] - sum(L[i][k] * L[j][k] for k in range(j))
+      L[i][j] = v.sqrt() if i == j else v / L[j][j]
+  return sc.stack([sc.stack(row) for row in L]).scalar()
+
+
+def _loops(program: ProgramNode) -> list[tuple[Any, ...]]:
+  """The kind, trip count and step of every loop, except the one that stands for the lanes of a register."""
+  loops = [n.args[0] for n in walk_program(program) if n.op == ProgramOp.FOR]
+  return [(r.attrs["kind"], *(a.attrs.get("value") for a in r.args[1:])) for r in loops if r.attrs["kind"] != RangeKind.VECTOR]
+
+
+def _scratch(program: ProgramNode) -> list[ProgramNode]:
+  return [n for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
+
+
+@pytest.mark.parametrize("terms", [5, 32, 513])
+def test_a_tile_is_one_loop_with_its_sums_in_locals(tmp_path, terms) -> None:
+  """513 terms no longer fit in the L1 cache, which does not matter to a tile that reads each of them once."""
+  module = render_c_module(_tile(terms), vector_width=1)
+  assert _loops(module.program) == [(RangeKind.REDUCE, terms, 1)]
+  assert not _scratch(module.program) and not module.workspace_size
+  updates = {n.attrs["target"] for n in walk_program(module.program) if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction")}
+  assert len(updates) == 16
+  assert sum(n.op == ProgramOp.STORE for n in walk_program(module.program)) == 16
+  rng = np.random.default_rng(74)
+  a, b = rng.normal(size=(4, terms)), rng.normal(size=(terms, 4))
+  _run_raw(module.program, tmp_path, [a, b], [actual := np.empty((4, 4))])
+  np.testing.assert_allclose(actual, a @ b, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("lanes", [2, 4, "auto"])
+def test_a_tile_keeps_a_register_per_row(tmp_path, lanes) -> None:
+  """C compilers disagree on how to merge scalar sums, and GCC 13 transposes the operand, so the C states the registers."""
+  module = render_c_module(_tile(32), vector_width=lanes)
+  (helper,) = [n for n in walk_program(module.program) if "vector_helper" in n.attrs]
+  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 4
+  assert [loop for loop in _loops(module.program) if loop[0] == RangeKind.REDUCE] == [(RangeKind.REDUCE, 32, 1)]
+  assert not _scratch(module.program)
+  rng = np.random.default_rng(74)
+  a, b = rng.integers(-9, 10, size=(4, 32)).astype(float), rng.integers(-9, 10, size=(32, 4)).astype(float)
+  _run_raw(module.program, tmp_path, [a, b], [actual := np.empty((4, 4))])
+  np.testing.assert_array_equal(actual, a @ b)
+
+
+def test_a_cholesky_panel_is_straight_line_code(isolated_cache) -> None:
+  program = render_c_module(panel, vector_width=1).program
+  assert not _loops(program) and not _scratch(program)
+  assert sum(n.op == ProgramOp.SQRT for n in set(walk_program(program))) == 4
+  reads = {n.args[0].args[0].attrs["value"] for n in walk_program(program) if n.op == ProgramOp.LOAD}
+  assert reads == {4 * i + j for j in range(4) for i in range(j, 8)}
+  m = np.random.default_rng(74).normal(size=(8, 8))
+  m = m @ m.T + np.eye(8)
+  np.testing.assert_allclose(panel(m[:, :4]), np.linalg.cholesky(m)[:, :4], rtol=1e-12, atol=1e-13)
+
+
+def test_a_panel_reads_a_slice_of_a_larger_matrix_in_place(isolated_cache) -> None:
+  @sc.function
+  def host(M: Annotated[sc.MatrixXd, (12, 9)]):
+    return panel(M[3:11, 2:6])
+
+  program = render_c_module(host, vector_width=1).program
+  assert not _loops(program) and not _scratch(program)
+  reads = {n.args[0].args[0].attrs["value"] for n in walk_program(program) if n.op == ProgramOp.LOAD}
+  assert reads == {9 * (3 + i) + 2 + j for j in range(4) for i in range(j, 8)}
+  m = np.random.default_rng(75).normal(size=(8, 8))
+  m = m @ m.T + np.eye(8)
+  whole = np.full((12, 9), np.nan)
+  whole[3:11, 2:6] = m[:, :4]
+  np.testing.assert_allclose(host(whole), np.linalg.cholesky(m)[:, :4], rtol=1e-12, atol=1e-13)
+
+
+@pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
+def test_rows_of_dot_products_keep_a_register_per_row(tmp_path, lanes) -> None:
+  """The column update of a Cholesky factorization: four rows times one shared row, with a loaded number of terms."""
+
+  @sc.function
+  def solve(Ab: Annotated[sc.MatrixXd, (21, 29)]):
+    return sc.linalg.solve_triangular(sc.linalg.cholesky(Ab[:, :21])[0], Ab[:, 21:], lower=True)
+
+  module = render_c_module(solve, vector_width=lanes)
+  sums = [
+    {n.attrs["target"] for n in walk_program(h) if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")}
+    for h in walk_program(module.program)
+    if "vector_helper" in h.attrs
+  ]
+  assert (8 if lanes == 8 else 4) in map(len, sums)
+  assert {n.attrs["vector_width"] for n in walk_program(module.program) if "vector_width" in n.attrs} == {lanes}
+  assert not any(n.attrs.get("lane_layout") == "gather" for n in walk_program(module.program)), "every row is loaded as whole registers"
+  rng = np.random.default_rng(0)
+  matrix, b = rng.normal(size=(21, 21)), rng.normal(size=(21, 8))
+  matrix = matrix @ matrix.T + np.eye(21)
+  expected = np.linalg.solve(np.linalg.cholesky(matrix), b)
+  for width in (1, 2, 4, 8) if lanes == "auto" else (lanes,):
+    (folder := tmp_path / str(width)).mkdir()
+    function, _ = _compile_module(module, folder, "gnu", defines=(f"-DSCALY_VECTOR_WIDTH={width}",) if lanes == "auto" else ())
+    actual = _evaluate(function, np.hstack([matrix, b]), 21 * 8)[: 21 * 8].reshape(21, 8)
+    np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-12)
+
+
+def test_a_short_row_runs_in_lanes_before_a_longer_loop() -> None:
+  """Its four columns are neighbours in memory. The entries of a column of ``A`` are not."""
+
+  @sc.function
+  def product(A: Annotated[sc.MatrixXd, (8, 32)], B: Annotated[sc.MatrixXd, (32, 4)]):
+    return (A @ B).block()
+
+  (helper,) = [n for n in walk_program(render_c_module(product, vector_width=4).program) if "vector_helper" in n.attrs]
+  loads = {(n.args[0].attrs["buffer"], n.args[0].attrs["lane_stride"]) for n in walk_program(helper) if n.op == ProgramOp.LOAD}
+  assert loads == {("A", 0), ("B", 1)}
+  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 4
+
+
+@pytest.mark.parametrize(("lanes", "registers"), [(2, 2), (4, 1), (8, 1), ("auto", 2)])
+def test_a_lone_group_of_four_fills_one_register_when_the_target_has_four_lanes(lanes, registers) -> None:
+  """Two registers of two lanes cost Clang a quarter more time on x86, and one register of four runs twice on a target with two lanes."""
+
+  @sc.function
+  def solve(L: Annotated[sc.MatrixXd, (32, 32)], b: Annotated[sc.MatrixXd, (32, 4)]):
+    return sc.linalg.solve_triangular(L, b, lower=True)
+
+  program = render_c_module(solve, vector_width=lanes).program
+  assert {n.attrs["vector_registers"] for n in walk_program(program) if n.attrs.get("vector_registers")} == {registers}
+
+
+def test_a_tile_mapped_over_lanes_takes_one_row_at_a_time() -> None:
+  """Every sum of a mapped body fills a register of its own, so four outputs already fill four."""
+
+  @sc.function
+  def tile(a: Annotated[sc.MatrixXd, (3, 9)], b: Annotated[sc.MatrixXd, (9, 4)]) -> Annotated[sc.MatrixXd, (3, 4)]:
+    return (a @ b).block()
+
+  @sc.function
+  def mapped(
+    a: Annotated[sc.DenseTensor, sc.TensorType((16, 3, 9))], b: Annotated[sc.MatrixXd, (9, 4)]
+  ) -> Annotated[sc.DenseTensor, sc.TensorType((16, 3, 4))]:
+    return sc.vmap(tile, 16)(a, sc.broadcast(b))
+
+  program = render_c_module(mapped, vector_width=4).program
+  assert any(n.attrs.get("vector_mapped") for n in walk_program(program))
+  loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  assert {len({n.attrs["target"] for n in loop.args if n.attrs.get("ordered_reduction")}) for loop in loops} == {4}

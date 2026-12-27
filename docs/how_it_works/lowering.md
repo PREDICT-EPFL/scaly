@@ -192,13 +192,16 @@ prog.module {
 `schedule` groups the rows four at a time, which lets the C compiler keep the
 four partial sums in one or two vector registers. With more rows, a loop with a
 step of four would go around them. The body of a loop known to take a single step
-is written without the loop, so the four rows here stand on their own. The four sums read the same column of
-`b`, so each of its entries is loaded once for all of them.
+is written without the loop, so the four rows here stand on their own. The four
+sums read the same column of `b`, so each of its entries is loaded once for all
+of them.
 
-Eight or more outputs whose reads are contiguous, such as a row of `a @ b` with
-eight columns, run in vector lanes instead. The loop then fills two or four
-registers side by side. With a single register, every addition would wait for
-the one before it.
+Outputs that lie next to each other run in vector lanes instead when each value
+they read is either the same for all of them or moves to the next entry with the
+output, as in a row of `a @ b`. With a single register, every addition would
+wait for the one before it, so a group fills four: sixteen columns of one row,
+eight columns of two rows, or four columns of four rows. With four lanes, a 4x4
+product is then one loop over its terms.
 
 When a value read in part must still be stored, its buffer holds only what is
 asked for. An elementwise value with several axes is stored over the smallest
@@ -650,16 +653,19 @@ loop, the smallest power of two not below its iteration count. In the default
 from the first element when all lanes are valid, and falls back to a per-lane
 loop with the clamped indices for the partial group.
 
-A range qualifies when it has at least as many iterations as the width, when
-each iteration writes an element no other iteration touches, and when the
-store's values all have one floating-point type. A mapped loop is vectorized as
-a whole, with its stage inside. A store stays scalar if it converts between
-floating-point types, takes a maximum or a minimum over a range for each of its
-entries, or still holds a call.
+A range qualifies when it has at least as many iterations as the width, or at
+least four for a row of sums computed together, when each iteration writes an
+element no other iteration touches, and when the store's values all have one
+floating-point type. A mapped loop is vectorized as a whole, with its stage
+inside. A store stays scalar if it converts between floating-point types, takes
+a maximum or a minimum over a range for each of its entries, or still holds a
+call.
 
 A long sum is vectorized too. It keeps one partial sum per lane and adds the
 partial sums at the end, so it adds its terms in another order than the
-`vector_width=1` loop does.
+`vector_width=1` loop does. When four such sums run side by side, as the
+rows of a Cholesky factorization do, each one keeps its partial sums in
+registers of its own.
 
 ## C preparation
 

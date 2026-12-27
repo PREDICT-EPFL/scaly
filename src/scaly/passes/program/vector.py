@@ -14,9 +14,6 @@ from ...utils.names import C_MATH, NameScope
 from ._common import _proc_parts, _rebuild_proc, name_scope, rebuild_program, substitute_var, trip_count
 
 
-_REGISTER_LANES = 4  # A body that handles several registers side by side covers the same outputs on any wider target.
-
-
 def _minimum(left: ProgramNode, right: ProgramNode) -> ProgramNode:
   return ProgramNode(ProgramOp.MINIMUM, (left, right), dtype=left.dtype)
 
@@ -42,15 +39,16 @@ class LaneBuilder:
     local_owners: Collection[str] = (),
     single_group: bool = False,
     registers: Sequence[str] = (),
+    register_lanes: int = 0,
   ) -> tuple[ProgramNode, list[ProgramNode]]:
     """Wrap a scheduled scalar body in chunk and lane ranges, promoting its private buffers.
 
-    ``registers`` names the index of each register of lanes that the body handles side by side. The count is then a multiple of
-    what one run of the body covers at any width.
+    ``registers`` names the index of each register that the body handles side by side, of at most ``register_lanes`` lanes. The
+    count is then a multiple of what one run of the body covers at any width.
     """
     cap = min(1 << (count - 1).bit_length(), 8 if vector_width == "auto" else vector_width)
     if registers:
-      cap = min(cap, _REGISTER_LANES)
+      cap = min(cap, register_lanes)
     self.helpers += 1
     helper = self.names.allocate(f"lanes_{self.helpers}")
     if (cap, dtype) not in self.widths:
@@ -200,6 +198,8 @@ def lower_vectors(prog: ProgramNode, reserved: Collection[str] = ()) -> ProgramN
           return 0
         if node.op in (ProgramOp.ADD, ProgramOp.SUB) and steps[0] is not None and steps[1] is not None:
           return steps[0] + (steps[1] if node.op == ProgramOp.ADD else -steps[1])
+        if node.op == ProgramOp.CAST and node.dtype == node.args[0].dtype:
+          return steps[0]
         if node.op == ProgramOp.NEG and steps[0] is not None:
           return -steps[0]
         if node.op == ProgramOp.MUL:
@@ -219,6 +219,7 @@ def lower_vectors(prog: ProgramNode, reserved: Collection[str] = ()) -> ProgramN
         local_owners=owners,
         single_group=True,
         registers=registers,
+        register_lanes=stmt.attrs["register_lanes"],
       )
       promoted.extend(ProgramNode(buf.op, buf.args, {**buf.attrs, "chunk_scope": result.attrs["vector_helper"]}, dtype=buf.dtype) for buf in storage)
       return result

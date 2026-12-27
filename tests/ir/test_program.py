@@ -71,6 +71,17 @@ def test_buffer_address_space_validated() -> None:
     p.buffer("b", dtypes.float64, (4,), address_space="weird")
 
 
+def test_one_program_has_one_vector_width() -> None:
+  """The C file defines its lane macros once."""
+  loops = [
+    p.for_(replace(rng := p.range_(f"i{lanes}", 0, 8, kind=RangeKind.VECTOR), attrs=frozen({**rng.attrs, "vector_width": lanes, "lane_cap": 4})), [])
+    for lanes in (4, "auto")
+  ]
+  verify_program(p.proc("same", [], [loops[0]]))
+  with pytest.raises(VerifyError, match="one vector width"):
+    verify_program(p.proc("mixed", [], loops))
+
+
 def test_scalar_declaration_verifies_and_prints() -> None:
   stmt = p.assign("shared", p.const_float(2), declare=True)
   proc = p.proc("scalar", [], [stmt])

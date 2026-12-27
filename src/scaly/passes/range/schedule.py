@@ -113,12 +113,30 @@ def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeN
   return None
 
 
-GROUP_WIDTH = 4  # outputs computed together, and the most lanes one register of a wider group holds
-LANE_GROUPS = (4 * GROUP_WIDTH, 2 * GROUP_WIDTH)  # Sums in one register would each wait for their last addition.
+GROUP_WIDTH = 4  # neighbouring outputs computed together, and the most lanes one register of a group holds
+LANE_GROUPS = (4 * GROUP_WIDTH, 2 * GROUP_WIDTH, GROUP_WIDTH)
+GROUP_SIZE = LANE_GROUPS[0]  # A register waits for its last addition, so narrow groups take several rows to keep other registers busy meanwhile.
 
 
 def _reads(value: RangeNode) -> list[RangeNode]:
   return [n for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX and not is_table(n.args[0])]
+
+
+def _independent(store: RangeNode, r: RangeNode) -> bool:
+  """Whether no two steps of ``r`` write the same entry, or read an entry that another writes."""
+  position, loops = store.args[1], store.args[3:]
+  if any(buffer_of(n.args[0]) is buffer_of(store.args[0]) and n.args[1] is not position for n in _reads(store.args[2])):
+    return False
+  step = stride(position, r)
+  if step is None or step <= 0:
+    return False
+  at = loops.index(r)
+  residual = substitute(position, {a: const(0) for a in loops[: at + 1]})
+  low, high = bounds(residual)
+  span = length(domain_of(r))
+  return high - low < step or (
+    step == 1 and span is not None and all((s := stride(position, a)) is not None and s % span == 0 for a in loops[at + 1 :])
+  )
 
 
 def _scalar_outer_args(node: RangeNode) -> tuple[RangeNode, ...]:
@@ -141,6 +159,13 @@ def reduction_groups(value: RangeNode, axis: RangeNode) -> tuple[RangeNode, ...]
     if any(axis not in ranges(read) for read in reads) and any(axis in ranges(read) for read in reads):
       groups.append(node)
   return tuple(groups)
+
+
+def reads_neighbours(value: RangeNode, axis: RangeNode) -> bool:
+  """Whether neighbouring points of the axis share each read or read neighbouring entries, so that one register holds them."""
+  positions = (n.args[1] for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX)
+  # A cast that promises bounds does not change which entry is read.
+  return all(stride(at.args[0] if "bounds" in at.attrs else at, axis) in (0, 1) for at in positions)
 
 
 def _every_entry(test: RangeNode, uses: Counter[RangeNode], rewritten: dict[RangeNode, RangeNode]) -> RangeNode | None:
@@ -376,8 +401,10 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     }
     return materialize(substitute(read, mapping), [mapping.get(r, r) for r in axes], axes, "t_transpose")
 
-  def overflows(reduction: RangeNode) -> bool:
+  def overflows(reduction: RangeNode, loops: Sequence[RangeNode]) -> bool:
     """Whether a sum steps over the rows of operands that do not fit in the L1 cache, so that taking it row by row reads them in order."""
+    if math.prod(length(domain_of(r)) or GROUP_SIZE + 1 for r in loops) <= GROUP_SIZE:
+      return False  # A lone group takes one pass over its terms with four lanes, and at most four with one.
     reads = _reads(reduction)
     entries: Counter[RangeNode] = Counter()
     for read in reads:
@@ -411,19 +438,26 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       and stride(position, row)
       else ()
     )
-    if large := [r for r in grouped if overflows(r)]:
+    if large := [r for r in grouped if overflows(r, loops)]:
       value = substitute(value, {r: accumulate(r, loops) for r in large})
       n = RangeNode(n.op, (dest, position, value, *loops), n.attrs, dtype=n.dtype)
       grouped = reduction_groups(value, row)
     if grouped:
-      contiguous = stride(position, row) == 1 and all(
-        stride(n.args[1], row) in (0, 1) for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX
-      )
-      if vectors and not (contiguous and (length(domain_of(row)) or 0) >= LANE_GROUPS[-1]):
+      contiguous = stride(position, row) == 1 and reads_neighbours(value, row)
+      if vectors and not contiguous:
         scalar = range_(row.attrs["id"], domain_of(row), *row.args)
         position, value = (substitute(a, {row: scalar}) for a in (position, value))
         loops[-1] = scalar
-      return RangeNode(n.op, (dest, position, value, *loops), {**n.attrs, "reduction_schedule": "registers"}, dtype=n.dtype)
+      # In a body that already runs in lanes, every output fills a register of its own.
+      rows = (
+        contiguous
+        and not active
+        and len(loops) > 1
+        and isinstance(domain_of(loops[-2]), Dense)
+        and _independent(n, loops[-2])
+        and not any(loops[-2] in ranges(limit) for r in (row, *(n.args[2] for n in grouped)) for limit in r.args)
+      )
+      return RangeNode(n.op, (dest, position, value, *loops), {**n.attrs, "reduction_schedule": "rows" if rows else "registers"}, dtype=n.dtype)
     if active or vectors or any(not isinstance(domain_of(r), Dense) for r in loops) or (product := _store_product(value)) is None:
       return n
     reduction, operands = product
@@ -562,21 +596,6 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
 
   eligible = cache(lane_eligible)
 
-  def independent(store: RangeNode, r: RangeNode) -> bool:
-    position, loops = store.args[1], store.args[3:]
-    if any(n.op == RangeOp.INDEX and buffer_of(n.args[0]) is buffer_of(store.args[0]) and n.args[1] is not position for n in local(store.args[2])):
-      return False
-    step = stride(position, r)
-    if step is None or step <= 0:
-      return False
-    at = loops.index(r)
-    residual = substitute(position, {a: const(0) for a in loops[: at + 1]})
-    low, high = bounds(residual)
-    span = length(domain_of(r))
-    return high - low < step or (
-      step == 1 and span is not None and all((s := stride(position, a)) is not None and s % span == 0 for a in loops[at + 1 :])
-    )
-
   @cache
   def local(value: RangeNode) -> list[RangeNode]:
     return toposort((value,), scalar_args)
@@ -661,30 +680,31 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
             source.op == RangeOp.CALL and source.attrs.get("pure") and templates is not None and templates(source.attrs["callee"]).scalar_kernel
           ):
             continue
+        _, position, value, *loops = n.args
+        # Outputs next to each other fill registers without moving any operand, whatever the other loops offer.
+        row = next((r for r in loops[-1:] if stride(position, r) == 1 and reduction_groups(value, r) and reads_neighbours(value, r)), None)
         candidates = [
           r
-          for r in n.args[3:]
+          for r in loops
           if r not in frozen
           and r.attrs["axis_type"] == AxisType.LOOP
           and not conflicts[r] & selected
           and isinstance(domain_of(r), (Dense, Mapped, SparseSlot))
-          and (length(domain_of(r)) or 0) >= (mapped_width if isinstance(domain_of(r), Mapped) else width)
-          and independent(n, r)
+          and (length(domain_of(r)) or 0) >= (mapped_width if isinstance(domain_of(r), Mapped) else min(width, GROUP_WIDTH) if r is row else width)
+          and _independent(n, r)
         ]
-        if candidates and (chosen := choose(n, candidates)) is not None:
+        if candidates and (chosen := row if row in candidates else choose(n, candidates)) is not None:
           selected.add(chosen)
-      for n in reductions:
-        body = n.args[1]
-        if not eligible(body) or ranges(n) & selected:
-          continue
-        if n.attrs.get("ordered") and not n.attrs.get("promoted"):
-          continue
-        loops = n.args[2:]
-        if len(loops) == 1 and loops[0].attrs["axis_type"] == AxisType.REDUCE:
-          r = loops[0]
-          domain = domain_of(r)
-          if isinstance(domain, (Compressed, Carried)) or not ranges(n) and (length(domain) or 0) >= 2 * width:
-            selected.add(r)
+
+      def splits(n: RangeNode, r: RangeNode) -> bool:
+        """Whether the sum may keep one partial sum per lane of its loop ``r``."""
+        if not eligible(n.args[1]) or ranges(n) & selected or n.attrs.get("ordered") and not n.attrs.get("promoted"):
+          return False
+        return len(n.args) == 3 and (isinstance(domain_of(r), (Compressed, Carried)) or not ranges(n) and (length(domain_of(r)) or 0) >= 2 * width)
+
+      # Sums that share a loop run in lanes together or not at all.
+      loops = dict.fromkeys(r for n in reductions for r in n.args[2:] if r.attrs["axis_type"] == AxisType.REDUCE)
+      selected |= {r for r in loops if all(splits(n, r) for n in reductions if r in n.args[2:])}
     offsets: dict[RangeNode, RangeNode] = {}
     for n in (r for r in reductions if r.attrs.get("promoted")):
       for r in n.args[2:]:
@@ -709,7 +729,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
       if node.op == RangeOp.RANGE and node in selected:
         if node in offsets:
           args = (*args, rewritten[offsets[node]])
-        attrs = {**attrs, "axis_type": AxisType.VECTOR, "vector_width": width if node.attrs["axis_type"] == AxisType.REDUCE else target.vector_width}
+        attrs = {**attrs, "axis_type": AxisType.VECTOR, "vector_width": target.vector_width}
       elif node.op == RangeOp.REDUCE and node.attrs.get("promoted") and any(r in selected for r in node.args[2:]):
         attrs = {**attrs, "ordered": False}
         if attrs["kind"] == "sub":

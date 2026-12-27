@@ -64,7 +64,7 @@ def test_grouped_cholesky_and_triangular_solve_match_numpy(monkeypatch, isolated
   from scaly.codegen import jit
   from scaly.codegen.toolchain import BuildRecipe
 
-  n, rhs = 17, 7
+  n, rhs = 25, 7  # large enough that the solve is not written out
 
   @sc.function
   def factor_and_solve(A: Annotated[sc.MatrixXd, (n, n)], b: Annotated[sc.MatrixXd, (n, rhs)]):
@@ -81,12 +81,15 @@ def test_grouped_cholesky_and_triangular_solve_match_numpy(monkeypatch, isolated
   assert status == 0
   np.testing.assert_allclose(L, expected, rtol=1e-13, atol=1e-14)
   np.testing.assert_allclose(solved, np.linalg.solve(expected, b), rtol=1e-13, atol=1e-14)
-  groups = [
-    n
-    for n in walk_program(range_ir.lower_function(factor_and_solve, vector_width=2))
-    if n.op == ProgramOp.FOR and n.args[0].args[2].attrs.get("value") == 4
-  ]
-  assert groups  # those of the factorization, as the one group of four columns in the solve needs no loop
+  procs = range_ir.lower_function(factor_and_solve, vector_width=2).args
+  factor, solve = (
+    [n for proc in procs if proc.attrs["name"].startswith(name) for n in walk_program(proc) if n.op == ProgramOp.FOR]
+    for name in ("cholesky", "solve_triangular")
+  )
+  assert any(n.args[0].args[2].attrs.get("value") == 4 for n in factor), "the factorization takes four rows at a time"
+  assert any(n.attrs.get("vector_registers", 0) * n.attrs["vector_count"] == 4 for n in solve if "vector_count" in n.attrs), (
+    "the solve takes four right-hand sides at a time"
+  )
 
 
 EPS = np.finfo(np.float64).eps
