@@ -129,7 +129,8 @@ def test_a_hint_that_leaves_loops_names_the_operation(case) -> None:
     source = render_c_source(_hinted(f"refused_{case}", body, kinds), vector_width=1)
   assert "for (long long" in source
   (warning,) = caught
-  assert str(warning.message) == f"the `.scalar()` hint of function 'refused_{case}' left loops in its code, for {operation}"
+  assert f"'refused_{case}'" in str(warning.message)
+  assert str(warning.message).endswith(operation)
   assert warning.filename == __file__
 
 

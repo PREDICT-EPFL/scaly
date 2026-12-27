@@ -280,6 +280,12 @@ def test_no_loop_of_one_step_and_no_decided_select(case, lanes, isolated_cache) 
   _check(f"nest_{case}_values", shapes, body, reference)
 
 
+@needs_cc
+def test_a_sum_of_one_product_keeps_the_sign_of_its_zero(isolated_cache) -> None:
+  shapes, body, _ = _DECIDED["sum_of_one"]
+  assert not np.signbit(_compiled("nest_zero_sign", shapes, body)((-np.zeros(5), np.ones((2, 5))))).any()
+
+
 def test_a_loop_of_one_step_takes_its_early_exit_with_it() -> None:
   """The exit would otherwise leave the loop around it, or stand outside any loop."""
   flag, y = p.buffer("flag", dtypes.bool_, (3,)), p.buffer("y", dtypes.float64, (3,))
