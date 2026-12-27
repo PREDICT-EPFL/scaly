@@ -323,8 +323,9 @@ def test_outlined_vector_helper_runs_full_and_partial_chunks(tmp_path, monkeypat
   program = _lane_program([x, y], stages, [], body)
   monkeypatch.setattr(prepare_scalar, "_VECTOR_INLINE_NODE_LIMIT", 10)
   run, source = _compile(optimize_program(program), tmp_path)
-  assert "static __attribute__((noinline)) void lanes_1(" in source
-  assert source.count("lanes_1(") == 3
+  assert "#ifdef __clang__\nstatic __attribute__((noinline)) void lanes_1(" in source
+  assert "#else\nstatic inline __attribute__((always_inline)) void lanes_1(" in source
+  assert len(re.findall(r"^ +lanes_1\(", source, re.MULTILINE)) == 2
 
   inputs = np.linspace(-2.0, 2.0, stages)
   result = np.full(stages + 1, -999.0)

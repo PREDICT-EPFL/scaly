@@ -28,7 +28,7 @@ def prepare_scalar_expressions(prog: ProgramNode, *, scheduled: Set[ProgramNode]
         attrs = stmt.attrs
         # A large lane body can dominate native optimization when it is forced into its callers.
         if "vector_helper" in attrs and sum(1 for _ in islice(walk_program(children[0]), _VECTOR_INLINE_NODE_LIMIT)) == _VECTOR_INLINE_NODE_LIMIT:
-          attrs = {**attrs, "noinline": True}
+          attrs = {**attrs, "noinline": "clang"}
         out.append(ProgramNode(stmt.op, (stmt.args[0], *children), attrs, dtype=stmt.dtype))
         continue
       if stmt.op == ProgramOp.IF:
