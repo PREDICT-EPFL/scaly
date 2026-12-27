@@ -38,23 +38,37 @@ def runs(data: np.ndarray) -> list[tuple[int, int]]:
 
 
 def periodic(data: np.ndarray) -> tuple[int, int, int] | None:
-  """A tiled region shared by the rows of ``data``, as ``(start, stop, tile)``.
+  """A tiled region covering at least three quarters of every row, as ``(start, stop, tile)``.
 
   Each tile's entries advance by the same per-entry strides. Three tiles are needed to
   distinguish repetition from an arbitrary pair of tables. Probe short windows, verify the
   entire region, and keep the longest found, stopping once it covers nine tenths of the map.
   """
   size = data.shape[1]
-  if size < 3 or ((data[:, 2:] - data[:, 1:-1]) == (data[:, 1:-1] - data[:, :-2])).all():
-    return None
   window = min(64, size // 16)
   if window < 2:
     return None
+  bends = ((data[:, 2:] - data[:, 1:-1]) != (data[:, 1:-1] - data[:, :-2])).any(axis=0)
+  if not bends.any():
+    return None
+  bends_at = np.array([bends.argmax() + 1, len(bends) - bends[::-1].argmax()])
+  minimum = (3 * size + 3) // 4
   best: tuple[int, int, int] | None = None
   for at in dict.fromkeys((size // 3, size // 2, size // 4, size // 6, size // 8)):
     entries = np.arange(at, at + window)
     for chunk in range(1, (size - at - window) // 2 + 1, 256):
       widths = np.arange(chunk, min(chunk + 256, (size - at - window) // 2 + 1))
+      span = np.maximum(3, (minimum + widths - 1) // widths) * widths
+      fits = span <= size
+      widths, span = widths[fits], span[fits]
+      # Any region of length span contains the shifted comparisons in [size - span, span - 2*w).
+      # Probe near slope changes in that interval, or reuse the original probe if it is empty.
+      lo, hi = (size - span)[:, None], (span - 2 * widths - 1)[:, None]
+      points = np.where(lo <= hi, np.clip(bends_at, lo, hi), at)
+      first, second, third = (data[:, points + k * widths[:, None]] for k in range(3))
+      widths = widths[((third - second) == (second - first)).all(axis=(0, 2))]
+      if not widths.size:
+        continue
       first, second, third = (data[:, entries[None, :] + k * widths[:, None]] for k in range(3))
       candidates = widths[((third - second) == (second - first)).all(axis=(0, 2))]
       for width in candidates:
@@ -64,10 +78,11 @@ def periodic(data: np.ndarray) -> tuple[int, int, int] | None:
         start = int(breaks[breaks < at].max(initial=-1)) + 1
         end = int(breaks[breaks >= at].min(initial=len(same))) + 2 * w
         stop = start + (end - start) // w * w
-        if stop - start >= 3 * w and (best is None or stop - start > best[1] - best[0]):
+        if stop - start >= max(3 * w, minimum):
           best = start, stop, w
-        if best is not None and best[1] - best[0] >= size * 0.9:
-          return best
+          if stop - start >= size * 0.9:
+            return best
+          minimum = stop - start + 1
   return best
 
 

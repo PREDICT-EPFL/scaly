@@ -5132,9 +5132,11 @@ tests/passes/range/test_index_map.py::test_multistage_solver_keeps_index_tables_
 tests/passes/range/test_index_map.py::test_nested_cuts_keep_one_producer[0]
 tests/passes/range/test_index_map.py::test_nested_cuts_keep_one_producer[7]
 tests/passes/range/test_index_map.py::test_nested_cuts_keep_one_producer[8]
+tests/passes/range/test_index_map.py::test_periodic_search_matches_full_verification
 tests/passes/range/test_index_map.py::test_primalc5_assembly_needs_no_index_table
 tests/passes/range/test_index_map.py::test_scatter_repeating_only_after_its_stages_tables_one_stage[add]
 tests/passes/range/test_index_map.py::test_scatter_repeating_only_after_its_stages_tables_one_stage[max]
+tests/passes/range/test_index_map.py::test_short_periodic_region_does_not_trigger_a_scan_per_width
 tests/passes/range/test_index_map.py::test_short_scatter_between_two_scans_keeps_its_tables_short[139]
 tests/passes/range/test_index_map.py::test_short_scatter_between_two_scans_keeps_its_tables_short[364]
 tests/passes/range/test_index_map.py::test_short_scatter_between_two_scans_keeps_its_tables_short[724]

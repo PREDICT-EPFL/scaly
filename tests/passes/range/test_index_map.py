@@ -35,7 +35,7 @@ from scaly.ir.range import (
 )
 from scaly.ir.types import dtypes
 from scaly.passes.range import lower_function
-from scaly.passes.range.index_map import runs
+from scaly.passes.range.index_map import periodic, runs
 from scaly.passes.range.inline_stores import inline_stores
 from scaly.passes.range.split_stores import split_stores
 from scaly.passes.range.scalarize import _Budget, _Evaluator
@@ -53,6 +53,82 @@ def test_affine_runs_compare_differences_without_integer_overflow() -> None:
   limits = np.iinfo(np.int64)
   with np.errstate(over="raise"):
     assert runs(np.array([limits.min, limits.max, limits.max - 1])) == [(0, 2), (2, 3)]
+
+
+def _periodic_reference(data: np.ndarray) -> tuple[int, int, int] | None:
+  size = data.shape[1]
+  window = min(64, size // 16)
+  if window < 2 or not (np.diff(data, n=2, axis=1) != 0).any():
+    return None
+  best, covered = None, 0
+  for at in dict.fromkeys((size // 3, size // 2, size // 4, size // 6, size // 8)):
+    for w in range(1, (size - at - window) // 2 + 1):
+      if not np.array_equal(
+        data[:, at + 2 * w : at + 2 * w + window] - data[:, at + w : at + w + window], data[:, at + w : at + w + window] - data[:, at : at + window]
+      ):
+        continue
+      matches = ((data[:, 2 * w :] - data[:, w:-w]) == (data[:, w:-w] - data[:, : -2 * w])).all(axis=0)
+      breaks = np.flatnonzero(~matches)
+      start = int(breaks[breaks < at].max(initial=-1)) + 1
+      end = int(breaks[breaks >= at].min(initial=len(matches))) + 2 * w
+      length = (end - start) // w * w
+      if length >= 3 * w and length > covered:
+        best, covered = (start, start + length, w), length
+      if covered >= size * 0.9:
+        return best
+  return best if covered >= size * 0.75 else None
+
+
+def test_periodic_search_matches_full_verification() -> None:
+  for size in range(8):
+    for entries in itertools.product((0, 1), repeat=size):
+      row = np.array([entries], dtype=np.int64)
+      for data in (row, np.tile(row, (1, 41 // max(1, size) + 1))):
+        np.testing.assert_equal(periodic(data), _periodic_reference(data))
+
+  rng = np.random.default_rng(763)
+  for _ in range(64):
+    width = int(rng.integers(1, 38))
+    tile = rng.integers(-16, 17, (2, width))
+    repeats = int(rng.integers(3, 18))
+    body = (tile[:, None, :] + np.array([-3, 4])[:, None, None] * np.arange(repeats)[None, :, None]).reshape(2, -1)
+    prefix, tail = (rng.integers(-16, 17, (2, int(rng.integers(0, body.shape[1] // 4 + 1)))) for _ in range(2))
+    data = np.concatenate((prefix, body, tail), axis=1)
+    np.testing.assert_equal(periodic(data), _periodic_reference(data))
+    data[1, len(prefix[1]) + body.shape[1] // 2] += 1
+    data = data[:, ::-1]
+    np.testing.assert_equal(periodic(data), _periodic_reference(data))
+
+  body = np.tile(rng.integers(-16, 17, (2, 64)), (1, 3))
+  prefix, tail = (rng.integers(-16, 17, (2, 32)) for _ in range(2))
+  data = np.concatenate((prefix, body, tail), axis=1)
+  assert periodic(data) == _periodic_reference(data) == (32, 224, 64)
+  data = np.pad(data, ((0, 0), (0, 1)))
+  assert periodic(data) is _periodic_reference(data) is None
+
+  late_tile = np.zeros(257, dtype=np.int64)
+  late_tile[-1] = 1
+  data = np.tile(late_tile, (1, 12))
+  assert periodic(data) == _periodic_reference(data) == (0, data.shape[1], 257)
+
+
+def test_short_periodic_region_does_not_trigger_a_scan_per_width(monkeypatch: pytest.MonkeyPatch) -> None:
+  n = 2048
+  ramp = np.arange(n)
+  pairs = np.repeat(ramp, 2)
+  data = np.stack((np.concatenate((ramp, pairs)), np.concatenate((ramp, pairs + np.tile([0, n], n)))))
+  inspected = 0
+  flatnonzero = np.flatnonzero
+
+  def count_entries(mask: np.ndarray) -> np.ndarray:
+    nonlocal inspected
+    inspected += mask.size
+    return flatnonzero(mask)
+
+  monkeypatch.setattr(np, "flatnonzero", count_entries)
+  tile = periodic(data)
+  assert inspected <= 4 * data.shape[1]
+  assert tile is None
 
 
 def test_a_static_predicate_can_be_constant_without_pinned_bounds() -> None:
