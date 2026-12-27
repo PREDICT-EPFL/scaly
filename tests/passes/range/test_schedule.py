@@ -229,6 +229,19 @@ def test_the_cache_budget_selects_interchange(tmp_path, columns, cache_bytes, sc
   np.testing.assert_array_equal(actual, np.cumsum(x[:, None] * weights, axis=0)[-1] * (scale or 1.0))
 
 
+def test_rows_that_overlap_are_written_in_order() -> None:
+  """The second row starts one entry after the first and its values win."""
+
+  @sc.function
+  def overlap(
+    at: Annotated[sc.AnyTensor, sc.TensorType((2,), dtype=dtypes.int64)], a: Annotated[sc.MatrixXd, (2, 2)], b: Annotated[sc.MatrixXd, (2, 5)]
+  ):
+    return sc.scatter(sc.const(np.zeros(7)), at[:, None] + sc.const(np.arange(5))[None, :], (a @ b).block(), combine="set")
+
+  b = np.array([[1.0, 2.0, 3.0, 4.0, 5.0], [0.0] * 5])
+  np.testing.assert_array_equal(overlap(np.array([0, 1]), np.array([[1.0, 0.0], [10.0, 0.0]]), b), [1, 10, 20, 30, 40, 50, 0])
+
+
 @pytest.mark.parametrize("lanes", [1, 4])
 @pytest.mark.parametrize("kind", ["terms", "columns", "rows", "skipped"])
 def test_only_rows_with_the_same_limits_are_computed_together(tmp_path, lanes, kind):

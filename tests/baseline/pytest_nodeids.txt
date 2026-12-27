@@ -5511,6 +5511,7 @@ tests/passes/range/test_schedule.py::test_only_rows_with_the_same_limits_are_com
 tests/passes/range/test_schedule.py::test_only_rows_with_the_same_limits_are_computed_together[skipped-4]
 tests/passes/range/test_schedule.py::test_only_rows_with_the_same_limits_are_computed_together[terms-1]
 tests/passes/range/test_schedule.py::test_only_rows_with_the_same_limits_are_computed_together[terms-4]
+tests/passes/range/test_schedule.py::test_rows_that_overlap_are_written_in_order
 tests/passes/range/test_schedule.py::test_scalar_product_copies_the_reused_strided_operand[3]
 tests/passes/range/test_schedule.py::test_scalar_product_copies_the_reused_strided_operand[4]
 tests/passes/range/test_schedule.py::test_scheduling_reads_a_value_once_across_the_stores_that_share_it

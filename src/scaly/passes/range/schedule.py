@@ -122,6 +122,23 @@ def _reads(value: RangeNode) -> list[RangeNode]:
   return [n for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX and not is_table(n.args[0])]
 
 
+def _independent(store: RangeNode, r: RangeNode) -> bool:
+  """Whether no two steps of ``r`` write the same entry, or read an entry that another writes."""
+  position, loops = store.args[1], store.args[3:]
+  if any(buffer_of(n.args[0]) is buffer_of(store.args[0]) and n.args[1] is not position for n in _reads(store.args[2])):
+    return False
+  step = stride(position, r)
+  if step is None or step <= 0:
+    return False
+  at = loops.index(r)
+  residual = substitute(position, {a: const(0) for a in loops[: at + 1]})
+  low, high = bounds(residual)
+  span = length(domain_of(r))
+  return high - low < step or (
+    step == 1 and span is not None and all((s := stride(position, a)) is not None and s % span == 0 for a in loops[at + 1 :])
+  )
+
+
 def _scalar_outer_args(node: RangeNode) -> tuple[RangeNode, ...]:
   return () if node.op == RangeOp.REDUCE else scalar_args(node)
 
@@ -437,6 +454,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
         and not active
         and len(loops) > 1
         and isinstance(domain_of(loops[-2]), Dense)
+        and _independent(n, loops[-2])
         and not any(loops[-2] in ranges(limit) for r in (row, *(n.args[2] for n in grouped)) for limit in r.args)
       )
       return RangeNode(n.op, (dest, position, value, *loops), {**n.attrs, "reduction_schedule": "rows" if rows else "registers"}, dtype=n.dtype)
@@ -578,21 +596,6 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
 
   eligible = cache(lane_eligible)
 
-  def independent(store: RangeNode, r: RangeNode) -> bool:
-    position, loops = store.args[1], store.args[3:]
-    if any(n.op == RangeOp.INDEX and buffer_of(n.args[0]) is buffer_of(store.args[0]) and n.args[1] is not position for n in local(store.args[2])):
-      return False
-    step = stride(position, r)
-    if step is None or step <= 0:
-      return False
-    at = loops.index(r)
-    residual = substitute(position, {a: const(0) for a in loops[: at + 1]})
-    low, high = bounds(residual)
-    span = length(domain_of(r))
-    return high - low < step or (
-      step == 1 and span is not None and all((s := stride(position, a)) is not None and s % span == 0 for a in loops[at + 1 :])
-    )
-
   @cache
   def local(value: RangeNode) -> list[RangeNode]:
     return toposort((value,), scalar_args)
@@ -688,7 +691,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           and not conflicts[r] & selected
           and isinstance(domain_of(r), (Dense, Mapped, SparseSlot))
           and (length(domain_of(r)) or 0) >= (mapped_width if isinstance(domain_of(r), Mapped) else min(width, GROUP_WIDTH) if r is row else width)
-          and independent(n, r)
+          and _independent(n, r)
         ]
         if candidates and (chosen := row if row in candidates else choose(n, candidates)) is not None:
           selected.add(chosen)
