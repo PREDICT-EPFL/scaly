@@ -414,10 +414,10 @@ class ConcreteFunction[Parameters, Result]:
     return self._memo.compiled
 
   def _flat_numerical_call(self, *args: Any) -> tuple[NumericalArray, ...]:
-    """Evaluate from flat leaves: lazily compile and run through the universal ABI.
+    """Evaluate from flat leaves and return flat leaves, without the declared nesting.
 
-    The leaf-level seam under ``numerical_call``. Nothing outside ``function/`` should reach for
-    it; a caller holding flat leaves has ``input_spec.unflatten`` to restore the declared nesting.
+    Nothing outside ``function/`` should reach for it; a caller holding flat leaves has
+    ``input_spec.unflatten`` to restore the declared nesting.
     """
     return tuple(self._compile().run(list(args)))
 

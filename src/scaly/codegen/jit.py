@@ -694,6 +694,8 @@ class CompiledFunction:
     return self._run_prepared(arg_buffers)
 
   def _run_prepared(self, args: Sequence[np.ndarray]) -> list[Any]:
+    """Run on buffers already in the order the C reads. A column-major buffer arrives as a transposed
+    view, which starts at the same address but does not report itself as C-contiguous."""
     arg_array = (ctypes.c_void_p * max(self._n_args, 1))()
     for i, arr in enumerate(args):
       arg_array[i] = arr.ctypes.data
