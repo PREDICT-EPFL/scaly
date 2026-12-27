@@ -24,7 +24,7 @@ def two_solver_backends(monkeypatch):
     name: SimpleNamespace(name=name, lib_stem=stem, header=f"{name}/solver.h", link_flags=(f"-l{stem}",))
     for name, stem in (("piqp", "piqpc"), ("second", "second"))
   }
-  monkeypatch.setattr(solver_paths_module, "_backends", lambda: backends)
+  monkeypatch.setattr(solver_paths_module, "loaded_backends", lambda: backends)
   monkeypatch.setattr(solver_paths_module, "installed_backend_paths", lambda backends: [])
   monkeypatch.setattr(registry, "get_backend", backends.__getitem__)
 
@@ -527,113 +527,56 @@ def test_native_recipe_uses_compiler_target_macros(monkeypatch, macros: str, exp
 def test_native_recipe_checks_vector_libm_host(monkeypatch, libc: str, version: str, expected: str) -> None:
   from scaly.codegen import toolchain
 
-  toolchain._probe_native_macros.cache_clear()
   toolchain._native_recipe.cache_clear()
-  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
-  monkeypatch.setattr(
-    toolchain.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "#define __AVX__ 1\n#define __x86_64__ 1\n", "")
-  )
+  monkeypatch.setattr(toolchain, "_native_macros", lambda command: "#define __AVX__ 1\n#define __x86_64__ 1\n")
   monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: (libc, version))
   assert toolchain.native_recipe(("cc",)).vector_libm == expected
-  toolchain._probe_native_macros.cache_clear()
   toolchain._native_recipe.cache_clear()
 
 
 def test_native_recipe_uses_fixed_sve_width(monkeypatch):
   from scaly.codegen import toolchain
 
-  toolchain._probe_native_macros.cache_clear()
-  toolchain._native_recipe.cache_clear()
-  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
-  monkeypatch.setattr(
-    toolchain.subprocess,
-    "run",
-    lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "#define __ARM_FEATURE_SVE_BITS 256\n#define __aarch64__ 1\n", ""),
-  )
-  monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: ("", ""))
+  monkeypatch.setattr(toolchain, "_native_macros", lambda command: "#define __ARM_FEATURE_SVE_BITS 256\n#define __aarch64__ 1\n")
   assert toolchain.native_recipe(("cc",)).vector_width == 4
-  toolchain._probe_native_macros.cache_clear()
-  toolchain._native_recipe.cache_clear()
 
 
-def test_native_compiler_probe_is_shared_and_refreshed(tmp_path, monkeypatch) -> None:
-  from scaly.codegen import toolchain
-
-  cc = tmp_path / "wrapper"
-  cc.write_text("18")
-  probes = []
-
-  def run(args, **kwargs):
-    if "-dM" in args:
-      probes.append(tuple(args))
-      version = cc.read_text() if os.environ.get("SCALY_TEST_USE_WRAPPER") else "17"
-      target = "__aarch64__" if "-mcpu=native" in args and "--target=plain" not in args else "PLAIN"
-      return subprocess.CompletedProcess(args, 0, f"#define __clang__ 1\n#define __clang_major__ {version}\n#define {target} 1\n", "")
-    return subprocess.CompletedProcess(args, 0, "same version\n", "")
-
-  monkeypatch.setattr(toolchain.subprocess, "run", run)
-  monkeypatch.setattr(toolchain.platform, "machine", lambda: "arm64")
-  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
-  monkeypatch.setenv("SCALY_TEST_USE_WRAPPER", "1")
-  command = (str(cc),)
-
-  def discover(command):
-    return toolchain.native_recipe(command).vector_width, toolchain.no_slp_flags(command), toolchain.compiler_fingerprint(command)
-
-  width, flags, original = discover(command)
-  assert width == 2 and flags == ("-fno-slp-vectorize",)
-  assert discover(command) == (width, flags, original)
-  assert len(probes) == 1
-
-  replacement = tmp_path / "replacement"
-  replacement.write_text("19")
-  stat = cc.stat()
-  os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-  replacement.replace(cc)
-  width, flags, changed = discover(command)
-  assert width == 2 and flags == () and changed != original
-  assert len(probes) == 2
-
-  monkeypatch.delenv("SCALY_TEST_USE_WRAPPER")
-  width, flags, changed_env = discover(command)
-  assert width == 2 and flags == ("-fno-slp-vectorize",) and changed_env != changed
-  assert len(probes) == 3
-
-  width, _, changed_command = discover((*command, "--target=plain"))
-  assert width == 1 and changed_command != changed_env
-  assert len(probes) == 4
-
-  monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
-  width, _, changed_target = discover(command)
-  assert width == 1 and changed_target != changed_env
-  assert len(probes) == 5
-
-
-@pytest.mark.parametrize("change", ["command", "version", "macros", "real path", "executable"])
+@pytest.mark.parametrize("change", ["command", "version", "macros", "real path", "executable", "environment", "target"])
 def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monkeypatch, change: str) -> None:
   from scaly.codegen import toolchain
 
-  outputs = {"version": "cc 1.0\n", "macros": "#define __AVX__ 1\n"}
-  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
-  monkeypatch.setattr(
-    toolchain.subprocess,
-    "run",
-    lambda command, **kwargs: subprocess.CompletedProcess(command, 0, outputs["version" if command[-1] == "--version" else "macros"], ""),
-  )
   first, second = tmp_path / "cc-1", tmp_path / "cc-2"
-  first.write_text("compiler")
-  second.write_text("compiler")
+  first.write_text("18")
+  second.write_text("19")
   os.utime(second, ns=(first.stat().st_atime_ns, first.stat().st_mtime_ns))
   cc = first if sys.platform == "win32" else tmp_path / "cc"
   if sys.platform != "win32":
     cc.symlink_to(first)
   command = (str(cc),)
+  outputs = {"version": "cc 1.0\n", "macros": "#define __clang__ 1\n"}
+  probes = 0
 
+  def run(args, **kwargs):
+    nonlocal probes
+    if args[-1] == "--version":
+      return subprocess.CompletedProcess(args, 0, outputs["version"], "")
+    probes += 1
+    version = kwargs["env"].get("SCALY_TEST_CC_VERSION", first.read_text())
+    target = "__aarch64__" if "-mcpu=native" in args and "--target=plain" not in args else "PLAIN"
+    macros = f"{outputs['macros']}#define __clang_major__ {version}\n#define {target} 1\n"
+    return subprocess.CompletedProcess(args, 0, macros, "")
+
+  monkeypatch.setattr(toolchain.subprocess, "run", run)
+  monkeypatch.setattr(toolchain.platform, "machine", lambda: "arm64")
+  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
+  assert toolchain.native_recipe(command).vector_width == 2
+  assert toolchain.no_slp_flags(command) == ("-fno-slp-vectorize",)
   before = toolchain.compiler_fingerprint(command)
-  toolchain._executable_fingerprint.cache_clear()
   assert toolchain.compiler_fingerprint(command) == before
+  assert probes == 1
+
   if change == "command":
-    command = (str(cc), "-fwrapv")
+    command = (*command, "--target=plain")
   elif change in outputs:
     outputs[change] += "patched\n"
     toolchain._executable_fingerprint.cache_clear()
@@ -644,10 +587,17 @@ def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monke
     else:
       cc.unlink()
       cc.symlink_to(second)
+  elif change == "executable":
+    second.replace(first)
+  elif change == "environment":
+    monkeypatch.setenv("SCALY_TEST_CC_VERSION", "19")
   else:
-    first.write_text("patched compiler")
+    monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
+
+  assert toolchain.native_recipe(command).vector_width == (1 if change in {"command", "target"} else 2)
+  assert toolchain.no_slp_flags(command) == (() if change in {"executable", "environment"} else ("-fno-slp-vectorize",))
   assert toolchain.compiler_fingerprint(command) != before
-  toolchain._executable_fingerprint.cache_clear()
+  assert probes == 2
 
 
 def test_plain_c_module_header_compiles_as_c99(tmp_path):

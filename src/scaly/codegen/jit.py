@@ -403,7 +403,7 @@ def _index_key(fun: ConcreteFunction, compiler: Compiler) -> str | None:
   if (key := _graph_key(fun)) is None:
     return None
   graph, uses_solver = key
-  plugins = _solver_entry_points() if uses_solver else importlib.metadata.EntryPoints()
+  plugins = _solver_entry_points() if uses_solver else ()
   if (source := source_digest(plugins)) is None:
     return None
   recipe = _host_recipe(compiler.command)

@@ -10,7 +10,8 @@ import os
 import struct
 import sys
 import weakref
-from importlib.metadata import EntryPoints, entry_points
+from collections.abc import Iterable
+from importlib.metadata import EntryPoint
 from types import MappingProxyType
 from typing import Any
 
@@ -291,9 +292,7 @@ def _source_stat(path: str, stat: os.stat_result, *, follow_symlinks: bool = Tru
     _close_handle(handle)
 
 
-def _packages(plugins: EntryPoints | None) -> tuple[tuple[str, tuple[str, ...]], ...]:
-  """Scaly and every installed solver plugin, the packages whose code renders a Function, with their directories."""
-  plugins = entry_points(group="scaly.solvers") if plugins is None else plugins
+def _packages(plugins: Iterable[EntryPoint]) -> tuple[tuple[str, tuple[str, ...]], ...]:
   found = []
   for package in sorted({"scaly", *(ep.module.partition(".")[0] for ep in plugins)}):
     spec = importlib.util.find_spec(package)
@@ -301,8 +300,8 @@ def _packages(plugins: EntryPoints | None) -> tuple[tuple[str, tuple[str, ...]],
   return tuple(found)
 
 
-def source_digest(plugins: EntryPoints | None = None) -> str | None:
-  """A digest of the installed source of scaly and its solver plugins: every file's path and
+def source_digest(plugins: Iterable[EntryPoint] = ()) -> str | None:
+  """A digest of the installed source of Scaly and the supplied solver plugins: every file's path and
   contents, and the interpreter's and NumPy's versions. Each file is read once per process.
 
   None when the files on disk may not be the code this process runs: a file, a link or a directory

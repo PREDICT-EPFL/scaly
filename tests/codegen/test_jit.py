@@ -92,7 +92,7 @@ import scaly.solvers.paths as paths
 import scaly.solvers.registry as registry
 
 backend = SimpleNamespace(name="ipopt", lib_stem="cache_solver", header="solver/api.h", link_flags=("-lcache_solver",))
-paths._backends = lambda: {backend.name: backend}
+paths.loaded_backends = lambda: {backend.name: backend}
 registry.get_backend = lambda _name: backend
 paths.installed_backend_paths = lambda backends: []
 installed = paths.solver_paths()

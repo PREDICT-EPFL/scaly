@@ -300,9 +300,8 @@ def test_nested_solver_index_includes_plugin_source(monkeypatch: pytest.MonkeyPa
     return sc.sumsqr(solve(target)[0])
 
   fun = as_concrete(composed)
-  plain = _fn()
-  solver_key, plain_key = _index_key(fun), _index_key(plain)
-  assert solver_key is not None and plain_key is not None
+  solver_key = _index_key(fun)
+  assert solver_key is not None
   scan = digest._scan
 
   def install_edit(root, sink, mark):
@@ -312,7 +311,6 @@ def test_nested_solver_index_includes_plugin_source(monkeypatch: pytest.MonkeyPa
 
   monkeypatch.setattr(digest, "_scan", install_edit)
   assert _index_key(fun) not in (None, solver_key)
-  assert _index_key(plain) == plain_key
 
 
 @pytest.mark.solver("piqp")

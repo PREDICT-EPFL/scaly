@@ -102,7 +102,7 @@ def test_generic_lib_env_var_override(tmp_path, monkeypatch: pytest.MonkeyPatch)
 
   lib = tmp_path / f"libfake{env.shared_lib_ext()}"
   lib.write_text("")
-  monkeypatch.setattr(solver_paths_module, "_backends", lambda: {"fake": _FakeBackend()})
+  monkeypatch.setattr(solver_paths_module, "loaded_backends", lambda: {"fake": _FakeBackend()})
   monkeypatch.setenv("SCALY_FAKE_LIB", str(lib))
   paths = solver_paths_module.solver_paths()
   assert paths.loads["fake"] == str(lib)

@@ -22,12 +22,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ..utils.env import ToolchainError, env_bool, env_path, shared_lib_ext
-from .registry import _backend_discovery, installed_backend_paths
+from .registry import _backend_discovery, installed_backend_paths, loaded_backends
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
-
-  from .registry import SolverBackend
 
 
 class SolverLibraryError(ToolchainError):
@@ -93,18 +91,12 @@ def _system_library(stem: str) -> str | None:
   return ctypes.util.find_library(stem)
 
 
-def _backends() -> dict[str, SolverBackend]:
-  from .registry import loaded_backends
-
-  return loaded_backends()
-
-
 def _lib_env_var(name: str) -> str:
   return f"SCALY_{re.sub(r'\W', '_', name.upper())}_LIB"
 
 
 def solver_paths(required: bool = False) -> SolverPaths:
-  backends = _backends()
+  backends = loaded_backends()
   include_dirs: list[Path] = []
   lib_dirs: list[Path] = []
   source = "unconfigured"
@@ -161,7 +153,7 @@ def solver_paths(required: bool = False) -> SolverPaths:
 
 
 def _backend_header(name: str) -> Path | None:
-  backend = _backends().get(name)
+  backend = loaded_backends().get(name)
   return Path(backend.header) if backend is not None else None
 
 
