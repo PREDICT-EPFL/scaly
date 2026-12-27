@@ -6,6 +6,8 @@ fake in-test backend — no C toolchain or vendored solver library involved.
 
 from __future__ import annotations
 
+import sys
+from types import ModuleType
 from typing import Annotated
 from pathlib import Path
 
@@ -21,15 +23,6 @@ from scaly.solvers.model import ExternalOracle, SolverDescriptor, descriptor_fun
 from scaly.solvers.graph import solver_descriptor
 
 
-@pytest.fixture(autouse=True)
-def _uncached_backends():
-  """Clear ``get_backend``'s cache around each test, so a fake backend one test loads never answers another."""
-  get_backend = registry.get_backend
-  get_backend.cache_clear()
-  yield
-  get_backend.cache_clear()
-
-
 class _FakeEntryPoint:
   def __init__(self, backend: object) -> None:
     self._backend = backend
@@ -43,7 +36,7 @@ class _FakeBackend:
   kind = "qp"
   protocol_version = SOLVER_PLUGIN_PROTOCOL_VERSION
   lib_stem = "fake"
-  link_flags = ("-lfake",)
+  link_flags: tuple[str, ...] = ("-lfake",)
   header = "fake/fake.h"
 
   def include_dir(self) -> Path:
@@ -88,9 +81,8 @@ def test_broken_path_provider_does_not_hide_other_plugins(monkeypatch: pytest.Mo
     def lib_dir(self):  # noqa: ANN201
       raise OSError("boom")
 
-  monkeypatch.setattr(registry, "loaded_backends", lambda: {"fake": _FakeBackend(), "broken": _BrokenPaths()})
   with pytest.warns(RuntimeWarning, match="could not inspect solver plugin 'broken'"):
-    paths = registry.installed_backend_paths()
+    paths = registry.installed_backend_paths({"fake": _FakeBackend(), "broken": _BrokenPaths()})
   assert len(paths) == 1
 
 
@@ -111,11 +103,57 @@ def test_generic_lib_env_var_override(tmp_path, monkeypatch: pytest.MonkeyPatch)
   lib = tmp_path / f"libfake{env.shared_lib_ext()}"
   lib.write_text("")
   monkeypatch.setattr(solver_paths_module, "_backends", lambda: {"fake": _FakeBackend()})
-  monkeypatch.setattr(solver_paths_module, "_plugin_solver_paths", lambda: [])
   monkeypatch.setenv("SCALY_FAKE_LIB", str(lib))
   paths = solver_paths_module.solver_paths()
   assert paths.loads["fake"] == str(lib)
   assert paths.source == "SCALY_FAKE_LIB"
+
+
+def test_solver_path_discovery_reads_entry_points_once_and_sees_installs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  from scaly.solvers.paths import solver_discoverable, solver_paths
+
+  plugin = ModuleType("_solver_discovery_test")
+  monkeypatch.setitem(sys.modules, plugin.__name__, plugin)
+  entry_points = registry.entry_points
+  probes = 0
+
+  def discover(**kwargs):
+    nonlocal probes
+    probes += 1
+    return entry_points(**kwargs)
+
+  monkeypatch.setattr(registry, "entry_points", discover)
+
+  def install(root: Path, name: str) -> None:
+    backend = _FakeBackend()
+    backend.name = name
+    setattr(plugin, name, backend)
+    info = root / f"{name}-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "entry_points.txt").write_text(f"[scaly.solvers]\n{name} = {plugin.__name__}:{name}\n")
+
+  site = tmp_path / "site"
+  install(site, "fake_first")
+  monkeypatch.syspath_prepend(str(site))
+  lib = tmp_path / "fake-library"
+  lib.touch()
+  header = tmp_path / _FakeBackend.header
+  header.parent.mkdir()
+  header.touch()
+  monkeypatch.setenv("SCALY_FAKE_FIRST_LIB", str(lib))
+  monkeypatch.setenv("SCALY_SOLVER_INCLUDE_DIR", str(tmp_path))
+  assert solver_discoverable("fake_first")
+  assert probes == 1
+
+  install(site, "fake_installed")
+  assert "fake_installed" in solver_paths().loads
+  assert probes == 2
+
+  other_site = tmp_path / "other_site"
+  install(other_site, "fake_on_path")
+  monkeypatch.syspath_prepend(str(other_site))
+  assert "fake_on_path" in solver_paths().loads
+  assert probes == 3
 
 
 def test_kind_mismatch_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

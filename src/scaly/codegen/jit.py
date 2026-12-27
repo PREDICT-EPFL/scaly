@@ -49,6 +49,7 @@ from .abi import c_ident
 from .external import LibraryBuild, compile_library, libraries_of, link_flags, prepare_library
 from .aot import _RENDER_OBSERVERS, CModule, render_c_module
 from ..solvers.graph import solver_functions, solver_stats_symbols
+from ..solvers.registry import _backend_discovery, _solver_entry_points
 from ..ir.layout import DenseLayout, SparseLayout
 from ..passes import program
 from ..passes import range as range_ir
@@ -74,7 +75,7 @@ from ..utils.env import ToolchainError, env, shared_lib_ext, shared_lib_flag
 
 if TYPE_CHECKING:
   from ..function.concrete import ConcreteFunction
-from ..function.digest import graph_digest, source_digest
+from ..function.digest import _graph_key, source_digest
 from ..function.model import Function, as_concrete
 
 
@@ -399,7 +400,11 @@ def _index_key(fun: ConcreteFunction, compiler: Compiler) -> str | None:
     return None
   if any(begin(fun) is not None for begin in _RENDER_OBSERVERS):
     return None
-  if (graph := graph_digest(fun)) is None or (source := source_digest()) is None:
+  if (key := _graph_key(fun)) is None:
+    return None
+  graph, uses_solver = key
+  plugins = _solver_entry_points() if uses_solver else importlib.metadata.EntryPoints()
+  if (source := source_digest(plugins)) is None:
     return None
   recipe = _host_recipe(compiler.command)
   try:
@@ -485,6 +490,7 @@ def _write_cached_text(path: Path, text: str) -> None:
   _publish(temporary, path)
 
 
+@_backend_discovery()
 def _build_artifact(fun: ConcreteFunction) -> _Artifact:
   """Render, compile (if needed), and return a path to ``fun``'s cached shared object.
 

@@ -19,10 +19,11 @@ written against.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
-from functools import cache
-from importlib.metadata import EntryPoint, entry_points
+from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
+from importlib.metadata import EntryPoint, EntryPoints, entry_points
 from pathlib import Path
+from threading import local
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, overload
 
 if TYPE_CHECKING:
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 
 SOLVER_PLUGIN_PROTOCOL_VERSION = 10
 ENTRY_POINT_GROUP = "scaly.solvers"
+_discovery = local()
 
 
 class SolverPluginError(RuntimeError):
@@ -76,21 +78,45 @@ class NlpSolverBackend(SolverBackend, Protocol):
   stage_oracles: bool = False
 
 
+@contextmanager
+def _backend_discovery():
+  """Share discovery through nested calls and discard it when the operation returns."""
+  if hasattr(_discovery, "entries"):
+    yield
+    return
+  _discovery.entries = None
+  try:
+    yield
+  finally:
+    del _discovery.entries
+
+
+def _solver_entry_points() -> EntryPoints:
+  if (entries := getattr(_discovery, "entries", None)) is None:
+    entries = entry_points(group=ENTRY_POINT_GROUP)
+    if hasattr(_discovery, "entries"):
+      _discovery.entries = entries
+  return entries
+
+
 def available_backends() -> dict[str, EntryPoint]:
-  return {ep.name: ep for ep in entry_points(group=ENTRY_POINT_GROUP)}
+  return {ep.name: ep for ep in _solver_entry_points()}
 
 
 def _missing_backend(name: str, available: Sequence[str]) -> SolverPluginError:
   return SolverPluginError(f"no solver plugin {name!r} installed; available: {list(available)}. Install scaly-{name} (uv add scaly-{name})")
 
 
-@cache
 def get_backend(name: str) -> SolverBackend:
   eps = available_backends()
   if name not in eps:
     raise _missing_backend(name, sorted(eps))
+  return _load_backend(name, eps[name])
+
+
+def _load_backend(name: str, entry: EntryPoint) -> SolverBackend:
   try:
-    backend: SolverBackend = eps[name].load()
+    backend: SolverBackend = entry.load()
     version = backend.protocol_version
   except SolverPluginError:
     raise
@@ -133,17 +159,17 @@ def loaded_backends() -> dict[str, SolverBackend]:
   """Every installed backend that loads cleanly, by name. Broken plugins warn
   and are skipped so one bad install cannot hide the others."""
   out: dict[str, SolverBackend] = {}
-  for name in sorted(available_backends()):
+  for name, entry in sorted(available_backends().items()):
     try:
-      out[name] = get_backend(name)
+      out[name] = _load_backend(name, entry)
     except Exception as exc:  # noqa: BLE001 - one broken plugin must not hide the others
       warnings.warn(f"could not load solver plugin {name!r}: {exc}", RuntimeWarning, stacklevel=2)
   return out
 
 
-def installed_backend_paths() -> list[tuple[Path, Path]]:
+def installed_backend_paths(backends: Mapping[str, SolverBackend]) -> list[tuple[Path, Path]]:
   out: list[tuple[Path, Path]] = []
-  for name, backend in loaded_backends().items():
+  for name, backend in backends.items():
     try:
       out.append((backend.include_dir(), backend.lib_dir()))
     except Exception as exc:  # noqa: BLE001 - one broken plugin must not hide the others

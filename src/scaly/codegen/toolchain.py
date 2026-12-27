@@ -269,29 +269,64 @@ def _use_avx512() -> bool:
   return _native_avx512_supported(_host_cpu()) if AVX512 is None else AVX512
 
 
+@dataclass(frozen=True, slots=True)
+class _CompilerInputs:
+  command: tuple[str, ...]
+  executable: str
+  size: int
+  mtime_ns: int
+  file_identity: tuple[int, int, int]
+  cwd: str
+  environment: frozenset[tuple[str, str]]
+
+
+def _compiler_inputs(command: tuple[str, ...]) -> _CompilerInputs:
+  executable = Path(shutil.which(command[0]) or command[0]).resolve()
+  stat = executable.stat()
+  # Wrappers can read arbitrary environment variables or resolve relative paths.
+  return _CompilerInputs(
+    command, str(executable), stat.st_size, stat.st_mtime_ns, (stat.st_dev, stat.st_ino, stat.st_ctime_ns), os.getcwd(), frozenset(os.environ.items())
+  )
+
+
+def _native_flags(command: tuple[str, ...]) -> tuple[str, ...]:
+  return (*BuildRecipe(cpu="native").cpu_flags, *((_zig_cpu(),) if _is_zig(command) and not _arm() else ()))
+
+
 def _native_macros(command: tuple[str, ...]) -> str:
-  """The compiler's predefined macros for the native CPU: its target features and its version."""
+  return _probe_native_macros(_compiler_inputs(command), _native_flags(command))
+
+
+@lru_cache(maxsize=8)
+def _probe_native_macros(inputs: _CompilerInputs, flags: tuple[str, ...]) -> str:
   return subprocess.run(
-    [*command, *BuildRecipe(cpu="native").cpu_flags, *((_zig_cpu(),) if _is_zig(command) and not _arm() else ()), "-dM", "-E", "-x", "c", "-"],
+    [*inputs.command, *flags, "-dM", "-E", "-x", "c", "-"],
     input="",
     text=True,
     capture_output=True,
     check=True,
+    cwd=inputs.cwd,
+    env=dict(inputs.environment),
   ).stdout
 
 
-def _macro_values(command: tuple[str, ...]) -> dict[str, str]:
-  return {parts[1]: parts[2] if len(parts) > 2 else "" for line in _native_macros(command).splitlines() if (parts := line.split())[:1] == ["#define"]}
+@lru_cache(maxsize=8)
+def _macro_values(macros: str) -> dict[str, str]:
+  return {parts[1]: parts[2] if len(parts) > 2 else "" for line in macros.splitlines() if (parts := line.split())[:1] == ["#define"]}
+
+
+def native_recipe(command: tuple[str, ...]) -> BuildRecipe:
+  """Resolve the fixed host vector width and the available native math library for JIT compilation."""
+  return _native_recipe(_native_macros(command), AVX512)
 
 
 @lru_cache(maxsize=8)
-def native_recipe(command: tuple[str, ...]) -> BuildRecipe:
-  """Resolve the fixed host vector width and the available native math library for JIT compilation."""
-  macros = _macro_values(command)
+def _native_recipe(raw_macros: str, avx512: bool | None) -> BuildRecipe:
+  macros = _macro_values(raw_macros)
   sve256 = macros.get("__ARM_FEATURE_SVE_BITS", "0").isdigit() and int(macros.get("__ARM_FEATURE_SVE_BITS", "0")) >= 256
   vector_width = (
     8
-    if "__AVX512F__" in macros and not no_avx512_flags(command)
+    if "__AVX512F__" in macros and not _gcc_avx512_workaround(macros, avx512)
     else 4
     if "__AVX__" in macros or sve256
     else 2
@@ -313,7 +348,6 @@ def _zig_cpu() -> str:
   return "-mcpu=native+prefer_no_gather+prefer_no_scatter" + ("" if _use_avx512() else _ZIG_AVX512)
 
 
-@lru_cache(maxsize=8)
 def no_gather_flags(command: tuple[str, ...]) -> tuple[str, ...]:
   """Flags that stop a Clang-family compiler from vectorizing strided loads into x86 gathers.
 
@@ -327,25 +361,32 @@ def no_gather_flags(command: tuple[str, ...]) -> tuple[str, ...]:
     return ()
   if _is_zig(command):
     return (_zig_cpu(),)
-  flags = ("-mno-gather", "-mno-scatter")
-  return flags if subprocess.run([*command, *flags, "-E", "-x", "c", "-"], input="", capture_output=True).returncode == 0 else ()
+  return _probe_no_gather_flags(_compiler_inputs(command))
 
 
 @lru_cache(maxsize=8)
+def _probe_no_gather_flags(inputs: _CompilerInputs) -> tuple[str, ...]:
+  flags = ("-mno-gather", "-mno-scatter")
+  probe = subprocess.run([*inputs.command, *flags, "-E", "-x", "c", "-"], input="", capture_output=True, cwd=inputs.cwd, env=dict(inputs.environment))
+  return flags if probe.returncode == 0 else ()
+
+
 def no_avx512_flags(command: tuple[str, ...]) -> tuple[str, ...]:
   """``-mno-avx512f`` for GCC before 13.4 and from 14.0 to 14.2, unless ``SCALY_AVX512`` forces AVX-512 on.
 
   They turn a shuffle that moves entries of a 512-bit vector between pairs into ``vpermilpd``,
   which cannot, and their own vectorizer writes such shuffles.
   """
-  macros = _macro_values(command)
-  if AVX512 or "__clang__" in macros or not {"__GNUC__", "__x86_64__"} <= macros.keys():
-    return ()
+  return ("-mno-avx512f",) if _gcc_avx512_workaround(_macro_values(_native_macros(command)), AVX512) else ()
+
+
+def _gcc_avx512_workaround(macros: dict[str, str], avx512: bool | None) -> bool:
+  if avx512 or "__clang__" in macros or not {"__GNUC__", "__x86_64__"} <= macros.keys():
+    return False
   version = int(macros["__GNUC__"]), int(macros["__GNUC_MINOR__"])
-  return ("-mno-avx512f",) if version < (13, 4) or (14, 0) <= version < (14, 3) else ()
+  return version < (13, 4) or (14, 0) <= version < (14, 3)
 
 
-@lru_cache(maxsize=8)
 def no_slp_flags(command: tuple[str, ...]) -> tuple[str, ...]:
   """``-fno-slp-vectorize`` for LLVM 17 and 18, whose SLP vectorizer miscompiles generated code.
 
@@ -353,12 +394,11 @@ def no_slp_flags(command: tuple[str, ...]) -> tuple[str, ...]:
   the multistage PIQP setup, it leaves lanes undefined and the solver returns a wrong solution.
   LLVM 19 fixed it. Apple Clang numbers its versions differently, so it is left alone.
   """
-  macros = _macro_values(command)
+  macros = _macro_values(_native_macros(command))
   llvm = "__clang__" in macros and "__apple_build_version__" not in macros
   return ("-fno-slp-vectorize",) if llvm and macros.get("__clang_major__") in ("17", "18") else ()
 
 
-@lru_cache(maxsize=8)
 def no_if_convert_flags(command: tuple[str, ...]) -> tuple[str, ...]:
   """``-fno-tree-loop-if-convert`` for GCC 12 and 13 with SVE or AVX-512, whose vectorizer miscompiles masked loads.
 
@@ -367,13 +407,12 @@ def no_if_convert_flags(command: tuple[str, ...]) -> tuple[str, ...]:
   128-bit SVE. Without loop if-conversion, conditional loads never become masked loads. GCC 14
   fixed it. ``internal/notes/gcc13_masked_load_2026_12_14`` holds the reproducer.
   """
-  macros = _macro_values(command)
+  macros = _macro_values(_native_macros(command))
   masked = "__ARM_FEATURE_SVE" in macros or "__AVX512F__" in macros
   gcc = "__clang__" not in macros and macros.get("__GNUC__") in ("12", "13")
   return ("-fno-tree-loop-if-convert",) if masked and gcc else ()
 
 
-@lru_cache(maxsize=8)
 def vector_libm_flags(command: tuple[str, ...], vector_libm: VectorLibm) -> tuple[str, ...]:
   """Clang's ``-fveclib=libmvec`` under glibc vector math, so LLVM vectorizes scalar math loops into libmvec calls.
 
@@ -387,17 +426,17 @@ def compiler_fingerprint(command: tuple[str, ...]) -> str:
 
   Covers the command, its executable's real path, size and modification time, its ``--version``
   output, and its native target macros, so a wrapper, a patched compiler at the same path or another
-  CPU misses the cache. The compiler runs again only when its executable changes.
+  CPU misses the cache. The probes are reused for the same executable and invocation inputs.
   """
-  executable = Path(shutil.which(command[0]) or command[0]).resolve()
-  stat = executable.stat()
-  return _executable_fingerprint(command, str(executable), stat.st_size, stat.st_mtime_ns)
+  return _executable_fingerprint(_compiler_inputs(command), _native_flags(command))
 
 
 @lru_cache(maxsize=8)
-def _executable_fingerprint(command: tuple[str, ...], executable: str, size: int, mtime_ns: int) -> str:
-  version = subprocess.run([*command, "--version"], text=True, capture_output=True, check=True).stdout
-  parts = [command, executable, size, mtime_ns, version, _native_macros(command)]
+def _executable_fingerprint(inputs: _CompilerInputs, flags: tuple[str, ...]) -> str:
+  version = subprocess.run(
+    [*inputs.command, "--version"], text=True, capture_output=True, check=True, cwd=inputs.cwd, env=dict(inputs.environment)
+  ).stdout
+  parts = [inputs.command, inputs.executable, inputs.size, inputs.mtime_ns, version, _probe_native_macros(inputs, flags)]
   return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 

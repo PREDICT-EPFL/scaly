@@ -59,6 +59,7 @@ from scaly.passes.range import lower_function, main_proc
 from scaly.passes.program import PassTimer, ProgramObserver
 from scaly.passes.program.pack_workspace import WorkspaceLayout
 from scaly.solvers.graph import solver_backends_used
+from scaly.solvers.registry import _backend_discovery
 from scaly.solvers.solver import Solver
 from scaly.solvers.stats import stats_c_defs
 
@@ -175,6 +176,7 @@ class _RenderCtx:
   libraries: tuple[CLibrary, ...]
 
 
+@_backend_discovery()
 def _lower(
   fun: ConcreteFunction,
   observe: ProgramObserver | None = None,
@@ -415,6 +417,7 @@ def _render_solver_bearing_source(ctx: _RenderCtx, *, casadi: bool) -> str:
   return "\n".join(lines).rstrip() + "\n"
 
 
+@_backend_discovery()
 def _render_observed(
   fun: ConcreteFunction, *, casadi: bool, recipe: BuildRecipe = BuildRecipe(), source_name: str | None = None
 ) -> tuple[_RenderCtx, str]:

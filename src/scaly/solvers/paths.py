@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ..utils.env import ToolchainError, env_bool, env_path, shared_lib_ext
+from .registry import _backend_discovery, installed_backend_paths
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
@@ -92,12 +93,6 @@ def _system_library(stem: str) -> str | None:
   return ctypes.util.find_library(stem)
 
 
-def _plugin_solver_paths() -> list[tuple[Path, Path]]:
-  from .registry import installed_backend_paths
-
-  return installed_backend_paths()
-
-
 def _backends() -> dict[str, SolverBackend]:
   from .registry import loaded_backends
 
@@ -131,7 +126,7 @@ def solver_paths(required: bool = False) -> SolverPaths:
     lib_dirs.append(explicit_lib)
     source = "SCALY_SOLVER_LIB_DIR" if source == "unconfigured" else source
 
-  plugin_paths = _plugin_solver_paths()
+  plugin_paths = installed_backend_paths(backends)
   for include_dir, lib_dir in plugin_paths:
     if _existing_dir(include_dir) is not None:
       include_dirs.append(include_dir)
@@ -170,6 +165,7 @@ def _backend_header(name: str) -> Path | None:
   return Path(backend.header) if backend is not None else None
 
 
+@_backend_discovery()
 def solver_header_include(name: str) -> str:
   paths = solver_paths()
   rel = _backend_header(name)
@@ -185,12 +181,14 @@ def _header_available(paths: SolverPaths, name: str, extra_include_dirs: tuple[P
   return rel is not None and any((inc / rel).exists() for inc in (*paths.include_dirs, *extra_include_dirs))
 
 
+@_backend_discovery()
 def solver_discoverable(name: str) -> bool:
   """Return whether Scaly can find the named solver plugin's library and C headers."""
   paths = solver_paths()
   return paths.loads.get(name) is not None and _header_available(paths, name)
 
 
+@_backend_discovery()
 def solver_loadable(name: str) -> bool:
   """Return whether the discovered solver can be dlopened and has headers for JIT/AOT codegen."""
   if not solver_discoverable(name):
@@ -228,6 +226,7 @@ def _include_dirs_from_cflags(cflags: list[str]) -> tuple[Path, ...]:
   return _dedup_paths([Path(flag[2:]) for flag in cflags if flag.startswith("-I") and len(flag) > 2])
 
 
+@_backend_discovery()
 def backend_compile_flags(names: Sequence[str], *, rpath: bool = True) -> list[str]:
   """Include/lib/rpath/link flags for the named solver plugins, in order.
 

@@ -83,6 +83,20 @@ def test_a_process_with_another_hash_seed_loads_the_library_without_lowering(tmp
   assert first["library"] == second["library"] == verified["library"]
 
 
+def test_plain_function_index_skips_solver_plugin_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+  calls = 0
+  discover = jit._solver_entry_points
+
+  def count():
+    nonlocal calls
+    calls += 1
+    return discover()
+
+  monkeypatch.setattr(jit, "_solver_entry_points", count)
+  assert _index_key(_fn()) is not None
+  assert calls == 0
+
+
 def test_a_missing_library_behind_an_index_entry_is_rebuilt(isolated_cache: Path) -> None:
   fun = _fn()
   built = jit._build_artifact(fun)
@@ -157,7 +171,7 @@ def test_verify_mode_renders_on_a_hit_and_raises_when_the_entry_differs(isolated
 def test_a_graph_without_a_digest_is_rendered(isolated_cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
   fun = _fn()
   jit._build_artifact(fun)
-  monkeypatch.setattr(jit, "graph_digest", lambda fun: None)
+  monkeypatch.setattr(jit, "_graph_key", lambda fun: None)
   _fresh()
   lowered = _lowered(monkeypatch)
   jit._build_artifact(fun)
@@ -271,6 +285,34 @@ def test_a_library_built_under_another_cache_root_is_not_indexed_in_this_one(tmp
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path / "second"))
   assert jit._build_artifact(fun) == built
   assert not (tmp_path / "second" / "index").exists()
+
+
+@pytest.mark.solver("piqp")
+def test_nested_solver_index_includes_plugin_source(monkeypatch: pytest.MonkeyPatch) -> None:
+  @sc.problem
+  def tracking(x: sc.Vector3d, target: sc.Vector3d):
+    return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
+
+  solve = sc.solver(tracking, "piqp")
+
+  @sc.function
+  def composed(target: sc.Vector3d):
+    return sc.sumsqr(solve(target)[0])
+
+  fun = as_concrete(composed)
+  plain = _fn()
+  solver_key, plain_key = _index_key(fun), _index_key(plain)
+  assert solver_key is not None and plain_key is not None
+  scan = digest._scan
+
+  def install_edit(root, sink, mark):
+    if Path(root).name == "scaly_piqp":
+      sink.update(b"changed plugin")
+    return scan(root, sink, mark)
+
+  monkeypatch.setattr(digest, "_scan", install_edit)
+  assert _index_key(fun) not in (None, solver_key)
+  assert _index_key(plain) == plain_key
 
 
 @pytest.mark.solver("piqp")
