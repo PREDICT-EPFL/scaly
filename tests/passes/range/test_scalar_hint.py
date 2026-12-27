@@ -1,0 +1,171 @@
+"""A ``.scalar()`` hint that leaves loops is reported once per compilation, with the operation behind them."""
+
+from collections.abc import Callable
+from typing import Annotated
+import warnings
+
+import numpy as np
+import pytest
+from scipy import sparse
+
+import scaly as sc
+from scaly.codegen import render_c_source
+
+type _Pair = Annotated[sc.VectorXf, 2]
+_LEADING, _ = sc.SparsityPattern((2, 3), (0, 1, 1), (0, 0, 1)).canonicalize()
+
+type _Index = Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]
+
+
+@sc.function
+def halve(x: sc.Vector3d):
+  return 0.5 * x
+
+
+@sc.function
+def halve_single(x: _Pair):
+  return 0.5 * x
+
+
+@sc.function
+def large(x: sc.Vector3d):
+  return x.sum() > 1.0
+
+
+@sc.function
+def squares(x: sc.Vector3d):
+  return (x * x.sum()).block()
+
+
+@sc.function
+def squares_sum(x: Annotated[sc.VectorXd, 5000]):
+  return x @ x
+
+
+@sc.function
+def halved_sum(x: Annotated[sc.VectorXd, 5000]):
+  return 0.5 * x.sum()
+
+
+@sc.function
+def shrink(x: sc.Vector3d):
+  return sc.while_loop(large, halve, x, max_iter=20)[0]
+
+
+@sc.function
+def middle(x: sc.Vector3d):
+  return x * sc.const([0.0, 1.0, 0.0])
+
+
+@sc.function
+def same_tangent(x: sc.Vector3d, dx: sc.Vector3d):
+  return dx
+
+
+def _update_of_a_copy(x: sc.Expr, i: sc.Expr) -> sc.Expr:
+  """The copy that the update writes into is dropped later, because the root is read nowhere after it."""
+  root = x.sqrt()
+  return sc.concat([sc.index_add(root, i, 1.0), 1 / root])
+
+
+def _halved(x: np.ndarray) -> np.ndarray:
+  while x.sum() > 1:
+    x = x / 2
+  return x
+
+
+def _sparse_product(x: sc.Expr) -> sc.Expr:
+  """A sparse product of values that the result reads again."""
+  root = x.sqrt()
+  weights = sc.const(sparse.coo_array([[2.0, 0.0, 1.0], [3.0, 1.0, 0.0], [1.0, 0.0, 1.0]]))
+  return sc.values(sc.pack(root, _LEADING) @ weights).sum() / root
+
+
+_REFUSED = {
+  "while": (lambda x: 2 * shrink(x), (sc.Vector3d,), "`sc.while_loop` of `halve` (its number of steps is known only at run time)"),
+  "narrow_scan": (
+    lambda x: sc.scan(halve_single, x, length=3)[0],
+    (_Pair,),
+    "`sc.scan` of `halve_single` (it computes in a floating type other than float64)",
+  ),
+  "long_scan": (lambda x: sc.scan(halve, x, length=100_000)[0], (sc.Vector3d,), "`sc.scan` of `halve` (it is too large to write out)"),
+  "blocked_map": (
+    lambda x: sc.vmap(squares, 2)(x),
+    (Annotated[sc.MatrixXd, (2, 3)],),
+    "`sc.vmap` of `squares` (a `.block()` hint keeps `squares` as loops)",
+  ),
+  "branches": (
+    lambda x: sc.cond(x[0] > 0, (squares_sum, halved_sum), x),
+    (Annotated[sc.VectorXd, 5000],),
+    "`sc.cond` (its selector is known only at run time)",
+  ),
+  "update": (
+    lambda x, i: sc.index_set(x, i, 1.0),
+    (sc.Vector3d, _Index),
+    "an indexed update (an index is known only at run time)",
+  ),
+  "large_product": (lambda x: x @ x.T, (Annotated[sc.MatrixXd, (60, 60)],), "a result of 3600 entries (it is too large to write out)"),
+}
+
+_FOLLOWED = {
+  "scan": (lambda x: sc.scan(halve, x, length=3)[0], (sc.Vector3d,)),
+  "map": (lambda x: sc.vmap(halve, 2)(x), (Annotated[sc.MatrixXd, (2, 3)],)),
+  "block_callee": (lambda x: 2 * squares(x), (sc.Vector3d,)),
+  "print": (lambda x: 2 * sc.print("{}", x), (sc.Vector3d,)),
+  "empty": (lambda x: x[:0].sum() + x, (sc.Vector3d,)),
+  "sparse_product": (_sparse_product, (sc.Vector3d,)),
+  "update_of_a_copy": (_update_of_a_copy, (sc.Vector3d, _Index)),
+  "gather": (lambda x, i: sc.gather(x, i), (sc.Vector3d, _Index)),
+}
+
+
+def _hinted(name: str, body: Callable[..., sc.Expr], kinds: tuple) -> sc.Function:
+  hinted = (lambda x: body(x).scalar()) if len(kinds) == 1 else (lambda x, i: body(x, i).scalar())
+  return sc.Function.build(hinted, tuple(Annotated[kind, label] for kind, label in zip(kinds, "xi")), name=name)
+
+
+@pytest.mark.parametrize("case", _REFUSED)
+def test_a_hint_that_leaves_loops_names_the_operation(case) -> None:
+  body, kinds, operation = _REFUSED[case]
+  with pytest.warns(UserWarning) as caught:
+    source = render_c_source(_hinted(f"refused_{case}", body, kinds), vector_width=1)
+  assert "for (long long" in source
+  (warning,) = caught
+  assert str(warning.message) == f"the `.scalar()` hint of function 'refused_{case}' left loops in its code, for {operation}"
+  assert warning.filename == __file__
+
+
+@pytest.mark.parametrize("case", _FOLLOWED)
+def test_a_hint_that_is_followed_is_silent(case) -> None:
+  with warnings.catch_warnings():
+    warnings.simplefilter("error")
+    render_c_source(_hinted(f"followed_{case}", *_FOLLOWED[case]), vector_width=1)
+
+
+def test_a_hint_is_reported_when_compiling_and_not_at_each_call(isolated_cache) -> None:
+  fn = _hinted("refused_once", *_REFUSED["while"][:2])
+  x = np.array([1.0, 2.0, 3.0])
+  with pytest.warns(UserWarning) as caught:
+    warnings.simplefilter("always")
+    for scale in (1.0, 2.0, 3.0):
+      np.testing.assert_array_equal(fn(scale * x), 2 * _halved(scale * x))
+  assert len(caught) == 1
+
+
+@pytest.mark.parametrize("through_sparse", [False, True])
+def test_a_hinted_function_whose_merged_loops_leave_gaps_is_written_out(through_sparse, isolated_cache) -> None:
+  """The derivative of a mapped call fills blocks of a larger matrix, whose other entries nothing in the body writes."""
+
+  @sc.function(f"gaps_{through_sparse}")
+  def rows(q: Annotated[sc.MatrixXd, (2, 3)]):
+    y = sc.vmap(sc.custom_derivative(middle, jvp=same_tangent), 2)(q)
+    outputs = sc.concat([y.sin().ravel(), (y * q).ravel()])
+    jacobian = sc.to_dense(sc.sparse_jacobian(outputs, q)) if through_sparse else sc.jacobian(outputs, q)
+    return jacobian.scalar()
+
+  q = np.arange(6.0).reshape(2, 3) / 5 + 0.1
+  y = q * np.array([0, 1, 0])
+  with warnings.catch_warnings():
+    warnings.simplefilter("error")
+    assert "for (long long" not in render_c_source(rows, vector_width=1)
+  np.testing.assert_allclose(rows(q), np.concatenate([np.diag(np.cos(y).ravel()), np.diag((q + y).ravel())]), rtol=1e-14)

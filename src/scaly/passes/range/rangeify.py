@@ -306,6 +306,7 @@ class _Rangeify:
       hoisted,
       lowering=self.fun._effective_lowering,
       sparse=any(e.type.pattern is not None for e in (*exprs, *self.fun.inputs)),
+      name=self.fun.name,
     )
 
   def trivial(self, node: Expr) -> bool:

@@ -13,7 +13,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from functools import cache
+from pathlib import Path
 from typing import Literal
+import warnings
 
 from ...function.concrete import ConcreteFunction
 from ...function.extern import _Extern
@@ -68,6 +70,7 @@ def lower_function(
   contexts = {}
   verified = {}
   scheduled: set[ProgramNode] = set()
+  refused: dict[str, dict[str, None]] = {}  # what each function hinted ``scalar`` keeps as loops
 
   @cache
   def normalize(fn: ConcreteFunction) -> ConcreteFunction:
@@ -154,6 +157,9 @@ def lower_function(
       procedure=branch,
     )
     lower_callees(body)
+    if any(n.op in {ProgramOp.FOR, ProgramOp.CALL} for n in walk_program(p.block(*body))):  # a later pass can drop a copy
+      for name, operation in graph.refused:
+        refused.setdefault(name, {})[operation] = None
     proc = p.proc(symbol, params, body)
     procs.append(
       ProgramNode(
@@ -183,6 +189,9 @@ def lower_function(
     procs.append(ProgramNode(ProgramOp.PROC, proc.args, {**proc.attrs, "input_count": input_count, **noinline}, dtype=proc.dtype))
 
   lower(symbols[fun])
+  for name, operations in refused.items():
+    message = f"the `.scalar()` hint of function {name!r} left loops in its code, for {', '.join(operations)}"
+    warnings.warn(message, skip_file_prefixes=(str(Path(__file__).parents[2]),))
   prog = p.program(procs)
   prog = timed("lower_vectors", lower_vectors, prog, names.occupied)
   externs = tuple(fn for fn in symbols if isinstance(fn, _Extern))

@@ -31,6 +31,8 @@ def remove_trivial_loops(body: Sequence[ProgramNode]) -> list[ProgramNode]:
       if trips == 0:
         continue
       if trips == 1 and "vector_pending" not in stmt.attrs:
+        if children and children[-1].op == ProgramOp.BREAK_IF:  # there is no next step to skip
+          children.pop()
         kept.extend(remove_trivial_loops([substitute_var(child, rng.attrs["name"], rng.args[0], _fold_index) for child in children]))
         continue
       children = remove_trivial_loops(children)

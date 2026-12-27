@@ -170,6 +170,9 @@ class RangeGraph:
   sparse: bool = False
   auto_scalarize: bool = True
   scalar_kernel: bool = False
+  name: str = ""
+  refused: tuple[tuple[str, str], ...] = ()
+  """The operations that a ``scalar`` hint could not write out, each after the function with the hint."""
 
   @property
   def roots(self) -> tuple[RangeNode, ...]:
