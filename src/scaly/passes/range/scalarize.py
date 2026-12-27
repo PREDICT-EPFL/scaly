@@ -717,7 +717,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     def has_unroll(value: RangeNode) -> bool:
       return explicit_axes and facts(value).unroll
 
-    def read(source: RangeNode, at: int) -> RangeNode:
+    def read(source: RangeNode, at: int, copied: bool = False) -> RangeNode:
       original = source
       while source.op == RangeOp.STORE and source not in protected:
         if (array := known.get(source, scalar_stores.get(source))) is not None:
@@ -726,7 +726,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         if is_update(source) or (layout := box(source)) is None:
           break
         if (coords := box_coords(layout, at)) is not None:
-          if forced and not coords:
+          if not coords and (forced or copied and not carried_body and not frozen):  # else an update may come between
             return body
           if body.op == RangeOp.INDEX:
             position = substitute(body.args[1], {axis: const(c, axis.dtype) for axis, c in coords.items()}, memo=simplify_memo)
@@ -784,6 +784,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       written = _Buffer(input_buffer(dest))
       for bindings, kept in partial.points(loops, {}, node, auto):
         body = partial.value(value, bindings, auto)
+        if not kept and body.op == RangeOp.INDEX and body.args[0].op == RangeOp.STORE and is_const(body.args[1]):
+          body = read(body.args[0], int(body.args[1].attrs["value"]), copied=True)
         position = partial.value(at, bindings, False) if has_unroll(at) else substitute(at, bindings)
         partial.budget.use(1)
         partial.budget.spend(position)

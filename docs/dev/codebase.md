@@ -40,6 +40,7 @@ src/scaly/
       rangeify.py        expressions to stores: coordinate rules, scatter pullback, sparse layouts
       split_stores.py    stores split where the rule that gives their entries changes
       inline_stores.py   cost-based substitution of private stores at indexed reads
+      stages.py          maps cut, joined and read in stage order, so that one loop computes all that a stage writes
       fuse.py            stores around a loop moved into its body, and loop results nothing reads dropped
       scalarize.py       small ranges and static carried loops written out, with known zeros folded
       schedule.py        each remaining range vectorized or looped for a ScheduleTarget

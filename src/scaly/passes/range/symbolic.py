@@ -65,8 +65,8 @@ _EVAL: dict[ProgramOp, Callable[..., np.ndarray]] = {
   ProgramOp.SUB: np.subtract,
   ProgramOp.MUL: np.multiply,
   ProgramOp.NEG: np.negative,
-  ProgramOp.DIV: lambda a, b: np.where((a < 0) != (b < 0), -(-a // b), a // b),  # C truncation
-  ProgramOp.MOD: lambda a, b: a - b * np.where((a < 0) != (b < 0), -(-a // b), a // b),
+  ProgramOp.DIV: lambda a, b: a // b + (((a < 0) != (b < 0)) & (a % b != 0)),  # C truncation
+  ProgramOp.MOD: np.fmod,
   ProgramOp.LT: np.less,
   ProgramOp.LE: np.less_equal,
   ProgramOp.EQ: np.equal,
@@ -630,7 +630,7 @@ def from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
 
 def source_map(chosen: np.ndarray, present: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
   """The source each target reads: ``chosen`` where ``present``, and elsewhere any valid one, since a mask discards its value."""
-  chosen = np.where(present, chosen, 0)
+  chosen = np.where(present, chosen, chosen[present].min() if present.any() else 0)
   if present.any() and not present.all():
     for axis in range(chosen.ndim):
       along = chosen.max(axis=axis, keepdims=True)
@@ -719,8 +719,8 @@ def _tiled(data: np.ndarray, at: RangeNode) -> RangeNode:
 def fold_table(node: RangeNode) -> RangeNode | None:
   """Compress static table reads and affine compositions on the box of their ranges.
 
-  A table never grows. Larger boxes up to 65,536 points fold only when affine. Other dtypes use
-  exact bit palettes, preserving signed zeros and NaN payloads without floating-point arithmetic.
+  A table never grows. On larger boxes, up to 65,536 points, a position or a condition folds when it is affine or needs a
+  smaller table. Other dtypes use exact bit palettes, preserving signed zeros and NaN payloads without floating-point arithmetic.
   """
   if node.dtype not in (dtypes.int64, dtypes.bool_) and not _table_read(node) or node.op in (RangeOp.CONST, RangeOp.RANGE):
     return None
@@ -738,18 +738,18 @@ def fold_table(node: RangeNode) -> RangeNode | None:
     return const(evaluate(node, {}).item(), node.dtype)
   ordered, shape = box_of((node,))
   n = math.prod(shape)
-  if n > max(longest, WORK_LIMIT) or n > longest and node.dtype != dtypes.int64:
+  if n > max(longest, WORK_LIMIT) or n > longest and node.dtype not in (dtypes.int64, dtypes.bool_):
     return None
   (data,) = tabulate((node,), ordered, shape)
-  if n > longest and affine(data) is None:
-    return None
   if node.dtype not in (dtypes.int64, dtypes.bool_):
     bits = np.ascontiguousarray(data).view(f"u{data.dtype.itemsize}")
     unique, inverse = np.unique(bits, return_inverse=True)
     if len(unique) >= data.size:
       return None
     return index(table(unique.view(data.dtype)), from_box(inverse.reshape(shape).astype(np.int64), ordered))
-  return from_box(data, ordered)
+  out = from_box(data, ordered)
+  affine_position = node.dtype == dtypes.int64 and affine(data) is not None
+  return out if n <= longest or affine_position or _facts(out)[1] < longest else None
 
 
 def _rule(op: object, predicate: Callable[[RangeNode], bool], rule: Callable[[RangeNode], RangeNode | None]) -> Pattern[RangeNode]:

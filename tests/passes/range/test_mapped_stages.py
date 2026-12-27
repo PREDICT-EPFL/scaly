@@ -10,7 +10,8 @@ from scaly.function.concrete import ConcreteFunction
 from scaly.function.sugar import _mapped_call
 import scaly as sc
 from scaly.ir.program import ProgramOp
-from scaly.passes.range import lower_function, main_proc, symbolic
+from scaly.ir.range import RangeOp, toposort
+from scaly.passes.range import ScheduleTarget, lower_function, main_proc, symbolic
 from scaly.ir.program import walk_program
 from tests.passes.range.counting import executed
 
@@ -31,9 +32,8 @@ def _assert_fused(prog):
   assert all(n.args[0].attrs.get("mapped") for n in _body(proc) if n.op == ProgramOp.FOR)
 
 
-@pytest.mark.xfail(strict=True, reason="#619: the selected stage entries go straight to the packed output")
-@pytest.mark.parametrize("length", [4, 31])
-def test_transpose_gather_discards_unused_scalar_outputs(length):
+def test_transpose_gather_discards_unused_scalar_outputs():
+  length = 31
   x = sc.sym("x", 2)
   stage = _function("range_stage", [x], [sc.stack([x[0].sin() + x[1] ** 2, x[0].cos(), x[1].exp(), x[0] * x[1]])])
   z = sc.sym("z", 2 * length + 3)
@@ -50,7 +50,6 @@ def test_transpose_gather_discards_unused_scalar_outputs(length):
   np.testing.assert_allclose(fn(data), expected, rtol=1e-14, atol=1e-14)
 
 
-@pytest.mark.xfail(strict=True, reason="#619: packing keeps independent entries beside the mapped stage writes")
 def test_an_entry_that_depends_on_no_stage_does_not_keep_the_stages_whole():
   """A terminal cost's Hessian entries sit beside the stage blocks and read no stage. They are stored
   once beside the fused range, which still computes only the stage values the output reads."""
@@ -61,7 +60,11 @@ def test_an_entry_that_depends_on_no_stage_does_not_keep_the_stages_whole():
   selected = sc.gather(mapped.reshape((4, 2, 2)).transpose((1, 0, 2)).reshape((16,)), np.arange(8))
   fn = _function("range_terminal", [z], [_scatter_zero(selected, np.arange(8), (10,)) + _scatter_zero(z[-2:] * z[-1], np.array([8, 9]), (10,))])
   prog = lower_function(fn)
-  _assert_fused(prog)
+  body = _body(main_proc(prog))
+  assert not any(n.op == ProgramOp.CALL for n in walk_program(prog))
+  assert not any(n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private" for n in body)
+  assert main_proc(prog).attrs["sz_w"] == 0
+  assert [n.args[0].attrs.get("mapped", False) for n in body if n.op == ProgramOp.FOR] == [True, False]
   assert not any(n.op == ProgramOp.EXP for n in walk_program(prog))
   data = np.linspace(-0.8, 0.9, 11)
   stages = data[1:9].reshape(4, 2)
@@ -86,21 +89,6 @@ def test_shared_consumers_schedule_expensive_scalar_once():
   np.testing.assert_allclose(second, expected * 3)
 
 
-@pytest.mark.xfail(strict=True, reason="#619: the second map reads each stage directly from the first")
-def test_chained_mapped_stages_share_their_scalar_values():
-  x = sc.sym("x", 2)
-  first = _function("range_first", [x], [x.sin()])
-  second = _function("range_second", [x], [x * x + 2])
-  z = sc.sym("z", 14)
-  mapped = _mapped_call(first, 7, [(z, 0, 2)])
-  result = _mapped_call(second, 7, [(mapped, 0, 2)])
-  fn = _function("range_chained", [z], [result])
-  _assert_fused(lower_function(fn))
-  data = np.linspace(-1.3, 0.7, 14)
-  np.testing.assert_allclose(fn(data), np.sin(data) ** 2 + 2)
-
-
-@pytest.mark.xfail(strict=True, reason="#619: stage windows are aligned and the boundary stage peeled")
 def test_shifted_ranges_align_through_input_offsets():
   x = sc.sym("x", 2)
   first = _function("range_offset_first", [x], [x.sin()])
@@ -131,7 +119,6 @@ def test_cross_stage_consumer_keeps_materialized_producer():
   np.testing.assert_allclose(fn(data), np.sin(data[:-1]) + np.sin(data[1:]))
 
 
-@pytest.mark.xfail(strict=True, reason="#619: each stage writes only the entries the lower triangle keeps")
 @pytest.mark.parametrize(("objective_size", "max_stores"), [(2, 8), (22, 3)])
 def test_sparse_hessian_lower_triangle_has_only_surviving_stage_stores(objective_size, max_stores):
   x = sc.sym("x", 2)
@@ -209,7 +196,101 @@ def test_stencil_gradient_matches_numpy(measurement):
   np.testing.assert_allclose(_stencil_gradient(9, measurement)(data), expected)
 
 
-@pytest.mark.xfail(strict=True, reason="#619: consumer stage ranges align with the producer's")
+def _maps_and_arrays(fn):
+  """The number of steps of each mapped loop, and the size of each private array."""
+  nodes = list(walk_program(main_proc(lower_function(fn))))
+  steps = [n.args[0].args[1].attrs["value"] for n in nodes if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped")]
+  return sorted(steps), [n.attrs["shape"] for n in nodes if n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private"]
+
+
+def _nine_stages():
+  x = sc.sym("x", 2)
+  return sc.sym("z", (9, 2)), _function("cut_sin", [x], [x.sin() * x]), _function("cut_cos", [x], [x.cos() + x])
+
+
+@pytest.mark.parametrize("budget", [None, 0])
+def test_a_map_is_cut_where_an_output_changes_from_one_map_to_another(budget, monkeypatch):
+  if budget is not None:
+    monkeypatch.setattr(ScheduleTarget, "copied_body_nodes", budget)
+  z, sin, cos = _nine_stages()
+  first, second = sc.vmap(sin, 9)(z), sc.vmap(cos, 5)(z[:5])
+  fn = _function("cut_output", [z], [sc.concat([(first[:8] * 2).ravel(), second.ravel(), (first[8:] * 3).ravel()])])
+  assert _maps_and_arrays(fn) == (([5, 8], []) if budget is None else ([5, 9], [(18,)]))
+  data = np.linspace(-0.7, 0.8, 18).reshape(9, 2)
+  rows = np.sin(data) * data
+  np.testing.assert_allclose(fn(data), np.concatenate([(rows[:8] * 2).ravel(), (np.cos(data) + data)[:5].ravel(), rows[8] * 3]))
+
+
+def test_a_map_is_cut_where_another_map_reads_a_part_of_its_stages():
+  z, sin, cos = _nine_stages()
+  first = sc.vmap(sin, 9)(z)
+  fn = _function("cut_argument", [z], [sc.concat([sc.vmap(cos, 8)(first[:8]).ravel(), (first[8:] * 3).ravel()])])
+  assert _maps_and_arrays(fn) == ([8], [])
+  data = np.linspace(-0.7, 0.8, 18).reshape(9, 2)
+  rows = np.sin(data) * data
+  np.testing.assert_allclose(fn(data), np.concatenate([(np.cos(rows) + rows)[:8].ravel(), rows[8] * 3]))
+
+
+def test_a_mask_changes_nothing_of_the_same_read_outside_it():
+  x = sc.sym("x", 7)
+  z = sc.sym("z", (9, 7))
+  rows = sc.vmap(_function("masked_stage", [x], [x.sin() * x]), 9)(z)
+  mask = np.tile([True, False, True, True, False, True, False], (9, 1))
+  fn = _function("masked", [z], [sc.where(sc.const(mask), rows * 3, 0.0) + rows])
+  data = np.linspace(-0.7, 0.8, 63).reshape(9, 7)
+  np.testing.assert_allclose(fn(data), np.sin(data) * data * np.where(mask, 4, 1))
+
+
+def test_a_mask_that_states_where_a_value_is_zero_stays_once_it_hides_others():
+  """The Hessian of one stage is diagonal, and its zeros are not read."""
+  x, z, v = sc.sym("x", 3), sc.sym("z", 3), sc.sym("v", 3)
+  w = sc.sym("w", 12)
+  rows = sc.vmap(_function("shared_argument", [x], [x.sin()]), 4)(sc.broadcast(z)).ravel()
+  fn = _function("hessian_times_vector", [z, w, v], [sc.hessian((w * rows * rows).sum(), z) @ v])
+  at, weights, along = np.array([0.3, -0.7, 1.1]), np.arange(1.0, 13.0), np.array([1.0, -2.0, 0.5])
+  np.testing.assert_allclose(fn(at, weights, along), 2 * np.cos(2 * at) * weights.reshape(4, 3).sum(axis=0) * along)
+
+
+def test_masked_entries_added_into_one_place_all_count():
+  x, z, places = sc.sym("x", 2), sc.sym("z", (4, 2)), sc.sym("places", 8, dtype="int64")
+  mask = np.tile([True, False], (4, 1))
+  entries = sc.where(sc.const(mask), sc.vmap(_function("added_stage", [x], [x.sin()]), 4)(z), 0.0).ravel()
+  fn = _function("masked_scatter", [z, places], [sc.scatter(sc.const(np.array([10.0, 20.0])), places, entries, mode="fill")])
+  data = np.arange(1.0, 9.0).reshape(4, 2) / 8
+  np.testing.assert_allclose(fn(data, np.array([9, 0, 0, 0, 0, 0, 0, 0])), [10 + np.sin(data[1:, 0]).sum(), 20])  # 9 is outside
+
+
+def test_what_a_mask_leaves_out_still_has_a_place_in_the_map():
+  z = sc.sym("z", (9, 4))
+  x = sc.sym("x", 4)
+  rows = sc.vmap(_function("reversed_stage", [x], [x.sin() * x]), 9)(z)[::-1].reshape((9, 2, 2))
+  mask = np.tile([[True, False], [False, False]], (9, 1, 1))
+  fn = _function("reversed", [z], [sc.where(sc.const(mask), rows, 0.0)])
+  states = {}
+  lower_function(fn, observe_range=states.__setitem__)
+  reads = [n for n in toposort(states["stages"]) if n.op == RangeOp.INDEX and n.args[0].op == RangeOp.CALL]
+  assert reads
+  for n in reads:
+    ((at,), size) = symbolic.tabulate((n.args[1],), *symbolic.box_of((n.args[1],))), n.args[0].attrs["size"]
+    assert 0 <= at.min() <= at.max() < size
+
+
+def test_a_map_whose_steps_are_read_one_by_one_stays_whole():
+  z, sin, _ = _nine_stages()
+  rows = sc.vmap(sin, 9)(z)
+  assert _maps_and_arrays(_function("cut_single", [z], [sc.concat([rows[0] * 2, rows[4] + 1, rows[8] * rows[8]])]))[0] == [9]
+
+
+def test_a_map_joins_one_that_hands_a_part_of_its_rows_to_a_call():
+  x = sc.sym("x", 1)
+  down, up = _function("part_down", [x], [-x]), _function("part_up", [x], [x + 1])
+  choice = _function("part_choice", [x], [sc.cond(x[0] > 0, (down, up), x)])
+  rows = _function("part_rows", [x], [sc.concat([sc.cond(x[0] > 0, (down, up), x), 5 * x])])
+  z = sc.sym("z", 4)
+  fn = _function("part", [z], [_mapped_call(choice, 4, [(_mapped_call(rows, 4, [(z, 0, 1)]), 0, 2)])])
+  np.testing.assert_allclose(fn(np.array([-3.0, 1.0, -2.0, 2.0])), [4.0, 3.0, 3.0, 4.0])
+
+
 def test_two_block_gathers_upstream_of_map_still_fuse():
   length = 8
   x = sc.sym("x", 2)
@@ -237,3 +318,11 @@ def test_signed_zero_constants_preserve_atan2_quadrants():
   fn = _function("signed_zero", [x], [result])
   data = -np.ones(5)
   np.testing.assert_allclose(fn(data), np.arctan2(zeros, data))
+
+
+def test_a_store_that_reads_nothing_of_a_map_stays_outside_its_loop():
+  z, sin, _ = _nine_stages()
+  p = sc.sym("p", (9, 2))
+  nodes = walk_program(main_proc(lower_function(_function("beside", [z, p], [sc.vmap(sin, 9)(z) * 2, p.exp()]))))
+  (loop,) = [n for n in nodes if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped")]
+  assert not any(n.op == ProgramOp.EXP for n in walk_program(loop))

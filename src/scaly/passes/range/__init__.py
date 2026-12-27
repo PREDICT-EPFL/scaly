@@ -2,7 +2,8 @@
 
 A function's normalized expressions become Range IR stores (``rangeify``). Stores whose loops change their
 work part way are cut (``split_stores``), inexpensive private stores are substituted at their reads
-(``inline_stores``), and stores with the same loops share one (``fuse``). Small and sparse ranges are written
+(``inline_stores``), maps are given the stages their readers want (``stages``), and stores with the same loops
+share one (``fuse``). Small and sparse ranges are written
 out (``scalarize``) and stores that nothing reads are dropped (``demand``). The remaining ranges are scheduled
 (``schedule``), private work runs only when it is read (``demand``), and the stores become a program procedure
 (``bufferize``).
@@ -12,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Literal
 import warnings
@@ -33,6 +34,7 @@ from .demand import InputDemand, run_when_needed, write_what_is_read
 from .scalarize import scalarize
 from .rangeify import Graphs, rangeify
 from .fuse import drop_unread, fuse
+from .stages import align_maps, order_by_stage
 from .inline_stores import inline_stores
 from .split_stores import split_stores
 from .schedule import ScheduleTarget, schedule
@@ -119,10 +121,12 @@ def lower_function(
       normalize=normalize,
     )
     graph = replace(graph, auto_scalarize=original is not fun)
+    local = partial(scope.allocate, "s")
     for name, run in (
       ("rangeify", lambda g: g),
       ("inline_stores", lambda g: inline_stores(split_stores(g))),
-      ("fuse", lambda g: drop_unread(split_stores(inline_stores(fuse(g, lambda: scope.allocate("s"))), inlined=True))),
+      ("stages", lambda g: align_maps(split_stores(inline_stores(order_by_stage(g, local)), inlined=True, mapped=True), local)),
+      ("fuse", lambda g: drop_unread(split_stores(inline_stores(fuse(g, local)), inlined=True))),
       ("scalarize", lambda g: write_what_is_read(scalarize(g, target, templates=template), inputs_read)),
     ):
       graph = timed(name, run, graph)

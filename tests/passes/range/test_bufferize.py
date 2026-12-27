@@ -940,25 +940,28 @@ def _shooting_stage(x: sc.Vector3d, u: sc.Vector1d, y: sc.Vector3d) -> Annotated
   return y - x - 0.1 * sc.stack([x[1] * u[0], (x[0] * x[2]).sin(), x[1].cos() * u[0]])
 
 
-def _shooting_hessian(stages: int) -> sc.Function:
-  """The Lagrangian Hessian of a multiple-shooting problem whose stages overlap, as on ``chain``."""
+def _shooting_hessian(stages: int, written: str = "stages") -> sc.Function:
+  """The Lagrangian Hessian of a multiple-shooting problem whose stages overlap, as on ``chain``. Its cost is written as a
+  loop over the stages, as one sum of squares, as a sum, or is absent."""
 
-  @sc.function(f"shooting_{stages}")
+  @sc.function(f"shooting_{stages}_{written}")
   def problem(z: Annotated[sc.VectorXd, 4 * stages + 3]) -> sc.Tup[Annotated[sc.AnyTensor, "f"], Annotated[sc.VectorXd, 3 * stages, "g"]]:
-    cost = sc.const(0.0)
-    for k in range(stages):
-      cost = cost + sc.sumsqr(z[4 * k + 1 : 4 * k + 4])
+    cost = {"squares": sc.sumsqr(z), "sum": z.sum()}.get(written, sc.const(0.0))
+    if written == "stages":
+      for k in range(stages):
+        cost = cost + sc.sumsqr(z[4 * k + 1 : 4 * k + 4])
     return sc.tup(cost, sc.vmap(_shooting_stage, stages)(sc.window(z, 0, 4), sc.window(z, 3, 4), sc.window(z, 4, 4)).ravel())
 
-  return problem.factory(f"shooting_{stages}_hess", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z")], aux={"gamma": ["f", "g"]})
+  return problem.factory(f"shooting_{stages}_{written}_hess", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z")], aux={"gamma": ["f", "g"]})
 
 
-def _np_shooting_hessian(z: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.ndarray:
+def _np_shooting_hessian(z: np.ndarray, lam_f: float, lam_g: np.ndarray, written: str = "stages") -> np.ndarray:
   stages = len(lam_g) // 3
-  hess = np.zeros((len(z), len(z)))
+  hess = 2.0 * lam_f * np.eye(len(z)) if written == "squares" else np.zeros((len(z), len(z)))
   for k in range(stages):
     at = 4 * k
-    hess[at + 1 : at + 4, at + 1 : at + 4] += 2.0 * lam_f * np.eye(3)
+    if written == "stages":
+      hess[at + 1 : at + 4, at + 1 : at + 4] += 2.0 * lam_f * np.eye(3)
     x, u, (l0, l1, l2) = z[at : at + 3], z[at + 3], -0.1 * lam_g[3 * k : 3 * k + 3]
     t = x[0] * x[2]
     block = np.zeros((4, 4))
@@ -972,19 +975,106 @@ def _np_shooting_hessian(z: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.n
 
 @needs_cc
 @pytest.mark.parametrize("vector_width", [1, 4])
-def test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab(monkeypatch, isolated_cache, vector_width: Literal[1, 4]) -> None:
+@pytest.mark.parametrize("written", ["stages", "squares", "sum", "none"])
+def test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab(monkeypatch, isolated_cache, written: str, vector_width: Literal[1, 4]) -> None:
   from scaly.codegen import jit
   from scaly.codegen.toolchain import BuildRecipe
 
   scratch = [
-    sorted(int(np.prod(b.attrs["shape"])) for b in _privates(lower_function(_shooting_hessian(n), vector_width=vector_width))) for n in (8, 16)
+    sorted(int(np.prod(b.attrs["shape"])) for b in _privates(lower_function(_shooting_hessian(n, written), vector_width=vector_width)))
+    for n in (8, 16)
   ]
   assert scratch[0] == scratch[1]
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=vector_width))
   rng = np.random.default_rng(595)
   z, lam_f, lam_g = rng.normal(size=4 * 9 + 3), 0.7, rng.normal(size=3 * 9)
-  result = _shooting_hessian(9)(z, lam_f, lam_g)
-  np.testing.assert_allclose(result.toarray(), _np_shooting_hessian(z, lam_f, lam_g), rtol=1e-13, atol=1e-14)
+  result = _shooting_hessian(9, written)(z, lam_f, lam_g)
+  np.testing.assert_allclose(result.toarray(), _np_shooting_hessian(z, lam_f, lam_g, written), rtol=1e-13, atol=1e-14)
+
+
+@sc.function("tracking_step")
+def _tracking_step(z: Annotated[sc.VectorXd, 3], znext: Annotated[sc.VectorXd, 3], p: Annotated[sc.VectorXd, 1]) -> Annotated[sc.AnyTensor, "g"]:
+  return sc.stack([z[0] + p[0] * z[1].sin() * z[2], z[1] + z[2] * z[0].cos()]) - znext[:2]
+
+
+@sc.function("tracking_bound")
+def _tracking_bound(z: Annotated[sc.VectorXd, 3], ref: Annotated[sc.VectorXd, 2]) -> Annotated[sc.AnyTensor, "h"]:
+  return sc.stack([(z[0] - ref[0]) * (z[1] - ref[1]).sin()])
+
+
+@sc.function("tracking_residual")
+def _tracking_residual(z: Annotated[sc.VectorXd, 3], ref: Annotated[sc.VectorXd, 2]) -> Annotated[sc.AnyTensor, "r"]:
+  return sc.stack([z[2], ref[1].cos() * (z[0] - ref[0]) + ref[1].sin() * z[1], z[1] - ref[1]])
+
+
+def _tracking_weights(stages: int, terminal: bool) -> np.ndarray:
+  """The last stage weighs its state more. Without a ``terminal`` cost of its own, the first weighs only its control, as in ``race_cars``."""
+  weights = np.tile([0.5, 2.0, 3.0], (stages + 1, 1))
+  weights[-1, 1:] = 20.0, 30.0
+  if not terminal:
+    weights[0, 1:] = 0.0
+  return weights
+
+
+def _tracking_hessian(stages: int, terminal: bool) -> sc.Function:
+  """The Lagrangian Hessian of a tracking problem whose dynamics, cost and bounds run over the stages 0..N-1, 0..N and 1..N."""
+
+  @sc.function(f"tracking_{stages}")
+  def problem(
+    z: Annotated[sc.VectorXd, 3 * (stages + 1)], p: Annotated[sc.VectorXd, 2 * (stages + 1) + 1]
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "f"], Annotated[sc.VectorXd, 3 * stages, "g"]]:
+    residuals = sc.vmap(_tracking_residual, stages + 1)(sc.window(z, 0, 3), sc.window(p, 0, 2))
+    steps = sc.vmap(_tracking_step, stages)(sc.window(z, 0, 3), sc.window(z, 3, 3), sc.window(p, 2 * (stages + 1), 0))
+    bounds = sc.vmap(_tracking_bound, stages)(sc.window(z, 3, 3), sc.window(p, 2, 2))
+    weights = _tracking_weights(stages, terminal)
+    if terminal:
+      cost = (sc.const(weights[0]) * residuals[:-1] ** 2).sum() + (sc.const(weights[-1]) * residuals[-1] ** 2).sum()
+    else:
+      cost = (sc.const(weights) * residuals * residuals).sum()
+    return sc.tup(cost, sc.concat([steps.ravel(), bounds.ravel()]))
+
+  return problem.factory(f"tracking_{stages}_hess", ["z", "p", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z")], aux={"gamma": ["f", "g"]})
+
+
+def _np_tracking_hessian(z: np.ndarray, p: np.ndarray, lam_f: float, lam_g: np.ndarray, terminal: bool) -> np.ndarray:
+  stages = len(lam_g) // 3
+  hess, weights = np.zeros((len(z), len(z))), _tracking_weights(stages, terminal)
+  for k in range(stages + 1):
+    (a, b, c), ref = z[3 * k : 3 * k + 3], p[2 * k : 2 * k + 2]
+    rows = np.array([[0, 0, 1], [np.cos(ref[1]), np.sin(ref[1]), 0], [0, 1, 0]])
+    block = 2.0 * lam_f * rows.T @ np.diag(weights[k]) @ rows
+    if k < stages:
+      l0, l1 = lam_g[2 * k : 2 * k + 2]
+      block[0, 0] -= l1 * c * np.cos(a)
+      block[1, 1] -= l0 * p[-1] * np.sin(b) * c
+      block[[0, 2], [2, 0]] -= l1 * np.sin(a)
+      block[[1, 2], [2, 1]] += l0 * p[-1] * np.cos(b)
+    if k > 0:
+      multiplier = lam_g[2 * stages + k - 1]
+      block[[0, 1], [1, 0]] += multiplier * np.cos(b - ref[1])
+      block[1, 1] -= multiplier * (a - ref[0]) * np.sin(b - ref[1])
+    hess[3 * k : 3 * k + 3, 3 * k : 3 * k + 3] = block
+  return hess
+
+
+@needs_cc
+@pytest.mark.parametrize("vector_width", [1, 4])
+@pytest.mark.parametrize("terminal", [False, True])
+def test_mapped_stages_over_shifted_ranges_pack_one_hessian_without_a_horizon_slab(
+  monkeypatch, isolated_cache, terminal: bool, vector_width: Literal[1, 4]
+) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  scratch = [
+    sorted(int(np.prod(b.attrs["shape"])) for b in _privates(lower_function(_tracking_hessian(n, terminal), vector_width=vector_width)))
+    for n in (8, 16)
+  ]
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=vector_width))
+  rng = np.random.default_rng(619)
+  args = rng.normal(size=3 * 10), rng.normal(size=2 * 10 + 1), 0.7, rng.normal(size=3 * 9)
+  np.testing.assert_allclose(_tracking_hessian(9, terminal)(*args).toarray(), _np_tracking_hessian(*args, terminal), rtol=1e-13, atol=1e-13)
+  assert scratch[0] == scratch[1]
 
 
 def test_a_fused_stage_stores_only_the_entries_its_packing_reads() -> None:

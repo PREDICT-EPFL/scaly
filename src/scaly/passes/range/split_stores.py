@@ -123,8 +123,8 @@ def _rows(position: RangeNode) -> tuple[tuple[RangeNode, ...], np.ndarray]:
   return free, rows
 
 
-def split_stores(g: RangeGraph, *, inlined: bool = False) -> RangeGraph:
-  """Split every store of ``g`` outside sparse regions, and of the graphs nested in it."""
+def split_stores(g: RangeGraph, *, inlined: bool = False, mapped: bool = False) -> RangeGraph:
+  """Split every store of ``g`` outside sparse regions, and of the graphs nested in it, or only those ``mapped`` calls feed."""
   ids = fresh_ids(g.roots)
   memo: dict[RangeNode, RangeNode] = {}
 
@@ -372,7 +372,13 @@ def split_stores(g: RangeGraph, *, inlined: bool = False) -> RangeGraph:
   @cache
   def graph(g: RangeGraph) -> RangeGraph:
     order = toposort(g.roots)
-    regions = {a for n in order if n.op == RangeOp.SPARSE_CONTRACT for a in n.args}
+    skipped = {a for n in order if n.op == RangeOp.SPARSE_CONTRACT for a in n.args}
+    if mapped:
+      fed = {n for n in order if n.op == RangeOp.CALL}
+      for n in order:
+        if not fed.isdisjoint(n.args):
+          fed.add(n)
+      skipped.update(n for n in order if n not in fed)
     rewritten: dict[RangeNode, RangeNode] = {}
     for n in order:
       attrs = n.attrs
@@ -381,7 +387,7 @@ def split_stores(g: RangeGraph, *, inlined: bool = False) -> RangeGraph:
         map_subgraphs(attrs, lambda body, _: graph(body))
       args = tuple(rewritten[a] for a in n.args)
       result = n if args == n.args and attrs is n.attrs else RangeNode(n.op, args, attrs, dtype=n.dtype)
-      rewritten[n] = split(result) if n.op == RangeOp.STORE and not is_update(n) and n not in regions else result
+      rewritten[n] = split(result) if n.op == RangeOp.STORE and not is_update(n) and n not in skipped else result
     return g.with_roots([rewritten[n] for n in g.roots])
 
   return graph(g)

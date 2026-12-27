@@ -110,6 +110,7 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.passes.range.inline_stores": 6,
   "scaly.passes.range.split_stores": 6,
   "scaly.passes.range.fuse": 6,
+  "scaly.passes.range.stages": 6,
   "scaly.passes.range.contract": 6,
   "scaly.passes.range.bufferize": 6,
   "scaly.passes.range.demand": 6,

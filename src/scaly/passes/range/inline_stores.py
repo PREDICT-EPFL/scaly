@@ -25,7 +25,8 @@ def _pieces(node: RangeNode) -> tuple[RangeNode, list[RangeNode]]:
   return node, pieces[::-1]
 
 
-def _read(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode]) -> RangeNode:
+def read_store(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode]) -> RangeNode:
+  """What ``store`` and the pieces before it write at ``position``."""
   _, pieces = _pieces(store)
   value = None
   for piece in pieces:
@@ -148,13 +149,14 @@ def inline_stores(stores: RangeGraph) -> RangeGraph:
             nests = {(read, again, consumer) for consumer, read, loops in reads for again in [_repeated(loops, read.args[1])]}
             extra = max(sum(_trips(again) for _, again, _ in nests) - stored, 0)
             can = all(
-              (cost := _cost(_read(result, read.args[1], memo), read.args[1])) < math.inf and (cost <= free or cost * extra < _MEMORY_COST * stored)
+              (cost := _cost(read_store(result, read.args[1], memo), read.args[1])) < math.inf
+              and (cost <= free or cost * extra < _MEMORY_COST * stored)
               for _, read, _ in reads
             )
-        if can and not any(late(consumer, _read(result, read.args[1], memo)) for consumer, read, _ in reads):
+        if can and not any(late(consumer, read_store(result, read.args[1], memo)) for consumer, read, _ in reads):
           eligible.add(node)
       elif node.op == RangeOp.INDEX and node.args[0] in eligible:
-        result = _read(args[0], args[1], memo)
+        result = read_store(args[0], args[1], memo)
       elif node.op == RangeOp.RANGE and args != node.args:
         result = simplify(result, memo)  # as `_read` does to the values that vary with it
       rewritten[node] = result

@@ -88,7 +88,7 @@ def _scalar_nodes(stmt: RangeNode) -> list[RangeNode]:
 def _row(position: RangeNode, axis: RangeNode, rows: _Rows) -> int | None:
   """The ``s`` for which ``position`` reads row ``axis + s`` of ``rows`` at every point, or None."""
   terms, constant = linear(position)
-  if terms.pop(axis, 0) != rows.stride or any(axis in ranges(t) for t in terms):
+  if terms.pop(axis, 0) != (rows.stride if length(domain_of(axis)) != 1 else 0) or any(axis in ranges(t) for t in terms):
     return None
   low, high = bounds(combine(terms, constant - rows.base))
   if low < -(2**40) or high > 2**40:
@@ -114,7 +114,7 @@ def _fills(entries: Sequence[tuple[RangeNode, Sequence[RangeNode]]], width: int)
   return bool(filled.all())
 
 
-def _row_tables(value: RangeNode, k: RangeNode) -> RangeNode:
+def row_tables(value: RangeNode, k: RangeNode) -> RangeNode:
   """``value`` with every quotient that is the same at each ``k`` read from a table, and its remainder written with it."""
 
   def rule(n: RangeNode) -> RangeNode | None:
@@ -126,12 +126,12 @@ def _row_tables(value: RangeNode, k: RangeNode) -> RangeNode:
     rest = combine(terms, constant)
     if not is_const(divisor) or k in ranges(rest):
       return None
-    free, shape = box_of((rest,))
-    (at,) = tabulate((rest,), free, shape)
     size, by = length(domain_of(k)), divisor.attrs["value"]
     assert size is not None
-    quotient = at // by
-    if not np.array_equal(quotient, (at + step * (size - 1)) // by):
+    free, shape = box_of((rest,))
+    ends = (alu(ProgramOp.DIV, rest + shift, divisor) for shift in (0, step * (size - 1)))
+    at, quotient, last = tabulate((rest, *ends), free, shape)
+    if not np.array_equal(quotient, last):
       return None
     return from_box(quotient, free) if n.op == ProgramOp.DIV else step * k + from_box(at - by * quotient, free)
 
@@ -343,7 +343,7 @@ def fuse(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
       loops: dict[str, dict[int, RangeNode]] = defaultdict(dict)
       for n in order:
         if n.op in CONTROL and n.attrs["kind"] == "loop" and isinstance(d := domain_of(n.attrs["range"]), (Mapped, Carried)):
-          if d.length > 1 and not (isinstance(d, Carried) and d.cond):
+          if d.length > isinstance(d, Carried) and not (isinstance(d, Carried) and d.cond):
             loops[n.attrs["invocation"]][n.attrs["output"]] = n
       invocation = next((i for i in loops if i not in done), None)
       if invocation is None:
@@ -380,22 +380,27 @@ def fuse(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
     for n in order:
       if any(a in after for a in n.args):
         after.add(n)
-    if loop.node in once:  # a loop of the prologue cannot compute what depends on the step of the enclosing one
-      after &= once
+    # A loop of the prologue cannot compute what depends on the step of the enclosing one.
+    allowed = once if loop.node in once else set(order)
     readers: dict[RangeNode, list[RangeNode]] = defaultdict(list)
     for n in order:
       for a in n.args:
         readers[a].append(n)
     moved: dict[RangeNode, _Moved] = {}
     for stmt in order:
-      if not movable(loop, stmt, after) or stmt in frozen or (last := _next(stmt, readers, roots)) is not None and movable(loop, last, after):
+      if (
+        not movable(loop, stmt, after, allowed)
+        or stmt in frozen
+        or (last := _next(stmt, readers, roots)) is not None
+        and movable(loop, last, after, allowed)
+      ):
         continue
       # Stores into one array that nothing reads before the last of them can fill each row together.
       chain = [stmt]
-      while (previous := chain[0].args[0]) not in moved and movable(loop, previous, after) and _next(previous, readers, roots) is chain[0]:
+      while (previous := chain[0].args[0]) not in moved and movable(loop, previous, after, allowed) and _next(previous, readers, roots) is chain[0]:
         chain.insert(0, previous)
       for group in [tuple(chain), *((s,) for s in chain)][len(chain) == 1 :]:
-        if (found := sink(loop, group)) is not None:
+        if any(read(loop, s) for s in group) and (found := sink(loop, group)) is not None:
           moved[group[-1]] = found
           if len(group) == len(chain):
             break
@@ -423,17 +428,21 @@ def fuse(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
       mapping[last] = dest
     return mapping
 
-  def movable(loop: _Loop, stmt: RangeNode, after: set[RangeNode]) -> bool:
+  def movable(loop: _Loop, stmt: RangeNode, after: set[RangeNode], allowed: set[RangeNode]) -> bool:
     """Whether ``stmt`` is a store over rows that reads nothing computed after the loop started but rows of the loop."""
-    if stmt.op != RangeOp.STORE or stmt not in after or stmt.attrs or len(stmt.args) == 3:
+    if stmt.op != RangeOp.STORE or stmt.attrs or stmt not in allowed or any(isinstance(domain_of(r), (Mapped, Carried)) for r in stmt.args[3:]):
       return False
-    outer, *loops = stmt.args[3:]
-    if not isinstance(domain_of(outer), Dense) or outer.attrs["axis_type"] != AxisType.LOOP:
-      return False
-    if any(isinstance(domain_of(r), (Mapped, Carried)) or outer in r.args for r in loops):
-      return False
+    if loop.steps > 1:
+      if len(stmt.args) == 3:
+        return False
+      outer, *loops = stmt.args[3:]
+      if not isinstance(domain_of(outer), Dense) or outer.attrs["axis_type"] != AxisType.LOOP or any(outer in r.args for r in loops):
+        return False
     sources = {n.args[0] for n in _scalar_nodes(stmt) if n.op == RangeOp.INDEX and n.args[0] in after}
-    return bool(sources) and sources <= loop.rows.keys()
+    return sources <= loop.rows.keys() if sources else 1 < loop.steps == length(domain_of(stmt.args[3]))
+
+  def read(loop: _Loop, stmt: RangeNode) -> bool:
+    return any(n.op == RangeOp.INDEX and n.args[0] in loop.rows for n in _scalar_nodes(stmt))
 
   def sink(loop: _Loop, group: Sequence[RangeNode]) -> _Moved | None:
     """Give ``loop`` one more result, whose row is what the stores of ``group`` write at one step."""
@@ -454,10 +463,12 @@ def fuse(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
       lows, highs = [*lows, low], [*highs, high]
       if len(group) == 1 and value.op == RangeOp.INDEX and (source := loop.rows.get(value.args[0])) is not None:
         read, offset = linear(value.args[1])
-        if read.pop(axis) == source.stride and read == terms and high - low + 1 == source.width and offset - constant == source.base - low:
+        if read.pop(axis, 0) == source.stride and read == terms and high - low + 1 == source.width and offset - constant == source.base - low:
           return None  # a copy of whole rows, which storage sharing removes
       parts.append((axis, terms, constant, value, stmt.args[4:]))
     stride, base, width = strides.pop(), min(lows), max(highs) - min(lows) + 1
+    if loop.steps == 1:
+      stride = width
     if strides or not 0 <= base < 2**40 or not 0 < width <= stride:
       return None
     base, width = int(base), int(width)
@@ -482,13 +493,15 @@ def fuse(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
 
   def split(stmt: RangeNode, steps: int) -> RangeNode:
     """``stmt`` with an outer axis that counts rows, where its outer axis runs over ``steps`` rows of several entries."""
+    if steps == 1:
+      return store(stmt.args[0], stmt.args[1], stmt.args[2], [range_(next(ids), Dense(1)), *stmt.args[3:]])
     outer, *loops = stmt.args[3:]
     size = length(domain_of(outer))
     assert size is not None
     if size % steps or size == steps:
       return stmt
     k, e = range_(next(ids), Dense(steps)), range_(next(ids), Dense(size // steps))
-    position, value = (_row_tables(substitute(n, {outer: k * (size // steps) + e}), k) for n in stmt.args[1:3])
+    position, value = (row_tables(substitute(n, {outer: k * (size // steps) + e}), k) for n in stmt.args[1:3])
     return store(stmt.args[0], position, value, [k, e, *loops])
 
   def first_row(loop: _Loop, stmt: RangeNode) -> int | None:
@@ -496,6 +509,8 @@ def fuse(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
     outer = stmt.args[3]
     size = length(domain_of(outer))
     assert size is not None
+    if not read(loop, stmt):
+      return 0
     tests = [n for n in _scalar_nodes(stmt) if n.op == ProgramOp.LT and n.args[0] is outer and is_const(n.args[1])]
     for start, stop, _ in intervals(outer, tests, size, size):
       axis = _axis(stmt, start, stop, ids)

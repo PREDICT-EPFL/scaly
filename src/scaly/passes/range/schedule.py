@@ -79,6 +79,7 @@ class ScheduleTarget:
   l1_bytes: int = 32 * 1024  # Interchange only when the reduction's working set exceeds L1.
   piece_min_run: ClassVar[int] = 4  # Amortize the overhead of an extra loop.
   indexed_assembly_ops: ClassVar[int] = 2  # A cheap assembly can afford its index table.
+  copied_body_nodes: ClassVar[int] = 16384  # Keep a map whole when cutting it would copy more of its body.
 
   @property
   def width(self) -> int:
