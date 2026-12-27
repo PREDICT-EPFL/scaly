@@ -48,6 +48,15 @@ def test_scheduling_reads_a_value_once_across_the_stores_that_share_it(monkeypat
     return nodes
 
   monkeypatch.setattr(schedule_pass, "toposort", counted)
+  lane_checks = 0
+  lane_eligible = schedule_pass.lane_eligible
+
+  def count_lane_checks(*args, **kwargs):
+    nonlocal lane_checks
+    lane_checks += 1
+    return lane_eligible(*args, **kwargs)
+
+  monkeypatch.setattr(schedule_pass, "lane_eligible", count_lane_checks)
   source, result = r.param("x", 1, dtypes.float64, "input"), r.param("y", 40, dtypes.float64, "output")
   value = r.index(source, r.const(0))
   for _ in range(200):
@@ -55,6 +64,7 @@ def test_scheduling_reads_a_value_once_across_the_stores_that_share_it(monkeypat
   stores = tuple(r.store(result, r.const(i), value, ()) for i in range(40))
   schedule(r.RangeGraph((source,), (result,), stores), ScheduleTarget(vector_width=4), names=NameScope(("x", "y")))
   assert visits <= 8 * len(sort(stores))
+  assert lane_checks == 0
 
 
 def test_a_dot_inside_a_reduction_runs_once_per_point(isolated_cache):

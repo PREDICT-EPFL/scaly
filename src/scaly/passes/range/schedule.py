@@ -671,7 +671,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           frozen.update(loops & ranges(r.args[0]))
     if not active:
       for n in stores:
-        if not eligible(n.args[2]):
+        if len(n.args) == 3 or not eligible(n.args[2]):
           continue
         if n.args[2].op == RangeOp.INDEX:
           source = n.args[2].args[0]
