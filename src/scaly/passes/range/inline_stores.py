@@ -10,7 +10,7 @@ from functools import cache
 from ...ad.rules import ELEMENTWISE
 from ...ir.program import ProgramOp
 from ...ir.range import CONTROL, RangeGraph, RangeNode, RangeOp, alu, domain_of, is_update, length, map_subgraphs, toposort
-from .symbolic import affine_box, box_coords, buffer_of, ranges, scalar_args, simplify, statement_order, substitute
+from .symbolic import affine_box, box_coords, buffer_of, is_const, ranges, replace_ranges, scalar_args, simplify, statement_order, substitute
 
 _EXPENSIVE = frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
 _MEMORY_COST = 4
@@ -34,7 +34,10 @@ def read_store(store: RangeNode, position: RangeNode, memo: dict[RangeNode, Rang
     box = affine_box(written, loops)
     assert box is not None
     coords = box_coords(box, position, memo)
-    moved = substitute(body, coords, memo=memo)
+    constant_read = is_const(position)
+    if constant_read:
+      coords = {axis: simplify(coord, memo) for axis, coord in coords.items()}
+    moved = simplify(replace_ranges(body, coords, prune_selects=constant_read), memo)
     if value is None:
       value = moved
     else:
@@ -153,7 +156,7 @@ def inline_stores(stores: RangeGraph) -> RangeGraph:
               and (cost <= free or cost * extra < _MEMORY_COST * stored)
               for _, read, _ in reads
             )
-        if can and not any(late(consumer, read_store(result, read.args[1], memo)) for consumer, read, _ in reads):
+        if can and (not overwritten or not any(late(consumer, read_store(result, read.args[1], memo)) for consumer, read, _ in reads)):
           eligible.add(node)
       elif node.op == RangeOp.INDEX and node.args[0] in eligible:
         result = read_store(args[0], args[1], memo)

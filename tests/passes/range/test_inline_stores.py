@@ -166,6 +166,47 @@ def test_a_guarded_read_still_clamps_an_untrusted_position() -> None:
   np.testing.assert_array_equal(evaluate(rewritten.args[2], {output: np.arange(4)}), [-7.0, 0.5, 2.5, -7.0])
 
 
+def test_constant_reads_of_a_concatenation_skip_inactive_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
+  size = 40
+  visits = 0
+  rebuild = symbolic.rebuild
+
+  def counted(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
+    nonlocal visits
+    visits += node.op == ProgramOp.SELECT
+    return rebuild(node, args)
+
+  monkeypatch.setattr(symbolic, "rebuild", counted)
+
+  @sc.function
+  def gradient(x: Annotated[sc.VectorXd, size]):
+    joined = sc.concat([x[i : i + 1].sin() for i in range(size)])
+    return sc.gradient(sc.sumsqr(joined), x)
+
+  x = np.linspace(-1.0, 1.0, size)
+  np.testing.assert_allclose(gradient(x), 2 * np.sin(x) * np.cos(x))
+  assert visits < size * 10
+
+
+def test_reversed_and_repeated_reads_of_masked_concat_pieces() -> None:
+  size = 16
+  weights = np.arange(1, size + 3, dtype=np.float64)
+
+  @sc.function
+  def gradient(x: Annotated[sc.VectorXd, size]):
+    pieces = [x[i : i + 2] for i in range(0, size, 2)]
+    masked = [sc.where(piece > 0, piece.sin(), piece) for piece in pieces]
+    joined = sc.concat([masked[0], x[:0], *masked[1:], x[:0]])
+    picked = sc.concat([joined[::-1], joined[2:3], joined[2:3]])
+    return sc.gradient((picked * picked * weights).sum(), x)
+
+  x = np.linspace(-1.0, 1.0, size)
+  factors = weights[:size][::-1].copy()
+  factors[2] += weights[size:].sum()
+  expected = factors * np.where(x > 0, 2 * np.sin(x) * np.cos(x), 2 * x)
+  np.testing.assert_allclose(gradient(x), expected)
+
+
 def _tree_size(depth: int, different_coords: bool) -> int:
   """Nodes of the lowered program for a chain where every level reads the previous value twice,
   counting a shared subtree once per occurrence, as the rendered C repeats it."""
