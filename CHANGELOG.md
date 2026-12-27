@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+A `.scalar()` hint that cannot be followed everywhere now raises a `UserWarning` that names the
+operations left as loops.
+
 `sc.SparseTensor` declares sparse inputs and results. Marking a tuple
 with `sc.CStruct` adds a grouped entry to the exported C header while keeping
 the flat entries available.
