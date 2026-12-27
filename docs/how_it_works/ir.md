@@ -258,8 +258,8 @@ and column `%r1`. The second store writes `%out` at every point of the two
 ranges after `over`. It reads the three sines through `%1`, the first store,
 at the column index alone. A store is the value of its buffer after the write,
 which is why a read names a store and not a buffer. The callback's `name` is
-`rangeify`, `inline_stores`, `fuse`, `scalarize` or `schedule`, the step that
-has just run. [Lowering and optimization](lowering.md) describes them.
+`rangeify`, `inline_stores`, `stages`, `fuse`, `scalarize` or `schedule`, the
+step that has just run. [Lowering and optimization](lowering.md) describes them.
 
 ### Range operations
 

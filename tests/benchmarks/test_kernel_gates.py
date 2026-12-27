@@ -110,14 +110,24 @@ def test_npmpc_lagrangian_hessian_source_is_independent_of_horizon_and_width(tmp
   assert wide.source_lines < 1.2 * small.source_lines
 
 
-def test_chain_hessian_workspace_reads_its_transposed_blocks_in_place(tmp_path: Path) -> None:
-  # The stacked stage Hessians are scattered into the dense assembly through a transpose; read in
-  # place, that transpose holds no copy (109,944 doubles before #69, 66,744 after).
-  assert _build(tmp_path, "chain/hess/scaly", 5).workspace_bytes < 8 * 100_000
+@pytest.mark.parametrize(("case", "size"), [("race_cars/hess/scaly", 400), *(("chain/hess/scaly", size) for size in (3, 5, 9))])
+def test_a_lagrangian_hessian_needs_no_workspace(case: str, size: int) -> None:
+  program = lower_function(as_concrete(registry.CASES[case].build(size)), vector_width=4)
+  assert main_proc(program).attrs["sz_w"] == 0
 
 
-def test_race_cars_lagrangian_hessian_needs_no_workspace(tmp_path: Path) -> None:
-  assert _build(tmp_path, "race_cars/hess/scaly", 5).workspace_bytes == 0
+def test_race_cars_hessian_scratch_is_the_same_at_every_horizon() -> None:
+  scratch = []
+  for horizon in (40, 80):
+    program = lower_function(as_concrete(registry.CASES["race_cars/hess/scaly"].build(horizon)), vector_width=4)
+    buffers = [n for n in walk_program(main_proc(program)) if n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private"]
+    scratch.append(sorted(int(np.prod(n.attrs["shape"])) for n in buffers))
+  assert scratch[0] == scratch[1]
+
+
+def test_chain_jacobian_needs_no_buffer() -> None:
+  program = lower_function(as_concrete(registry.CASES["chain/jac/scaly"].build(3)), vector_width=4)
+  assert not [n for n in walk_program(main_proc(program)) if n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private"]
 
 
 def test_chain_hessian_assembly_forms_no_dense_buffer(tmp_path: Path) -> None:

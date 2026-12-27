@@ -19,6 +19,7 @@ function and on the functions it calls:
 | `rangeify` | Turns the expressions into range stores, and decides which values are stored and at which entries |
 | `split_stores` | [Splits a store](#sums-of-scattered-pieces) where the rule that gives its entries changes |
 | `inline_stores` | Puts a stored value back into its readers when recomputing it costs less than storing and reloading it |
+| `stages` | [Lines up mapped loops](#loops-over-different-stages) that run over different stages of one horizon |
 | `fuse` | [Moves work into the loop](#work-around-a-loop) whose stages it reads or feeds, then splits and inlines again |
 | `scalarize` | Writes out small ranges and short fixed-length loops as scalar stores, and drops the stores of entries nobody reads |
 | `schedule` | Chooses the ranges to vectorize and arranges the others for the C compiler |
@@ -459,6 +460,25 @@ One temporary of three elements is left. The values of a stage are used while
 they are still in the processor's cache, which matters most on a long horizon.
 The same happens around an `sc.scan`. A computation that reads the stages in
 another order, such as a reversal of the horizon, stays outside the loop.
+
+## Loops over different stages
+
+The mapped functions of an optimal control problem rarely cover the same
+stages. With a horizon of N steps, the cost may run over stages 0 to N, the
+dynamics over 0 to N - 1 and the bounds over 1 to N, while their second
+derivatives add up in the same entries of one Hessian.
+
+The `stages` step cuts such loops where another one starts or ends, and joins
+those that cover the same stages and fill the same entries. The stages that all
+of them share become one loop, which computes every term of a stage, adds them
+and writes the sum into the packed Hessian. The first and the last stage are
+written beside it. These stages then need no temporary array that grows with the
+horizon.
+
+Scaly keeps a loop whole, with an array for all of its stages, when the stages
+are read out of order. It also does so when a second mapped function reads the
+results after they were scaled differently at different stages. This can happen
+when the first stage has weights of its own in the cost.
 
 ## Work under a condition
 

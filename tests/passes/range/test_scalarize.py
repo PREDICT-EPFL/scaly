@@ -22,6 +22,7 @@ from scaly.utils.names import NameScope
 from tests.linalg.test_sparse import _pattern, _symmetric, _values
 from tests.linalg.test_sparse_unrolled import _results, _routine, _stage_matrix
 from tests.linalg.test_symbolic import _banded
+from tests.passes.range.counting import executed
 
 
 def test_an_empty_unroll_store_stays_an_empty_write() -> None:
@@ -211,7 +212,7 @@ def test_scalarize_leaves_only_rolled_ranges_for_schedule() -> None:
 
   seen = {}
   lower_function(run, vector_width=4, observe_range=seen.__setitem__)
-  assert list(seen) == ["rangeify", "inline_stores", "fuse", "scalarize", "schedule"]
+  assert list(seen) == ["rangeify", "inline_stores", "stages", "fuse", "scalarize", "schedule"]
   for name in ("scalarize", "schedule"):
     verify_range(r.RangeGraph((), (), tuple(seen[name])), spec_expanded)
     assert not any(n.op == r.RangeOp.CARRIED_LOOP for n in r.toposort(seen[name]))
@@ -697,3 +698,20 @@ def test_sparse_stage_substitutions_stay_straight_line_at_every_horizon(isolated
     assert not np.asarray(statuses).any()
   assert len(bodies) == 1
   assert max(sizes) - min(sizes) < 0.02 * min(sizes)
+
+
+def test_a_small_batch_inside_a_stage_is_written_out() -> None:
+  """The distances to a few obstacles are a batch of small products, which must not keep the loops of a stage as a horizon would."""
+  stages, obstacles = 20, 4
+
+  @sc.function
+  def stage(x: Annotated[sc.VectorXd, 4], u: Annotated[sc.VectorXd, 2], P: Annotated[sc.MatrixXd, (obstacles, 2)]):
+    d = x[:2][None, :] - P
+    return sc.concat([(d * d).sum(axis=1).sqrt(), x * x[2].cos() + u.sum()])
+
+  @sc.function
+  def rows(X: Annotated[sc.MatrixXd, (stages, 4)], U: Annotated[sc.MatrixXd, (stages, 2)], P: Annotated[sc.MatrixXd, (obstacles, 2)]):
+    return sc.vmap(stage, stages)(X, U, sc.broadcast(P)).ravel()
+
+  counts = executed(lower_function(rows.factory("rows_jac", ["X", "U", "P"], [sc.factory.SpJac("rows", "X")]), vector_width=1))
+  assert sum(counts[op] for op in (ProgramOp.MUL, ProgramOp.ADD, ProgramOp.SUB, ProgramOp.DIV)) <= 50 * stages

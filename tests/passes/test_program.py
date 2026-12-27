@@ -558,15 +558,10 @@ def test_hoist_names_each_invariant_position_set_of_one_callee() -> None:
     return first + second
 
   body = _main_body(fn)
-  first, second = [s for s in body if s.op == ProgramOp.FOR][:2]
-  hoisted = [
-    sum(n.op == ProgramOp.EXP for s in part for n in walk_program(s))
-    for part in (body[: body.index(first)], body[body.index(first) + 1 : body.index(second)])
-  ]
-  assert sorted(hoisted) == [3, 9]  # either map may run first
-  for loop, operand in zip((first, second), ("z", "weights") if hoisted == [9, 3] else ("weights", "z"), strict=True):
-    exps = [n for n in walk_program(loop) if n.op == ProgramOp.EXP]
-    assert exps and all(n.args[0].args[0].attrs["buffer"] == operand for n in exps)
+  # Both maps write the same rows, so one loop runs them, after the 3 and 9 exponentials that no step changes.
+  (loop,) = [s for s in body if any(n.op == ProgramOp.SIN for n in walk_program(s))]
+  assert sum(n.op == ProgramOp.EXP for s in body[: body.index(loop)] for n in walk_program(s)) == 12
+  assert {n.args[0].args[0].attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.EXP} == {"z", "weights"}
   zv, wv = np.random.default_rng(5).normal(size=12), np.random.default_rng(6).normal(size=36)
   ew, ex = np.exp(wv.reshape(4, 3, 3)), np.exp(zv.reshape(4, 3))
   expected = np.sin(ew[0] @ ex.T).T + np.sin(np.einsum("sij,j->si", ew, ex[0]))

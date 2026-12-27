@@ -20,7 +20,7 @@ _scratch = sc.extern(sc.CLibrary("scratch"), "scratch", inputs=(Annotated[sc.Vec
 _host = sc.Function.build(lambda x: _scratch(x), (Annotated[sc.Vector2d, "x"],), name="host")
 _twice = sc.Function.build(lambda x: (_square(x) + _square(x.cos())).block(), (Annotated[sc.Expr[np.ndarray], (8, 8), "x"],), name="twice")
 
-_RANGE_PASSES = ["rangeify", "inline_stores", "fuse", "scalarize", "schedule"]
+_RANGE_PASSES = ["rangeify", "inline_stores", "stages", "fuse", "scalarize", "schedule"]
 _PROGRAM_PASSES = [
   "prune_procedures",
   "merge_procedures",

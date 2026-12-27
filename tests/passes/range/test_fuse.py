@@ -11,7 +11,8 @@ import scaly as sc
 from scaly.codegen.aot import lower_function
 from scaly.ir.program import ProgramOp
 from scaly.ir.range import Dense, RangeOp, alu, const, index, param, range_, store, toposort
-from scaly.passes.range.symbolic import simplify
+from scaly.passes.range.fuse import row_tables
+from scaly.passes.range.symbolic import evaluate, simplify
 
 
 @sc.function
@@ -62,6 +63,23 @@ def test_what_reads_the_rows_of_a_scan_joins_its_body(reverse: bool) -> None:
   np.testing.assert_allclose(got[0], clipped, rtol=1e-12)
   np.testing.assert_allclose(got[1], g + rows - clipped, rtol=1e-12)
   assert _results(run) == [3]  # the carry and the two readers, not the rows between them
+
+
+def test_what_reads_the_start_and_the_rows_of_a_scan_joins_its_body() -> None:
+  @sc.function
+  def run(c0: sc.Vector3d, u: Annotated[sc.MatrixXd, (40, 3)], g: Annotated[sc.MatrixXd, (41, 3)]):
+    _, (rows,) = _scan(c0, u, 40)
+    total = sc.concat([c0.reshape((1, 3)), rows]) + g
+    clipped = sc.minimum(sc.maximum(total, -0.4), 0.4)
+    return sc.tup(clipped, total - clipped)
+
+  c0, u, _ = _inputs(40)
+  g = np.linspace(-1.0, 1.0, 123).reshape(41, 3)
+  total = np.concatenate([c0[None], _rows(c0, u)[0]]) + g
+  got = run(c0, u, g)
+  np.testing.assert_allclose(got[0], np.clip(total, -0.4, 0.4), rtol=1e-12)
+  np.testing.assert_allclose(got[1], total - np.clip(total, -0.4, 0.4), rtol=1e-12, atol=1e-15)
+  assert _results(run) == [3]  # the carry and the two readers, not the sum between them
 
 
 def test_a_row_that_reads_its_neighbour_stays_outside() -> None:
@@ -232,3 +250,10 @@ def test_simplifying_a_read_leaves_the_store_it_reads_alone() -> None:
   source = store(param("s", 7, sc.dtypes.float64, "private"), alu(ProgramOp.ADD, k, const(0)), const(1.0, sc.dtypes.float64), (k,))
   read = simplify(index(source, alu(ProgramOp.ADD, k, const(0))))
   assert read.args == (source, k)
+
+
+@pytest.mark.parametrize(("start", "quotient", "rest"), [(-2, [0, 0], [-2, -1]), (-(2**63), [-(2**61), 1 - 2**61], [0, -3])])
+def test_row_tables_divide_a_negative_position_as_c_does(start, quotient, rest) -> None:
+  k = range_(0, Dense(2))
+  for op, expected in ((ProgramOp.DIV, quotient), (ProgramOp.MOD, rest)):
+    np.testing.assert_array_equal(evaluate(row_tables(alu(op, k + start, const(4)), k), {k: np.arange(2)}), expected)
