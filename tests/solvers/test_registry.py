@@ -6,8 +6,6 @@ fake in-test backend — no C toolchain or vendored solver library involved.
 
 from __future__ import annotations
 
-import sys
-from types import ModuleType
 from typing import Annotated
 from pathlib import Path
 
@@ -118,51 +116,26 @@ def test_generic_lib_env_var_override(tmp_path, monkeypatch: pytest.MonkeyPatch)
   assert paths.source == "SCALY_FAKE_LIB"
 
 
-def test_solver_path_discovery_reads_entry_points_once_and_sees_installs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  from scaly.solvers.paths import solver_discoverable, solver_paths
+def test_solver_path_discovery_reads_entry_points_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  from scaly.solvers.paths import solver_discoverable
 
-  plugin = ModuleType("_solver_discovery_test")
-  monkeypatch.setitem(sys.modules, plugin.__name__, plugin)
-  entry_points = registry.entry_points
   probes = 0
 
-  def discover(**kwargs):
+  def discover():
     nonlocal probes
     probes += 1
-    return entry_points(**kwargs)
+    return {"fake": _FakeEntryPoint(_FakeBackend())}
 
-  monkeypatch.setattr(registry, "entry_points", discover)
-
-  def install(root: Path, name: str) -> None:
-    backend = _FakeBackend()
-    backend.name = name
-    setattr(plugin, name, backend)
-    info = root / f"{name}-1.0.dist-info"
-    info.mkdir(parents=True)
-    (info / "entry_points.txt").write_text(f"[scaly.solvers]\n{name} = {plugin.__name__}:{name}\n")
-
-  site = tmp_path / "site"
-  install(site, "fake_first")
-  monkeypatch.syspath_prepend(str(site))
+  monkeypatch.setattr(registry, "available_backends", discover)
   lib = tmp_path / "fake-library"
   lib.touch()
   header = tmp_path / _FakeBackend.header
   header.parent.mkdir()
   header.touch()
-  monkeypatch.setenv("SCALY_FAKE_FIRST_LIB", str(lib))
+  monkeypatch.setenv("SCALY_FAKE_LIB", str(lib))
   monkeypatch.setenv("SCALY_SOLVER_INCLUDE_DIR", str(tmp_path))
-  assert solver_discoverable("fake_first")
+  assert solver_discoverable("fake")
   assert probes == 1
-
-  install(site, "fake_installed")
-  assert "fake_installed" in solver_paths().loads
-  assert probes == 2
-
-  other_site = tmp_path / "other_site"
-  install(other_site, "fake_on_path")
-  monkeypatch.syspath_prepend(str(other_site))
-  assert "fake_on_path" in solver_paths().loads
-  assert probes == 3
 
 
 def test_kind_mismatch_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

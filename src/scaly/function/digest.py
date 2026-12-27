@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+from functools import cache
 import hashlib
 import importlib.util
 import os
@@ -180,12 +181,10 @@ def graph_digest(fun: ConcreteFunction) -> str | None:
   walk from ``fun`` meets it, since rendering tells one Function called twice from two equal ones.
   Memoized per Function, which is immutable. None when the graph holds a value the digest cannot
   encode."""
-  key = _graph_key(fun)
-  return None if key is None else key[0]
+  return key[0] if (key := _graph_key(fun)) is not None else None
 
 
 def _graph_key(fun: ConcreteFunction) -> tuple[str, bool] | None:
-  """The graph digest and whether rendering reaches a solver plugin."""
   if fun not in _DIGESTS:
     numbers: dict[int, int] = {}
     reached: list[tuple[bytes, tuple[ConcreteFunction, ...]]] = []
@@ -291,6 +290,7 @@ def _source_stat(path: str, stat: os.stat_result, *, follow_symlinks: bool = Tru
     _close_handle(handle)
 
 
+@cache
 def _packages(include_plugins: bool) -> tuple[tuple[str, tuple[str, ...]], ...]:
   plugins = entry_points(group="scaly.solvers") if include_plugins else ()
   found = []

@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -84,6 +85,7 @@ def test_a_process_with_another_hash_seed_loads_the_library_without_lowering(tmp
 
 
 def test_plain_function_index_skips_solver_plugin_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+  digest._packages.cache_clear()
   calls = 0
   discover = digest.entry_points
 
@@ -299,9 +301,16 @@ def test_nested_solver_index_includes_plugin_source(monkeypatch: pytest.MonkeyPa
   def composed(target: sc.Vector3d):
     return sc.sumsqr(solve(target)[0])
 
+  digest._packages.cache_clear()
+  discover = Mock(wraps=digest.entry_points)
+  monkeypatch.setattr(digest, "entry_points", discover)
   fun = as_concrete(composed)
   solver_key = _index_key(fun)
   assert solver_key is not None
+  discover.assert_called_once_with(group="scaly.solvers")
+  discover.reset_mock()
+  assert _index_key(fun) == solver_key
+  discover.assert_not_called()
   scan = digest._scan
 
   def install_edit(root, sink, mark):
