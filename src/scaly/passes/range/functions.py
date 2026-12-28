@@ -26,9 +26,9 @@ class PassWork:
 
   ``function`` gives the allocated symbol or a report label for a body created during lowering.
 
-  ``input_nodes`` counts distinct nodes reachable from the phase's results at entry.
-  ``result_nodes`` sums the reachable count for each result separately. ``visits`` counts nodes
-  processed by the phase, including newly visited replacements. ``revisits`` is the part of
+  At phase entry, ``input_nodes`` counts the distinct nodes reachable from all results and
+  ``result_nodes`` sums the reachable count for each result separately.
+  ``visits`` counts nodes processed by the phase, including newly visited replacements. ``revisits`` is the part of
   that total spent processing the same node again in another walk of this phase.
   ``matcher_attempts`` counts candidate rules tested. ``rewrites`` counts replacements accepted
   by the matcher or nodes merged by common-subexpression elimination.

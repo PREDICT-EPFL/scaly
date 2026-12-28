@@ -122,7 +122,10 @@ class Report:
         for w in self.work
       ]
       tables.append(
-        _table(("pass", "function", "phase", "round", "input nodes", "result nodes", "visits", "revisits", "matcher attempts", "rewrites"), rows)
+        _table(
+          ("pass", "function", "phase", "round", "distinct nodes", "nodes summed per result", "visits", "revisits", "matcher attempts", "rewrites"),
+          rows,
+        )
       )
     shared = len(self.source.encode()) - sum(pr.c_bytes for pr in self.procedures)
     counts = [
@@ -297,7 +300,7 @@ def main(argv: list[str] | None = None) -> None:
   parser.add_argument("--vector-width", choices=("auto", "1", "2", "4", "8"), default="auto")
   parser.add_argument("--reciprocal", action="store_true", help="allow reciprocal multiplication, including changed rounding and overflow")
   parser.add_argument("--frame-budget", type=int, default=65536, help="estimated frame budget in bytes; zero spills all buffers")
-  parser.add_argument("--work-counts", action="store_true", help="show deterministic normalization counts in place of pass times")
+  parser.add_argument("--work-counts", action="store_true", help="show deterministic normalization counts in the summary in place of pass times")
   shown = parser.add_mutually_exclusive_group()
   shown.add_argument("--listing", metavar="STAGE", help="print the IR after STAGE instead of the summary")
   shown.add_argument("--diff", nargs=2, metavar=("BEFORE", "AFTER"), help="print how the IR changes from BEFORE to AFTER instead of the summary")

@@ -41,19 +41,21 @@ solvers, appear in the tree with the workspace they ask for.
 passes `rangeify`, `inline_stores`, `stages`, `fuse`, `scalarize` and `schedule`, then `lowered`
 and the program passes, and finally `c`. The [IR page](../how_it_works/ir.md) describes the three listings.
 
-Set `work_counts=True` to see how much work normalization does for each function it reaches.
+Set `work_counts=True` to see how much work normalization does while lowering the inspected module.
 
 ```python
 report = inspect_function(scaled, vector_width=4, work_counts=True)
 print(report.summary())
 ```
 
-Each row covers one phase of one round. The input node count follows all the results together.
-The result node count follows each result separately, so a shared node can appear in several
-results. Visits count the nodes the phase processes, including nodes introduced by replacements.
+Each row covers one phase of one round. Both graph sizes describe the expressions entering the
+phase. The distinct input node count follows all results together. The count summed per result
+follows each result separately, so a shared node can appear in several results. Visits count the
+nodes the phase processes, including nodes introduced by replacements.
 Revisits count repeated processing across walks of that phase. Matcher attempts count the rules
 tested, and rewrites count accepted replacements or merged subexpressions. Each callee has one set
-of rows even when several call sites use it.
+of rows even when several call sites use it. When lowering merges mapped bodies, it gives the
+new body a separate label in the report.
 
 Work counts take the place of timings in this run. Use the default mode for pass times and
 measure peak memory on a normal compilation. Inspection holds the stage snapshots in memory.

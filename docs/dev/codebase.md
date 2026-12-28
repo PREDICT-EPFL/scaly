@@ -114,7 +114,7 @@ src/scaly/
     sparse.py            sparse Cholesky and LDL^T and their solves, loops over the symbolic analysis' tables
     symbolic.py          orderings, elimination tree and the pattern of L for sparse factorizations, from a pattern alone
 
-  inspect.py             the text compiler report: pass times, the IR after each pass, per-procedure counts
+  inspect.py             the text compiler report: pass times or work counts, intermediate stages, per-procedure counts
 
   viz/
     graph.py             graph JSON, colors and labels; presentation, not compiler text
