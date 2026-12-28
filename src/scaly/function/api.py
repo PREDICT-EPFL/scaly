@@ -614,17 +614,22 @@ def custom_derivative[P, R](
     raise TypeError("custom_derivative needs at least one of jvp, fwd and bwd, or sparsity")
   if not isinstance(fn, Function | ConcreteFunction):
     raise TypeError("sc.custom_derivative needs a Function; wrap an extern call in a Function first")
+  return _custom_derivative(fn, jvp=jvp, fwd=fwd, bwd=bwd, tangent=tangent, sparsity=sparsity)
+
+
+def _custom_derivative[P, R](fn: Function[P, R] | ConcreteFunction[P, R], **rules: Any) -> Function[P, R]:
   source = Function._from_instance(fn) if isinstance(fn, ConcreteFunction) else fn
-  return lift(source, source.inputs, source.outputs, lambda concrete: _with_rules(concrete, jvp, fwd, bwd, tangent, sparsity), name=source.name)
+  return lift(source, source.inputs, source.outputs, lambda concrete: _with_rules(concrete, **rules), name=source.name)
 
 
 def _with_rules(
   concrete: ConcreteFunction[Any, Any],
-  jvp: _Rule | None,
-  fwd: _Rule | None,
-  bwd: _Rule | None,
-  tangent: _Rule | None,
-  sparsity: Callable[[str, str, tuple[int, int]], SparsityPattern | np.ndarray] | None,
+  jvp: _Rule | None = None,
+  fwd: _Rule | None = None,
+  bwd: _Rule | None = None,
+  tangent: _Rule | None = None,
+  sparsity: _Sparsity | None = None,
+  residual_tangent_outputs: tuple[int | None, ...] = (),
 ) -> ConcreteFunction[Any, Any]:
   def bind(rule: _Rule, skeleton: tuple[Any, ...], label: str) -> ConcreteFunction[Any, Any]:
     return (Function._from_instance(rule) if isinstance(rule, ConcreteFunction) else rule)._bind(skeleton, f"{concrete.name}: {label} rule")
@@ -660,7 +665,12 @@ def _with_rules(
       tuple(_declared_pattern(sparsity(of, wrt, (out.size, inp.size)), (out.size, inp.size), of, wrt) for wrt, inp in concrete.input_map().items())
       for of, out in concrete.output_map().items()
     )
-  return concrete._replace(outputs=outputs, rules=CustomRules(jvp_rule, bwd_rule, residuals, blocks, tangent_rule))
+  forward_results = ()
+  if residual_tangent_outputs:
+    assert all(i is None or 0 <= i < len(outputs) and residual is outputs[i] for residual, i in zip(residuals, residual_tangent_outputs, strict=True))
+    n = len(outputs)
+    forward_results = (*range(n), *(n + j if i is None else i for j, i in enumerate(residual_tangent_outputs)))
+  return concrete._replace(outputs=outputs, rules=CustomRules(jvp_rule, bwd_rule, residuals, blocks, tangent_rule, forward_results))
 
 
 def _declared_pattern(value: SparsityPattern | np.ndarray, shape: tuple[int, int], of: str, wrt: str) -> SparsityPattern:

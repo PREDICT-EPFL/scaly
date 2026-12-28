@@ -139,10 +139,9 @@ def test_a_jacobian_with_several_seeds_factors_once(assume, loop) -> None:
   def cost(K: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]) -> Annotated[sc.Scalar64, "c"]:
     return _cost(linalg.solve(K, b, assume=assume)[0])
 
-  # The Hessian differentiates the residuals through the factorization's own forward rule, which
-  # reads the factor of its call. The forward helpers of the two residual results recompute the
-  # call they differentiate (#90), which makes three, whatever the number of seeds.
-  assert _runs(sc.hessian(cost, "c", "K"), loop) == 3
+  # The saved solution shares the output's tangent, which reads the saved factor. The helper for
+  # the factor's own tangent still computes it once more, whatever the number of seeds.
+  assert _runs(sc.hessian(cost, "c", "K"), loop) == 2
   rng = np.random.default_rng(21)
   k, b = _spd(rng) + (rng.normal(size=(N, N)) if assume == "gen" else 0.0), rng.normal(size=N)
   dense = _symmetric(k) if assume != "gen" else k

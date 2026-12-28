@@ -96,9 +96,9 @@ def solve_triangular(T: Any, b: Any, *, lower: bool, trans: bool = False, unit_d
   ``x`` stay dense. Each substitution is one loop over the columns of the triangle read, whose
   work follows its stored entries. A diagonal entry that is not stored reads as zero.
 
-  The result is differentiable in ``T`` and ``b``. The reverse derivative is one solve with the
-  transposed matrix, and the forward derivative follows the substitution. A sparse ``T``'s
-  derivative is on its stored entries that the solve reads.
+  The result is differentiable in ``T`` and ``b``. The reverse derivative uses a transposed solve.
+  The dense forward derivative solves again with a right-hand side formed from the saved solution.
+  For sparse ``T``, differentiation follows substitution over the stored entries.
   """
   if _is_scipy_sparse(T):
     T = as_expr(T)

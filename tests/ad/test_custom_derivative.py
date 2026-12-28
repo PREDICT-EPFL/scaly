@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import scaly as sc
-from scaly.ad import finite_difference
+from scaly.ad import calls, finite_difference
 from scaly.codegen import render_c_source
 from scaly.function.model import as_concrete
 from scaly.ir.expr import is_map, ExprOp, topo
@@ -395,6 +395,41 @@ def test_a_tangent_rule_replaces_the_forward_derivative() -> None:
   )
 
 
+def test_only_designated_residuals_share_the_output_tangent() -> None:
+  from scaly.ad.helpers import HelperKey, helper_name
+  from scaly.function.api import _custom_derivative
+
+  @sc.function(bare=True)
+  def keep_square(x):
+    y = x * x
+    return y, y
+
+  @sc.function(bare=True)
+  def backward(y, weight):
+    return y * weight
+
+  ruled_square = sc.custom_derivative(square, fwd=keep_square, bwd=backward, tangent=square_tangent)
+  shared_square = _custom_derivative(square, fwd=keep_square, bwd=backward, tangent=square_tangent, residual_tangent_outputs=(0,))
+
+  x = sc.sym("x", 3)
+  names = []
+  for fn, pattern in [(ruled_square, np.eye(3, dtype=bool)), (shared_square, np.ones((3, 3), dtype=bool))]:
+    callee = as_concrete(fn)
+    _, saved = callee._call((x,))
+    np.testing.assert_array_equal(sc.jacobian_sparsity(saved, x).to_mask(), pattern)
+    key = HelperKey.of(callee, "forward", (0, 1), (0,), nseed=1, n_carry=1)
+    names.append(helper_name(callee, key))
+  assert names[0] != names[1]
+
+  @sc.function
+  def curvature(x: sc.Vector3d):
+    return sc.hessian(ruled_square(x).sum(), x), sc.hessian(shared_square(x).sum(), x)
+
+  own, shared = curvature(POINT)
+  np.testing.assert_allclose(own, np.diag(2.0 * POINT), rtol=1e-15)
+  np.testing.assert_allclose(shared, np.diag(3.0 * POINT**2), rtol=1e-15)
+
+
 def test_a_tangent_rule_matches_the_body_at_first_and_second_order() -> None:
   x, p = _wave_point(9)
   rng = np.random.default_rng(109)
@@ -440,7 +475,7 @@ def test_several_seeds_read_the_residuals_of_one_invocation() -> None:
   assert rules is not None and rules.tangent is not None
   invocations = {(g.name, node.args) for g in _reached(jac) for node in topo(g.results) if node.op == ExprOp.CALL and node.attrs["callee"] is callee}
   assert len(invocations) == 1
-  maps = [node for g in _reached(jac) for node in topo(g.results) if is_map(node) and node.attrs["callee"] is rules.tangent]
+  maps = [node for g in _reached(jac) for node in topo(g.results) if is_map(node) and node.attrs["callee"].name == rules.tangent.name]
   # One map over the three seeds for each output the product reads.
   assert [node.attrs["length"] for node in maps] == [3, 3]
   x, p = _wave_point(10)
@@ -501,10 +536,37 @@ def test_a_carried_scan_reads_the_residuals_of_its_own_step() -> None:
   np.testing.assert_allclose(twice(np.array(0.7)), 3.0 * 0.7**2 * 3.0 * 0.7, rtol=1e-15)
 
 
+def test_one_mapped_direction_skips_local_coloring(monkeypatch) -> None:
+  def unexpected_coloring(*args):
+    pytest.fail("a single direction cannot benefit from local coloring")
+
+  monkeypatch.setattr(calls, "_callee_mask", unexpected_coloring)
+
+  @sc.function
+  def square_entry(x: sc.Scalar64):
+    return x * x
+
+  @sc.function
+  def direction(x: sc.Vector3d, v: sc.Vector3d):
+    return sc.jvp(sc.vmap(square_entry, 3)(x), x, v)
+
+  np.testing.assert_allclose(direction(POINT, POINT), 2.0 * POINT**2, rtol=1e-14)
+
+
 def test_a_mapped_residual_belongs_to_the_mapped_invocation() -> None:
   """The residual read for the forward rule keeps every attribute of the map, ``max_trajectory``
   included, so lowering sees the outputs and residuals of one map."""
-  step = _ruled_square_with_input("x")
+
+  @sc.function
+  def square_entry(x: sc.Scalar64):
+    return x * x
+
+  @sc.function(bare=True)
+  def keep_square(x):
+    y = x * x
+    return y, y
+
+  step = sc.custom_derivative(square_entry, fwd=keep_square, tangent=square_tangent)
 
   @sc.function
   def stages(x: sc.Vector2d):
@@ -516,7 +578,7 @@ def test_a_mapped_residual_belongs_to_the_mapped_invocation() -> None:
   assert sorted(node.attrs["output"] for node in loops) == [0, 1]
   assert len({(node.args, tuple(sorted((k, repr(v)) for k, v in node.attrs.items() if k != "output"))) for node in loops}) == 1
   y, jac = stages(np.array([2.0, 3.0]))
-  np.testing.assert_allclose(jac, np.diag(3.0 * np.array([2.0, 3.0])), rtol=1e-15)
+  np.testing.assert_allclose(jac, np.diag(3.0 * y), rtol=1e-15)
 
 
 # --- a mapped callee with a reverse rule (ported from devrush's tests/core/ad/test_vmap.py) ------
