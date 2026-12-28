@@ -140,11 +140,13 @@ def declared_idents(fun: ConcreteFunction, *, several: bool) -> set[str]:
   symbol = c_ident(fun.name)
   inputs, outputs = buffer_idents(fun)
   leaves = zip((*inputs, *outputs), (*fun.input_spec.layouts, *fun.output_spec.layouts), strict=True)
-  structs = {f"{symbol}_{c_ident(spec.struct or '')}_t" for side in (fun.input_spec, fun.output_spec) for spec in _structs(side)}
+  structs = [f"{symbol}_{c_ident(spec.struct or '')}_t" for side in (fun.input_spec, fun.output_spec) for spec in _structs(side)]
   return {
     symbol,
     *(f"{symbol}_{suffix}" for suffix in ("abi", "call", "workspace_t")),
     *((f"{symbol}_grouped", *structs) if structs else ()),
+    # A struct takes a number when another one, or a buffer, has its name.
+    *(f"{name}_{n}" for name in structs for n in range(2, len(structs) + 2)),
     *((f"{symbol}_raw",) if several else ()),
     *(f"{symbol}_{ident}_t" for ident in (*inputs, *outputs)),
     *(name for name in header_macros_of(fun) if name.startswith(f"{symbol}_")),

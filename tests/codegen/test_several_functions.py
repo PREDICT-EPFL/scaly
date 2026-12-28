@@ -267,6 +267,11 @@ def test_names_that_meet_only_in_one_module_are_refused():
   second = sc.Function.build(lambda s: s[0], (cost_scale,), Annotated[sc.Vector2d, "y"], name="update")
   with pytest.raises(ValueError, match="both declare 'update_cost_scale_t'"):
     render_c_module([first, second], name="qp")
+  # The struct of ``numbered`` is ``numbered_scale_t_2``, after the type of its output.
+  numbered = sc.Function.build(lambda s: s[0], (scale,), Annotated[sc.Vector2d, "scale"], name="numbered")
+  assert "} numbered_scale_t_2;" in render_c_module(numbered).header
+  with pytest.raises(ValueError, match="both declare 'numbered_scale_t_2'"):
+    render_c_module([numbered, sc.Function.build(lambda x: x, (sc.Vector2d,), Annotated[sc.Vector2d, "y"], name="numbered_scale_t_2")], name="qp")
   for name in ("solve_SZ_ARG", "other_raw"):
     other = sc.Function.build(lambda x: 2.0 * x, (Annotated[sc.Vector3d, name],), Annotated[sc.Vector3d, "y"], name="other")
     with pytest.raises(ValueError, match=f"'other' uses '{name}', which its module declares"):
