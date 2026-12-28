@@ -912,17 +912,26 @@ def _loop_vjp(
       for i in selected
       if i >= nc
     }
-    terms = [
-      body_cotangents(callee, i, active, lams[i] if i < nc else seeds[i], pullback)
-      for i in (*carries, *(i for i in selected if nc <= i < len(callee.results)))
-    ]
-    grads = {i: _sum_exprs(term[j] for term in terms) if terms else zeros_like(callee.inputs[i]) for j, i in enumerate(active)}
+    body_outputs = (*carries, *(i for i in selected if nc <= i < len(callee.results)))
+    body_seeds = tuple(lams[i] if i < nc else seeds[i] for i in body_outputs)
+    formals = tuple(callee.inputs[i] for i in active)
+    if callee.rules is None or callee.rules.bwd is None:
+      # Broadcasts start from their running cotangents, so one sweep over every result adds each contribution directly.
+      outs = (*(callee.inputs[skip + i] for i in params), *(callee.results[i] for i in body_outputs))
+      grads = dict(zip(active, pullback(outs, formals, (*sums.values(), *body_seeds)), strict=True))
+    else:
+      terms = [body_cotangents(callee, i, active, seed, pullback) for i, seed in zip(body_outputs, body_seeds, strict=True)]
+      grads = {i: _sum_exprs(term[j] for term in terms) if terms else zeros_like(callee.inputs[i]) for j, i in enumerate(active)}
+      for i in params:
+        grads[skip + i] = sums[i] + grads[skip + i]
     for i in carries:
       trajectory = len(callee.results) + 1 + i
       if trajectory in seeds:
         grads[i] = grads[i] + seeds[trajectory]
-    inputs = (*lams.values(), *sums.values(), *callee.inputs[nc:skip], *callee.inputs[:nc], *callee.inputs[skip:], *seeds.values())
-    outputs = (*[grads[i] for i in carries], *[sums[i] + grads[skip + i] for i in params], *[grads[skip + i] for i in sliced])
+    outputs = (*[grads[i] for i in carries], *[grads[skip + i] for i in (*params, *sliced)])
+    used = set(topo(outputs))
+    history = tuple(carry for carry in callee.inputs[:nc] if carry in used)
+    inputs = (*lams.values(), *sums.values(), *callee.inputs[nc:skip], *history, *callee.inputs[skip:], *seeds.values())
     cache[key] = ConcreteFunction._from_exprs(
       helper_name(callee, key), inputs, outputs, [str(x.name) for x in inputs], [f"out{i}" for i in range(len(outputs))], role="adjoint"
     )
@@ -934,10 +943,12 @@ def _loop_vjp(
   args = [cots.get(i, zeros_like(expr.args[i])) for i in carries]
   args += [zeros_like(callee.inputs[skip + i]) for i in params]
   starts, strides = [], []
-  for i in range(nc):
-    args.append(_loop_node(callee, cond, expr.args, attrs, len(callee.results) + 1 + i))
-    starts.append(0)
-    strides.append(callee.inputs[i].type.storage_size)
+  formals = set(fn.inputs)
+  for i, carry in enumerate(callee.inputs[:nc]):
+    if carry in formals:
+      args.append(_loop_node(callee, cond, expr.args, attrs, len(callee.results) + 1 + i))
+      starts.append(0)
+      strides.append(carry.type.storage_size)
   # The primal step number occupies the backward body's index formal.
   args += list(expr.args[nc : nc + len(attrs["starts"])])
   starts += list(attrs["starts"])

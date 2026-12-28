@@ -215,15 +215,18 @@ print(root_second_derivative(np.array(2.0)))
 # [[-0.08838835]]
 ```
 
-Reverse mode stores the carries entering each step, then traverses exactly those steps backwards.
+Reverse mode saves the entering values of the carries that the backward pass reads, then traverses
+exactly those steps backwards.
 A function returning both the value and its gradient runs the loop forwards once and reuses the
 stored values in its backward pass. Forward over reverse computes second derivatives through the
 same executed steps, as in `root_second_derivative` above.
 
-`max_trajectory=` limits the primal trajectory requested by reverse mode for one user loop. It counts
-stored scalar elements across
-its carries, using the static `length` or `max_iter`. For example, a four-element carry at
-`length=200` needs 800 trajectory elements. Stacked outputs do not count toward this limit. Each
+When a conditional branch gathers one entry from an array, the backward loop can still process the
+full array at each step.
+
+`max_trajectory=` sets a conservative bound on primal trajectory storage for one user loop. The check
+counts all carries and uses the static `length` or `max_iter`. For example, a four-element carry at
+`length=200` counts as 800 trajectory elements. Stacked outputs do not count toward this limit. Each
 nested loop has its own limit, so the limit does not bound the product of their storage. The
 default `None` leaves it unlimited. Exceeding a limit raises `ValueError` and names
 [`sc.custom_derivative`](../api/functions.md#custom-derivative-rules), which can supply a derivative
@@ -234,6 +237,11 @@ Forward mode propagates one direction per seeded input element through every ste
 compress those directions into a smaller Jacobian for each step. For a Jacobian with respect to a
 control sequence, seed buffers and generated constants grow with the horizon. Use reverse mode
 for scalar costs differentiated with respect to per-step inputs.
+
+A step can accumulate the gradient of a single indexed read directly into the gradient of a
+broadcast array. A `cond` branch that returns a full array gradient, or a step that combines
+several masked contributions, can still do array-sized work at each step. The work is quadratic
+when the array grows with the number of steps.
 
 The standalone [Sinkhorn example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/sinkhorn_transport.py) differentiates a regularized
 transport cost through the iterations of a `while_loop` and compares the gradient with the dual

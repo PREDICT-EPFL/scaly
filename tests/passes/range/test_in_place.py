@@ -167,7 +167,7 @@ def test_returning_the_old_carry_stacks_it_before_the_update():
   final, history = run(initial)
   np.testing.assert_array_equal(final, updated)
   np.testing.assert_array_equal(history, [initial, updated, updated])
-  assert loop_carry_storage(run) == [[4, 4]]
+  assert loop_carry_storage(run) == [[4]]
   assert loop_carry_storage(_loop(step, 4)) == [[4]]
 
 

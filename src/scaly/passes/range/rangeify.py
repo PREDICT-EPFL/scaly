@@ -17,7 +17,8 @@ so the stored order an output declares travels back to the inputs.
 from __future__ import annotations
 
 import math
-from functools import cache
+from functools import cache, cached_property
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -270,7 +271,7 @@ class _Rangeify:
       if gathered_read:
         if node.op == ExprOp.MATMUL and len(node.args) == 2 and all(len(a.shape) == 2 and a.type.pattern is None for a in node.args):
           ratio = 10
-        elif len(node.shape) == 1 and node.op in ELEMENTWISE and (stage or node in joined) and not _terms(node):
+        elif len(node.shape) == 1 and node.op in ELEMENTWISE and (stage or node in joined) and _terms(self, node) is None:
           ratio = 20
       if (stage or ratio) and (demand := self.demand(node, asked, stage, ratio, gathered_read)) is not None:
         asked, self.staged[node] = [demand], None
@@ -826,6 +827,12 @@ class _Rangeify:
       return index(staged, position)
     return self.values[node, coords]
 
+  @cached_property
+  def scatter_uses(self) -> Counter[Expr]:
+    uses = Counter(arg for node in self.fun.nodes for arg in node.args if arg.op == ExprOp.SCATTER)
+    uses.update(self.fun.outputs)
+    return uses
+
   def reader(self, node: Expr) -> Reader:
     return lambda coords: self.read(node, coords)
 
@@ -853,7 +860,7 @@ class _Rangeify:
         raise LoweringError(f"Range IR has no rule for {op.value}")
       dense = self.densify(node, coords)
       try:
-        planned = _scatter_sum(self, node, dense) if _terms(node) else rule(self, node, dense)
+        planned = _scatter_sum(self, node, dense, terms) if (terms := _terms(self, node)) is not None else rule(self, node, dense)
       except _CannotTabulate:
         # Targets too many to tabulate: each scatter pushes its sources into its target instead.
         planned = runtime_scatter(self, node, dense) if op == ExprOp.SCATTER else rule(self, node, dense)
@@ -962,24 +969,37 @@ def _stored_reduce(self: _Rangeify, node: Expr, coords: Coords, entries: np.ndar
   return [(src, unflat(position, src.type.storage_shape))], build
 
 
-def _terms(node: Expr) -> list[tuple[np.ndarray, Expr]] | None:
-  """The places and sources of the static add-scatters onto zeros that ``node`` sums, if it is such a sum.
+def _terms(self: _Rangeify, node: Expr) -> list[tuple[np.ndarray, Expr]] | Expr | None:
+  """Combine a sum of zero-based scatter terms, pulling static sources or pushing a private runtime scatter.
 
   Only a scatter that lands at most one source on each entry joins a running sum: adding it then
   adds the same terms in the same order as one scatter of all the sources does.
   """
   if node.op == ExprOp.RESHAPE:
     return None
-  terms, operands = [], []
+  terms: list[tuple[np.ndarray, Expr]] = []
+  operands = []
   while node.op == ExprOp.ADD and node.type.pattern is None and node.args[0].shape == node.args[1].shape == node.shape:
-    if (term := _scatter_onto_zeros(node.args[1])) is None or len(np.unique(term[0])) < len(term[0]):
+    base, scatter = node.args
+    term = _scatter_onto_zeros(scatter)
+    if term is None and (other := _scatter_onto_zeros(base)) is not None and isinstance(other[0], Expr):
+      base, scatter, term = scatter, base, other
+    if term is None or not _one_update_per_entry(term[0]):
       return None
-    terms.append(term)
-    operands.append(node.args[1])
-    node = node.args[0]
+    places, values = term
+    if isinstance(places, Expr):
+      if not terms and scatter.op == ExprOp.SCATTER and base.type.pattern is None and self.scatter_uses[scatter] == 1:
+        return Expr(ExprOp.SCATTER, (base, *scatter.args[1:]), node.type, attrs=dict(scatter.attrs), lowering=node.lowering)
+      return None
+    terms.append((places, values))
+    operands.append(scatter)
+    node = base
   if (first := _scatter_onto_zeros(node)) is None:
     return None
-  terms = [first, *reversed(terms)]
+  places, values = first
+  if isinstance(places, Expr):
+    return None
+  terms = [(places, values), *reversed(terms)]
   # Reshaped scatters join one sum only where a source repeats, as a stage block placed once per stage does.
   # Scatters of distinct sources add one after another, each read in its own order.
   if any(n.op == ExprOp.RESHAPE for n in (node, *operands)) and len({source for _, source in terms}) == len(terms):
@@ -1000,25 +1020,33 @@ def _carry_updates(fun: ConcreteFunction, n_carry: int) -> frozenset[Expr]:
   return frozenset(updates)
 
 
-def _scatter_onto_zeros(node: Expr) -> tuple[np.ndarray, Expr] | None:
+def _zero_base(base: Expr) -> bool:
+  return base.op == ExprOp.CONST and base.support == frozenset()
+
+
+def _one_update_per_entry(places: np.ndarray | Expr) -> bool:
+  return places.size == 1 if isinstance(places, Expr) else np.unique(places).size == places.size
+
+
+def _scatter_onto_zeros(node: Expr) -> tuple[np.ndarray | Expr, Expr] | None:
   # A dense reshape keeps every entry at its flat position, so its scatter's places are its own.
   while node.op == ExprOp.RESHAPE and node.type.pattern is None and node.args[0].type.pattern is None:
     node = node.args[0]
-  if node.op != ExprOp.SCATTER or node.attrs["combine"] != "add" or node.args[1].value is None or node.args[0].support != frozenset():
+  if node.op != ExprOp.SCATTER or node.attrs["combine"] != "add" or not _zero_base(node.args[0]):
     return None
-  return index_entries(node.shape, node.args[1].value, node.attrs["axis"]).reshape(-1), node.args[2]
+  indices, values = node.args[1:]
+  return (indices if indices.value is None else index_entries(node.shape, indices.value, node.attrs["axis"]).reshape(-1)), values
 
 
-def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
-  """A sum of static add-scatters onto zeros is one scatter of all their sources, so a target that
-  several land on reduces over them once, whichever scatter each comes from."""
-  terms = _terms(node)
-  assert terms is not None
+def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords, terms: list[tuple[np.ndarray, Expr]] | Expr) -> tuple[Reads, Build]:
+  """Push a runtime update or pull all the static sources that land at each target."""
+  if isinstance(terms, Expr):
+    return runtime_scatter(self, terms, coords)
   places = np.concatenate([place for place, _ in terms])
   pull = self.pullback(flat(coords, node.shape), places, "add", ordered=True)
   zero = const(0, node.type.dtype)
   # Where places repeat, every source adds into the zero it lands on, as NumPy's does.
-  start = None if len(np.unique(places)) == len(places) else zero
+  start = None if _one_update_per_entry(places) else zero
   sources = list(dict.fromkeys(source for _, source in terms))
   reads: Reads
   if len(sources) == len(terms):
@@ -1048,7 +1076,7 @@ def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]
     return runtime_scatter(self, node, coords)
   how = node.attrs["combine"]
   pull = self.pullback(flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how, ordered=True)
-  zero_base = base.support == frozenset()
+  zero_base = _zero_base(base)
 
   def build(v: list) -> RangeNode:
     old = const(0, node.type.dtype) if zero_base else v[1]

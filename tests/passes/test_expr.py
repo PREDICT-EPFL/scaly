@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from scaly.function.model import as_concrete
+from scaly.function.concrete import ConcreteFunction
 import scaly as sc
 from typing_extensions import TypeForm
 from scaly.ir.types import Lowering
@@ -31,6 +32,29 @@ def test_small_constant_scatter_still_folds() -> None:
   folded = sc.simplify(_scatter_zero(values, [0, 1, 4, 4], (6,)))
   assert folded.op == sc.ExprOp.CONST
   np.testing.assert_array_equal(folded.value, [2.0, 1.0, 0.0, 0.0, 2.0, 0.0])
+
+
+def test_scatter_sum_keeps_duplicate_order_and_effectful_zero_bases(capfd) -> None:
+  total, value = sc.sym("total", 4), sc.sym("value", ())
+  index = sc.sym("index", (), dtype=sc.dtypes.int64)
+
+  def evaluate(*outputs, initial=1.0):
+    fun = ConcreteFunction._from_exprs("scatter_sum", (total, value, index), outputs, ("total", "value", "index"), ("sum", "term")[: len(outputs)])
+    return fun(np.full(4, initial), 1e20, 1)
+
+  repeated = _scatter_zero(sc.stack([value, -value]), sc.stack([index, index]), total.shape)
+  np.testing.assert_array_equal(evaluate(total + repeated), np.ones(4))
+  shared = _scatter_zero(value, index, total.shape, mode="fill")
+  summed, term = evaluate(total + shared, shared)
+  np.testing.assert_array_equal(summed, [1.0, 1e20, 1.0, 1.0])
+  np.testing.assert_array_equal(term, [0.0, 1e20, 0.0, 0.0])
+  signed, _ = evaluate(total + shared, shared, initial=-0.0)
+  assert not np.signbit(signed).any()
+
+  for at in (sc.const(1, dtype=sc.dtypes.int64), index):
+    printed = sc.print("base {}", sc.const(np.zeros(total.shape)))
+    np.testing.assert_array_equal(evaluate(total + sc.scatter(printed, at, value)), summed)
+    assert capfd.readouterr().out.startswith("base ")
 
 
 def test_cse_merges_equivalent_subgraphs() -> None:

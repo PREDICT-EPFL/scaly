@@ -253,14 +253,17 @@ def _pushforward_rule(expr: Expr, d: Sequence[Expr], nseed: int, callee: str) ->
   if op == ExprOp.SCATTER:
     if expr.args[1].value is None or expr.attrs["mode"] == "fill" or expr.attrs["combine"] != "add":
       base, updates = d
-      if expr.attrs["combine"] != "add":
+      combine = expr.attrs["combine"]
+      if combine in {"min", "max"}:
         base_weight, update_weight = scatter_weights(expr)
         base, updates = base * base_weight, updates * update_weight
       axis = expr.attrs.get("axis")
       if axis is None:
         base = base.reshape((nseed, expr.size))
         updates = updates.reshape((nseed, *args[1].shape))
-      return scatter(base, args[1], updates, axis=1 if axis is None else axis + 1, mode=expr.attrs["mode"]).reshape((nseed, *expr.shape))
+      return scatter(
+        base, args[1], updates, axis=1 if axis is None else axis + 1, mode=expr.attrs["mode"], combine="set" if combine == "set" else "add"
+      ).reshape((nseed, *expr.shape))
     indices = _index_values(expr).reshape(-1)
     if args[2].type.pattern is not None:
       target = indices[stored_indices(args[2].type)]

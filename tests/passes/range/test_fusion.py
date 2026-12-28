@@ -651,7 +651,7 @@ def test_loop_body_fuses_within_one_trip_and_keeps_shared_work_apart() -> None:
   assert not any(node.op == ProgramOp.EXP for node in walk_program(loop))
   fused = [n for n in walk_program(loop) if n.op == ProgramOp.STORE and any(v.op == ProgramOp.SIN for v in walk_program(n))]
   assert fused and all(n.args[1].op == ProgramOp.MUL for n in fused)
-  assert len(_privates(root)) == 2
+  assert len(_privates(root)) == 1  # ``y`` reads the old carry before the update overwrites it
   rng = np.random.default_rng(32)
   c0, w, v = rng.uniform(-1, 1, 3), rng.uniform(-1, 1, 3), rng.uniform(-1, 1, (4, 3))
   c, ys = c0, []

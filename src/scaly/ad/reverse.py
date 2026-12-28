@@ -15,6 +15,7 @@ from ..ir.expr import (
   cast,
   gather,
   matmul,
+  scatter,
   sampled_conditions,
   pack,
   _scatter_zero,
@@ -181,11 +182,14 @@ def _local_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None = None) -> 
   if expr.op == ExprOp.SCATTER:
     if args[2].type.pattern is not None:
       return (cot, None, _stored_movement_vjp(expr, cot))
+    axis, mode = expr.attrs["axis"], expr.attrs["mode"]
+    selected = gather(cot, args[1], axis=axis, mode=mode).reshape(args[2].shape)
+    if expr.attrs["combine"] == "set" and args[1].size == 1:
+      return (scatter(cot, args[1], zeros_like(args[2]), axis=axis, mode=mode, combine="set"), None, selected)
     if expr.attrs["combine"] != "add":
       base_weight, update_weight = scatter_weights(expr)
-      selected = gather(cot, args[1], axis=expr.attrs.get("axis"), mode=expr.attrs["mode"]).reshape(args[2].shape)
       return (cot * base_weight, None, selected * update_weight)
-    return (cot, None, gather(cot, expr.args[1], axis=expr.attrs.get("axis"), mode=expr.attrs["mode"]).reshape(args[2].shape))
+    return (cot, None, selected)
   if expr.op == ExprOp.STACK:
     return _stack_vjp(cot, len(args), expr.attrs.get("axis", 0))
   if expr.op == ExprOp.CONCAT:

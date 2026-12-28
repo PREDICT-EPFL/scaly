@@ -916,6 +916,14 @@ class _Bufferize:
       updates=(*rows, *carries),
       step=(graph.inputs[nc], length_) if indexed and length_ else None,
     )
+    # Independent results can read an old carry before the body overwrites it.
+    late = {dest for source, dest, _ in carries if source not in sharing.updated}
+    if late and not any(n.op in CONTROL for n in sharing.body):
+      ordered = sorted(graph.stores, key=lambda root: buffer_of(root) in late)
+      if tuple(ordered) != graph.stores:
+        reordered = _Sharing(ordered, hoisted=graph.hoisted, updates=(*rows, *carries), step=sharing.step)
+        if sharing.updated < reordered.updated:
+          sharing = reordered
     assert all(formal in sharing.updated for formal, _, _ in rows), "a row update the enclosing scope proved is refused in the body"
     candidates = {j for j in range(nc) if graph.inputs[j] in sharing.updated}
     used = set((*sharing.hoisted, *sharing.body))
