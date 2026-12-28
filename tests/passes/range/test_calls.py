@@ -65,7 +65,8 @@ def test_custom_rule_residual_shares_its_primal_invocation(mapped) -> None:
 
   @sc.function(bare=True)
   def fwd(x):
-    return x * x, sc.stack([x, 2.0 * x])
+    square = x * x
+    return square, sc.stack([square, sc.stop_gradient(2.0 * x)])
 
   @sc.function(bare=True)
   def bwd(residual, cotangent):
@@ -82,7 +83,7 @@ def test_custom_rule_residual_shares_its_primal_invocation(mapped) -> None:
   values = np.linspace(-0.7, 1.1, length) if mapped else np.array(0.3)
   y, res = fn(values)
   np.testing.assert_allclose(y, values * values)
-  expected = np.stack([values, 2.0 * values], axis=-1)
+  expected = np.stack([values * values, 2.0 * values], axis=-1)
   np.testing.assert_allclose(res, expected.reshape(res.shape))
   (outputs,) = _range_invocations(fn).values()
   assert {slot for slot, _ in outputs} == {0, 1}
