@@ -102,17 +102,16 @@ def _repeated(terms: int, step_hint: str = "scalar", tile_hint: str = "auto"):
 
 @pytest.mark.parametrize("lanes", [1, 4])
 def test_a_repeated_tile_keeps_its_loop_and_reads_an_operand_packed_once(tmp_path, lanes) -> None:
-  terms = 32
-  program = render_c_module(_repeated(terms), vector_width=lanes).program
+  program = render_c_module(_repeated(32), vector_width=lanes).program
   (packed,) = _scratch(program)
-  assert packed.attrs["shape"] == (4 * terms,)
+  assert packed.attrs["shape"] == (4 * 32,)
   *packing, repeat = [n for n in program.args[-1].args if n.op == ProgramOp.FOR]
   written = [{n.args[0].attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.STORE} for loop in (*packing, repeat)]
   assert written == [{packed.attrs["name"]}, {"repeated_2"}]
-  (loop,) = _passes(repeat, terms)
+  (loop,) = _passes(repeat, 32)
   assert len(_sums(loop)) == (16 if lanes == 1 else 4)
   rng = np.random.default_rng(74)
-  a, b = rng.normal(size=(4, terms)), rng.normal(size=(6, terms, 4))
+  a, b = rng.normal(size=(4, 32)), rng.normal(size=(6, 32, 4))
   _run_raw(program, tmp_path, [a, b], [actual := np.empty((6, 4, 4))])
   np.testing.assert_allclose(actual, a @ b, rtol=1e-12, atol=1e-12)
 
