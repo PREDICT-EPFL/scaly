@@ -118,7 +118,7 @@ def _apply_lowering(expr: Expr, lowering: Lowering, *, preserve_identity: bool =
 
 def rebuild_expr(expr: Expr, args: tuple[Expr, ...]) -> Expr:
   """The expression-dialect adapter: ``expr`` with new ``args`` and everything else kept."""
-  return Expr(expr.op, args, expr.type, expr.name, expr.value, dict(expr.attrs), expr.lowering)
+  return expr._rebuild(args, expr.lowering)
 
 
 def rewrite[Node: _HasOpArgs](

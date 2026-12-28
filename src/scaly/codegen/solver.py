@@ -16,7 +16,6 @@ from scaly.function.concrete import ConcreteFunction
 from scaly.function.extern import CLibrary, _Extern
 from scaly.solvers.model import _SolverLibrary
 from scaly.codegen.toolchain import BuildRecipe
-from scaly.utils.env import env
 from scaly.solvers.graph import external_oracles, solver_callees, solver_descriptor, solver_functions
 
 if TYPE_CHECKING:
@@ -210,7 +209,7 @@ def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callabl
     library,
     recipe=recipe,
     sources={f"{symbol}_extern.c": "\n".join(lines) + "\n"},
-    compile_flags=(*library.compile_flags, env("SCALY_CC_OPT") or "-O2", *recipe.release_flags),
+    compile_flags=(*library.compile_flags, "-O2", *recipe.release_flags),
     link=(*library.link, *(flag[2:] for flag in recipe.link_flags)),
   )
   return _SolverExtern(library, f"{symbol}_solve", fun.input_spec, fun.output_spec, 0, workspace)

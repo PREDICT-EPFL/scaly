@@ -70,8 +70,9 @@ from .toolchain import (
   no_if_convert_flags,
   no_slp_flags,
   vector_libm_flags,
+  _with_vector_libm_override,
 )
-from ..utils.env import ToolchainError, env, shared_lib_ext, shared_lib_flag
+from ..utils.env import env, shared_lib_ext, shared_lib_flag
 
 if TYPE_CHECKING:
   from ..function.concrete import ConcreteFunction
@@ -283,12 +284,7 @@ def _host_recipe(compiler: tuple[str, ...]) -> BuildRecipe:
     recipe = native_recipe(compiler)
   except (OSError, subprocess.CalledProcessError) as exc:
     raise JitError(f"failed to probe native C compiler {compiler!r}: {exc}") from exc
-  override = env("SCALY_VECTOR_LIBM")
-  if override is not None:
-    if override not in {"none", "glibc"}:
-      raise ToolchainError(f"SCALY_VECTOR_LIBM must be 'none' or 'glibc', got {override!r}")
-    recipe = replace(recipe, vector_libm=override)
-  return recipe
+  return _with_vector_libm_override(recipe)
 
 
 def _render_native(fun: ConcreteFunction, compiler: tuple[str, ...]) -> CModule:
@@ -370,18 +366,19 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
   return toolchain
 
 
-def _render_and_key(fun: ConcreteFunction, compiler: Compiler) -> tuple[CModule, str]:
+def _render_and_key(fun: ConcreteFunction, compiler: Compiler) -> tuple[CModule, tuple[LibraryBuild, ...], str]:
   """Render ``fun`` for the host and derive its cache key, which hashes exactly the text handed to the compiler."""
   module = _render_native(fun, compiler.command)
   try:
-    toolchain = _toolchain(fun, compiler, module._library_builds)
+    solver_opt = opt_flag()
+    libraries = tuple(prepare_library(library, compiler.command, solver_opt=solver_opt) for library in module._libraries)
+    toolchain = _toolchain(fun, compiler, libraries)
   except (OSError, subprocess.CalledProcessError) as exc:
     detail = (exc.stderr or exc.stdout) if isinstance(exc, subprocess.CalledProcessError) else str(exc)
     raise JitError(f"failed to prepare external libraries for {fun.name!r}: {detail}") from exc
-  command = _compile_command(
-    compiler.command, module.recipe, module.link_flags, "module.c", "module" + shared_lib_ext(), external=bool(module._libraries)
-  )
-  return module, _compute_cache_key(module.body, fun_name=fun.name, command=command, toolchain=toolchain)
+  flags = (*module.recipe.link_flags, *link_flags(libraries))
+  command = _compile_command(compiler.command, module.recipe, flags, "module.c", "module" + shared_lib_ext(), external=bool(libraries))
+  return module, libraries, _compute_cache_key(module.body, fun_name=fun.name, command=command, toolchain=toolchain)
 
 
 @functools.cache
@@ -509,7 +506,7 @@ def _build_artifact(fun: ConcreteFunction) -> _Artifact:
     return indexed
 
   try:
-    module, key = _render_and_key(fun, compiler)
+    module, libraries, key = _render_and_key(fun, compiler)
   except NotImplementedError as exc:
     raise JitUnavailable(f"codegen does not support function {fun.name!r}: {exc}") from exc
   symbol = c_ident(fun.name)
@@ -519,11 +516,11 @@ def _build_artifact(fun: ConcreteFunction) -> _Artifact:
   artifact = _Artifact(
     lib_path=lib_path,
     key=key,
-    flags=module.link_flags,
+    flags=(*module.recipe.link_flags, *link_flags(libraries)),
     workspace_size=module.workspace_size,
-    library_dirs=tuple(dict.fromkeys(str(Path(link.path).parent) for build in module._library_builds for link in build.links)),
-    prints=prints(module.program) or bool(module._libraries),
-    external=bool(module._libraries),
+    library_dirs=tuple(dict.fromkeys(str(Path(link.path).parent) for build in libraries for link in build.links)),
+    prints=prints(module.program) or bool(libraries),
+    external=bool(libraries),
   )
   if verify and index is not None and indexed is not None and replace(indexed, lib_path=lib_path) != artifact:
     raise JitError(f"the index entry {_index_path(index)} for {fun.name!r} names a library built from other C than {fun.name!r} renders")
@@ -554,10 +551,10 @@ def _build_artifact(fun: ConcreteFunction) -> _Artifact:
     # It is also short, which the function's own directory may not be: Windows refuses a working
     # directory longer than 260 characters.
     try:
-      objects = tuple(obj for build in module._library_builds for obj in compile_library(build, compiler.command))
+      objects = tuple(obj for build in libraries for obj in compile_library(build, compiler.command))
       subprocess.run(
         _compile_command(
-          compiler.command, module.recipe, module.link_flags, source_path.as_posix(), tmp_lib.as_posix(), objects, external=bool(module._libraries)
+          compiler.command, module.recipe, artifact.flags, source_path.as_posix(), tmp_lib.as_posix(), objects, external=artifact.external
         ),
         cwd=tempfile.gettempdir(),
         check=True,

@@ -7,6 +7,8 @@ import os
 import shlex
 import subprocess
 import sys
+import sysconfig
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -142,6 +144,29 @@ def test_aot_cli_writes_the_module_pair(tmp_path, monkeypatch, capsys) -> None:
   proc = subprocess.run(argv, check=False, capture_output=True, text=True, env=env_vars)
   assert proc.returncode == 0, proc.stderr
   assert (tmp_path / "cli" / "aot_cli.h").read_text() == (out / "aot_cli.h").read_text()
+
+
+def test_codegen_console_script_imports_from_cwd(tmp_path) -> None:
+  (tmp_path / "model.py").write_text("import scaly as sc\n\n@sc.function\ndef solve(x: sc.Scalar64):\n  return x * x\n")
+  script = Path(sysconfig.get_path("scripts")) / ("scaly_codegen.exe" if sys.platform == "win32" else "scaly_codegen")
+  env_vars = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+  proc = subprocess.run([script, "model:solve", "-o", "generated"], cwd=tmp_path, env=env_vars, capture_output=True, text=True)
+  assert proc.returncode == 0, proc.stderr
+  assert (tmp_path / "generated" / "solve.h").is_file()
+  assert (tmp_path / "generated" / "solve.c").is_file()
+
+
+def test_toolchain_report_applies_vector_libm_override(monkeypatch, capsys) -> None:
+  from scaly.codegen import toolchain
+
+  monkeypatch.setattr(toolchain, "find_c_compiler", lambda: toolchain.Compiler(("cc",), "PATH"))
+  monkeypatch.setattr(toolchain, "native_recipe", lambda command: toolchain.BuildRecipe(cpu="native", vector_width=4, vector_libm="glibc"))
+  monkeypatch.setenv("SCALY_VECTOR_LIBM", "none")
+
+  toolchain.main()
+  report = capsys.readouterr().out
+  assert "vector_libm=none" in report
+  assert "-lmvec" not in report
 
 
 def test_compiler_order_prefers_zig_after_scaly_cc(tmp_path, monkeypatch, capsys) -> None:

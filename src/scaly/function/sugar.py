@@ -439,7 +439,6 @@ class _TracedClosure:
   output_spec: _Spec
   output_exprs: tuple[Expr, ...]
   captures: tuple[Expr, ...]
-  prints: tuple[Expr, ...]
 
 
 def _capture_leaves(base_names: tuple[str, ...], captures: Sequence[Expr]) -> tuple[_Leaf, ...]:
@@ -469,6 +468,7 @@ def _trace_capturing(fn: Callable[..., Any], base_spec: _Tuple, name: str) -> _T
     output_exprs = output_spec.flatten_symbolic(symbolic_outputs, f"{name} outputs")
   except ValueError as exc:
     raise TypeError(str(exc)) from exc
+  check_prints_reach(prints, output_exprs, f"function {name!r}")
   declared = {e.id for e in input_exprs}
   has_local: dict[int, bool] = {}
   for node in topo(output_exprs):
@@ -491,7 +491,7 @@ def _trace_capturing(fn: Callable[..., Any], base_spec: _Tuple, name: str) -> _T
       captures.append(node)
       continue
     stack.extend(reversed(node.args))
-  return _TracedClosure(name, base_spec, input_exprs, output_spec, output_exprs, tuple(captures), tuple(prints))
+  return _TracedClosure(name, base_spec, input_exprs, output_spec, output_exprs, tuple(captures))
 
 
 def _finalize_captured(traced: _TracedClosure, all_captures: Sequence[Expr]) -> ConcreteFunction[Any, Any]:
@@ -505,7 +505,6 @@ def _finalize_captured(traced: _TracedClosure, all_captures: Sequence[Expr]) -> 
       **{cap: cap_by_id[cap.id] for cap in traced.captures},
     }
     rewritten = substitute_many(traced.output_exprs, replacements)
-    check_prints_reach(traced.prints, rewritten, f"function {traced.name!r}")
     output_types = traced.output_spec.resolved(tuple(expr.type for expr in rewritten))
     return ConcreteFunction.build(traced.name, full_spec, canonical_all, traced.output_spec.with_types(output_types), rewritten)
 

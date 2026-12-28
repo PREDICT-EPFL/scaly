@@ -163,7 +163,7 @@ def test_print_unreachable_from_the_outputs_raises_at_trace_time() -> None:
     @sc.function
     def f(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
       sc.print("x={}", x)
-      return x * 2.0
+      return sc.print("x={}", x * 2.0).scalar()
 
   @sc.function
   def g(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
