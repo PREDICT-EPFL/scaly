@@ -16,7 +16,7 @@ from scaly.function.concrete import ConcreteFunction
 from scaly.function.sugar import _mapped_call
 import scaly as sc
 from scaly.ad import finite_difference
-from scaly.ad.sparse import Triangle, _colored, _sparse_hessian, _sparse_jacobian
+from scaly.ad.sparse import Triangle, _colored, _sparse_hessian, _sparse_jacobian, _star_recovery_indices
 from scaly.ad.sparsity import _prunable_support
 from scaly.ir.expr import ExprOp, topo
 from scaly.ir.types import CanonicalPattern
@@ -680,6 +680,19 @@ def test_column_coloring_groups_nonoverlapping_columns() -> None:
   assert sc.color_groups(colors) == ((0, 1), (2, 3))
 
 
+def test_column_coloring_counts_distinct_columns_in_a_full_row() -> None:
+  pattern = sc.SparsityPattern((4, 3), (3, 0, 3), (1, 2, 0))
+  # A repeated coordinate leaves row 3 one column short of full.
+  object.__setattr__(pattern, "rows", (*pattern.rows, 3))
+  object.__setattr__(pattern, "cols", (*pattern.cols, 0))
+  assert sc.column_coloring(pattern) == (0, 1, 0)
+  object.__setattr__(pattern, "rows", (*pattern.rows, 3))
+  object.__setattr__(pattern, "cols", (*pattern.cols, 2))
+  assert sc.column_coloring(pattern) == (0, 1, 2)
+  assert sc.column_coloring(sc.SparsityPattern.empty((0, 3))) == (0, 0, 0)
+  assert sc.column_coloring(sc.SparsityPattern.empty((3, 0))) == ()
+
+
 def test_jacobian_sparsity_for_matmul_and_call_chain_rule() -> None:
   x = sc.sym("x", 3)
   a = sc.const(np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]))
@@ -796,6 +809,107 @@ def test_star_coloring_rejects_non_square_and_symmetrizes_asymmetric_graphs() ->
   )
   colors = sc.star_coloring(asymmetric)
   assert colors[0] == colors[2] != colors[1]
+
+
+def _check_star_coloring(size: int, entries: list[tuple[int, int]], *, numerical: bool = False) -> None:
+  rows, cols = zip(*entries, strict=True) if entries else ((), ())
+  # The public constructor rejects duplicate coordinates. The coloring and recovery also deduplicate edges.
+  pattern = sc.SparsityPattern.empty((size, size))
+  object.__setattr__(pattern, "rows", rows)
+  object.__setattr__(pattern, "cols", cols)
+  neighbors: list[set[int]] = [set() for _ in range(size)]
+  for row, col in entries:
+    if row != col:
+      neighbors[row].add(col)
+      neighbors[col].add(row)
+
+  expected: list[int] = []
+  for vertex, adjacent in enumerate(neighbors):
+    preceding = [u for u in adjacent if u < vertex]
+    forbidden = {expected[u] for u in preceding}
+    for u in preceding:
+      same_color = any(x != u and expected[x] == expected[u] for x in preceding)
+      forbidden.update(
+        expected[w]
+        for w in neighbors[u]
+        if w < vertex and (same_color or any(x != u and x < vertex and expected[x] == expected[u] for x in neighbors[w]))
+      )
+    expected.append(next(c for c in range(size) if c not in forbidden))
+
+  colors = sc.star_coloring(pattern)
+  assert colors == tuple(expected)
+  ncolors = max(expected, default=-1) + 1
+  recovery = []
+  for row, col in entries:
+    if row != col and sum(expected[u] == expected[col] for u in neighbors[row]) != 1:
+      assert sum(expected[u] == expected[row] for u in neighbors[col]) == 1
+      row, col = col, row
+    recovery.append(row * ncolors + expected[col])
+  actual = _star_recovery_indices(pattern, colors)
+  np.testing.assert_array_equal(actual, recovery)
+  if numerical and entries:
+    row_indices, col_indices = np.asarray(rows), np.asarray(cols)
+    matrix = np.zeros((size, size))
+    for row, col in entries:
+      matrix[row, col] = matrix[col, row] = (min(row, col) + 1) * (max(row, col) + 1)
+    compressed = matrix @ np.eye(ncolors)[np.asarray(colors)]
+    np.testing.assert_array_equal(compressed.ravel()[actual], matrix[row_indices, col_indices])
+
+
+@pytest.mark.nightly
+def test_star_coloring_and_recovery_on_all_small_graphs() -> None:
+  from itertools import combinations
+
+  for size in range(7):
+    edges = list(combinations(range(size), 2))
+    for bits in range(1 << len(edges)):
+      _check_star_coloring(size, [edge for i, edge in enumerate(edges) if bits & (1 << i)])
+
+
+def test_star_coloring_and_recovery_on_mixed_patterns() -> None:
+  rng = np.random.default_rng(42)
+  for size in (0, 1, 8):
+    _check_star_coloring(size, [])
+    _check_star_coloring(size, [(i, i) for i in range(size)])
+  for _ in range(100):
+    size = int(rng.integers(3, 25))
+    entries = [(int(r), int(c)) for r, c in np.argwhere(rng.random((size, size)) < rng.uniform(0.05, 0.8))]
+    for triangle in (entries, [(r, c) for r, c in entries if r >= c], [(r, c) for r, c in entries if r <= c]):
+      _check_star_coloring(size, triangle[::-1] + triangle[:5], numerical=True)
+
+
+@pytest.mark.parametrize("operation", ["star", "recover", "column"])
+def test_coloring_work_scales_with_entries(operation: str) -> None:
+  import sys
+
+  def count_work(size: int) -> int:
+    pattern = sc.SparsityPattern((size, size), (0,) * size, tuple(range(size)))
+    color_globals = _star_recovery_indices.__globals__ if operation == "recover" else sc.star_coloring.__globals__
+    lines = 0
+
+    def trace_lines(frame, event, arg):
+      nonlocal lines
+      if event == "line":
+        lines += 1
+      return trace_lines
+
+    def trace_calls(frame, event, arg):
+      return trace_lines if frame.f_globals is color_globals else None
+
+    previous_trace = sys.gettrace()
+    sys.settrace(trace_calls)
+    try:
+      if operation == "recover":
+        _star_recovery_indices(pattern, (0,) + (1,) * (size - 1))
+      elif operation == "star":
+        sc.star_coloring(pattern)
+      else:
+        sc.column_coloring(pattern)
+    finally:
+      sys.settrace(previous_trace)
+    return lines
+
+  assert count_work(256) < 6 * count_work(64)
 
 
 def test_shared_fill_star_hessian_matches_one_sided_and_dense() -> None:

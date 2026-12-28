@@ -166,21 +166,24 @@ def _star_recovery_indices(sparsity: SparsityPattern, colors: tuple[int, ...]) -
     if row != col:
       neighbors[row].add(col)
       neighbors[col].add(row)
+  repeated: set[tuple[int, int]] = set()
+  seen: set[int] = set()
+  for row, adjacent in enumerate(neighbors):
+    seen.clear()
+    for col in adjacent:
+      color = colors[col]
+      if color in seen:
+        repeated.add((row, color))
+      seen.add(color)
+  del neighbors
+
   flat: list[int] = []
   for row, col in zip(sparsity.rows, sparsity.cols, strict=True):
-    if row == col:
-      flat.append(row * ncolors + colors[row])
-      continue
-    forward_color = colors[col]
-    forward_unique = sum(colors[neighbor] == forward_color for neighbor in neighbors[row]) == 1
-    reverse_color = colors[row]
-    reverse_unique = sum(colors[neighbor] == reverse_color for neighbor in neighbors[col]) == 1
-    if forward_unique:
-      flat.append(row * ncolors + forward_color)
-    elif reverse_unique:
-      flat.append(col * ncolors + reverse_color)
-    else:
-      raise ValueError(f"star coloring cannot recover Hessian entry ({row}, {col})")
+    if row != col and (row, colors[col]) in repeated:
+      if (col, colors[row]) in repeated:
+        raise ValueError(f"star coloring cannot recover Hessian entry ({row}, {col})")
+      row, col = col, row
+    flat.append(row * ncolors + colors[col])
   return np.asarray(flat, dtype=np.int64)
 
 

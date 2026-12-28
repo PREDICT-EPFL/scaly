@@ -2248,6 +2248,10 @@ tests/ad/test_sparsity.py::test_call_sparsity_falls_back_conservatively_after_su
 tests/ad/test_sparsity.py::test_call_sparsity_falls_back_conservatively_after_support_cache_bound[True]
 tests/ad/test_sparsity.py::test_call_sparsity_uses_each_argument_support_context[False]
 tests/ad/test_sparsity.py::test_call_sparsity_uses_each_argument_support_context[True]
+tests/ad/test_sparsity.py::test_coloring_work_scales_with_entries[column]
+tests/ad/test_sparsity.py::test_coloring_work_scales_with_entries[recover]
+tests/ad/test_sparsity.py::test_coloring_work_scales_with_entries[star]
+tests/ad/test_sparsity.py::test_column_coloring_counts_distinct_columns_in_a_full_row
 tests/ad/test_sparsity.py::test_column_coloring_detects_exactly_256_shared_rows
 tests/ad/test_sparsity.py::test_column_coloring_groups_nonoverlapping_columns
 tests/ad/test_sparsity.py::test_conditioned_sampled_matmul_sparsity_skips_disabled_terms[False]
@@ -2332,6 +2336,8 @@ tests/ad/test_sparsity.py::test_sparsity_type_compressed_format_errors
 tests/ad/test_sparsity.py::test_sparsity_type_csr_csc_conversions
 tests/ad/test_sparsity.py::test_sparsity_type_roundtrip_and_bounds
 tests/ad/test_sparsity.py::test_spjac_factory_returns_compact_values_with_sparsity_metadata
+tests/ad/test_sparsity.py::test_star_coloring_and_recovery_on_all_small_graphs
+tests/ad/test_sparsity.py::test_star_coloring_and_recovery_on_mixed_patterns
 tests/ad/test_sparsity.py::test_star_coloring_is_not_distance_two_coloring
 tests/ad/test_sparsity.py::test_star_coloring_rejects_bicolored_four_vertex_path
 tests/ad/test_sparsity.py::test_star_coloring_rejects_non_square_and_symmetrizes_asymmetric_graphs
