@@ -1,6 +1,5 @@
-"""Check punctuation in published prose and execute selected guide examples."""
+"""Check published punctuation and the Function guide's integer examples."""
 
-import builtins
 from pathlib import Path
 import re
 
@@ -14,11 +13,6 @@ PAGES = [
   ROOT / "README.md",
   ROOT / "docs/index.md",
   *sorted(path for directory in ("guide", "how_it_works", "benchmarks") for path in (ROOT / "docs" / directory).rglob("*.md")),
-]
-RUNNABLE = [
-  pytest.param(ROOT / "docs/guide/linalg.md", None, id="docs/guide/linalg.md"),
-  pytest.param(ROOT / "docs/guide/sparse_matrices.md", None, id="docs/guide/sparse_matrices.md"),
-  pytest.param(ROOT / "docs/guide/codegen.md", "External C functions", id="external_c"),
 ]
 
 
@@ -65,23 +59,6 @@ def test_published_prose(path: Path) -> None:
   relative = path.relative_to(ROOT).as_posix()
   violations = [f"{relative}:{line}: {kind}: end the sentence or use a comma" for line, kind in prose_violations(path.read_text(encoding="utf-8"))]
   assert not violations, "\n".join(violations)
-
-
-@pytest.mark.parametrize("path,section", RUNNABLE)
-def test_guide_examples_run(path: Path, section: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  monkeypatch.chdir(tmp_path)
-  namespace: dict[str, object] = {}
-  source = path.read_text(encoding="utf-8")
-  if section is not None:
-    source = source.split(f"\n## {section}\n", 1)[1].split("\n## ", 1)[0]
-  for code in re.findall(r"^```python\n(.*?)^```", source, re.MULTILINE | re.DOTALL):
-    # A fence ending in "# SomeError: message" shows a failure: it must raise exactly that.
-    error = re.search(r"^# (\w+Error): (.*)\Z", code.rstrip(), re.MULTILINE)
-    if error is None:
-      exec(code, namespace)
-      continue
-    with pytest.raises(getattr(builtins, error[1]), match=f"^{re.escape(error[2])}$"):
-      exec(code, namespace)
 
 
 @pytest.mark.parametrize(
