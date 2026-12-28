@@ -17,7 +17,6 @@ type _Pair = Annotated[sc.VectorXf, 2]
 _LEADING, _ = sc.SparsityPattern((2, 3), (0, 1, 1), (0, 0, 1)).canonicalize()
 
 type _Index = Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]
-type _Indices = Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int64)]
 
 
 @sc.function
@@ -122,11 +121,6 @@ _REFUSED = {
     (Annotated[sc.VectorXd, 5000],),
     "`sc.cond` (its selector is known only at run time)",
   ),
-  "updates": (
-    lambda x, i: sc.index_set(x, i, sc.const(np.ones(2))),
-    (sc.Vector3d, _Indices),
-    "an indexed update (an index is known only at run time)",
-  ),
   "while_beside_an_update": (
     lambda x, i: sc.concat([_update_of_a_copy(x, i), sc.while_loop(large, halve, x, max_iter=20)[0]]),
     (sc.Vector3d, _Index),
@@ -170,6 +164,48 @@ def test_a_hint_that_is_followed_is_silent(case) -> None:
     warnings.simplefilter("error")
     program = lower_function(_hinted(f"followed_{case}", *_FOLLOWED[case]))
   assert not any(n.op == ProgramOp.FOR for n in walk_program(main_proc(program)))
+
+
+@pytest.mark.parametrize("combine", ["add", "set"])
+def test_a_hinted_scatter_writes_out_runtime_updates_in_order(combine, isolated_cache) -> None:
+  @sc.function
+  def bump(x: Annotated[sc.VectorXd, 4], i: Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int64)], u: sc.Vector2d):
+    return sc.scatter(x, i, u, combine=combine).scalar()
+
+  @sc.function
+  def drop(x: Annotated[sc.VectorXd, 4], i: Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int64)], u: sc.Vector2d):
+    return sc.scatter(x, i, u, combine=combine, mode="fill").scalar()
+
+  x = np.array([3.0, 1e16, 5.0, 6.0])
+  u = np.array([-1e16, 1.0])
+  with warnings.catch_warnings():
+    warnings.simplefilter("error")
+    for fn, cases in ((bump, ([1, 1], [1, 3])), (drop, ([-1, 1], [1, 4], [-1, 4]))):
+      assert all(n.op != ProgramOp.FOR for n in walk_program(main_proc(lower_function(fn))))
+      for i in np.array(cases, dtype=np.int64):
+        valid = (i >= 0) & (i < x.size)
+        expected = x.copy()
+        if combine == "add":
+          np.add.at(expected, i[valid], u[valid])
+        else:
+          np.put(expected, i[valid], u[valid])
+        np.testing.assert_array_equal(fn(x, i, u), expected)
+
+
+def test_hinted_scatter_code_size_does_not_multiply_base_and_update_sizes() -> None:
+  def operations(size: int, updates: int) -> int:
+    @sc.function
+    def bump(
+      x: Annotated[sc.VectorXd, size], i: Annotated[sc.DenseTensor, sc.TensorType((updates,), sc.dtypes.int64)], u: Annotated[sc.VectorXd, updates]
+    ):
+      return sc.scatter(x, i, u).scalar()
+
+    with warnings.catch_warnings():
+      warnings.simplefilter("error")
+      return sum(1 for _ in walk_program(main_proc(lower_function(bump))))
+
+  small = operations(8, 8)
+  assert operations(64, 64) <= 8 * small
 
 
 def test_a_block_hint_in_the_same_function_wins_silently() -> None:
