@@ -202,7 +202,7 @@ def _same_items(a: object, b: object) -> bool:
 
 
 def _same_invocation(n: RangeNode, previous: RangeNode) -> bool:
-  if n.op is not previous.op or n.args != previous.args or len(n.attrs) != len(previous.attrs):
+  if n.op is not previous.op or not _same_items(n.args, previous.args) or len(n.attrs) != len(previous.attrs):
     return False
   # RangeNode freezes each result's tuples separately. Check the contents by identity
   # so a value that compares equal but has the wrong type cannot bypass validation.
