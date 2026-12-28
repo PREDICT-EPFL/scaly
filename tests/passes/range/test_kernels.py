@@ -174,3 +174,73 @@ def test_a_tile_mapped_over_lanes_takes_one_row_at_a_time() -> None:
   assert any(n.attrs.get("vector_mapped") for n in walk_program(program))
   loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
   assert {len({n.attrs["target"] for n in loop.args if n.attrs.get("ordered_reduction")}) for loop in loops} == {4}
+
+
+def _sums(loop: ProgramNode) -> set[str]:
+  return {n.attrs["target"] for n in loop.args[1:] if n.attrs.get("ordered_reduction")}
+
+
+def _passes(program: ProgramNode, terms: int) -> list[ProgramNode]:
+  loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  return [n for n in loops if n.args[0].args[1].attrs.get("value") == terms]
+
+
+def _first(index: ProgramNode, lanes: int) -> int:
+  """The value of an index in the first step of every loop."""
+  if index.op == ProgramOp.VAR:
+    return lanes if index.attrs["name"].startswith("SCALY_WIDTH") else 0
+  if index.op == ProgramOp.CONST_INT:
+    return index.attrs["value"]
+  a, b = (_first(arg, lanes) for arg in index.args)
+  return {ProgramOp.ADD: a + b, ProgramOp.MUL: a * b}[index.op]
+
+
+@pytest.mark.parametrize("lanes", [2, 4])
+def test_one_pass_computes_several_columns_of_a_transposed_product(tmp_path, lanes) -> None:
+  @sc.function
+  def transposed(A: Annotated[sc.MatrixXd, (32, 64)], B: Annotated[sc.MatrixXd, (32, 64)]):
+    return A @ B.T
+
+  program = render_c_module(transposed, vector_width=lanes).program
+  helpers = [n for n in walk_program(program) if "vector_helper" in n.attrs]
+  assert helpers
+  for helper in helpers:
+    results = [n for n in walk_program(helper) if n.op == ProgramOp.STORE and n.args[0].attrs["buffer"].startswith("transposed")]
+    columns = {_first(n.args[0].args[0], lanes) % 32 for n in results}
+    (loop,) = _passes(helper, 64)
+    assert 1 < len(columns) <= len(_sums(loop))
+
+  A, B = np.random.default_rng(741).normal(size=(2, 32, 64))
+  actual = np.empty((32, 32))
+  _run_raw(program, tmp_path, [A, B], [actual])
+  np.testing.assert_allclose(actual, A @ B.T, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("lanes", [1, 4])
+@pytest.mark.parametrize("columns", [2, 3, 7])
+def test_a_few_columns_share_a_pass(tmp_path, lanes, columns) -> None:
+  @sc.function
+  def narrow(A: Annotated[sc.MatrixXd, (8, 33)], B: Annotated[sc.MatrixXd, (33, columns)]):
+    return A @ B
+
+  program = render_c_module(narrow, vector_width=lanes).program
+  assert min(len(_sums(loop)) for loop in _passes(program, 33)) > 1
+  A, B = np.random.default_rng(741).normal(size=(8, 33)), np.random.default_rng(742).normal(size=(33, columns))
+  actual = np.empty((8, columns))
+  _run_raw(program, tmp_path, [A, B], [actual])
+  np.testing.assert_allclose(actual, A @ B, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize(("terms", "stored"), [(25, True), (3, False)])
+def test_a_product_inside_a_norm_is_stored_unless_it_outgrows_its_operands(tmp_path, terms, stored) -> None:
+  @sc.function
+  def norm(A: Annotated[sc.MatrixXd, (24, terms)], B: Annotated[sc.MatrixXd, (terms, 24)]):
+    return (A @ B).abs().max()
+
+  program = render_c_module(norm, vector_width=4).program
+  assert ((24 * 24,) in [n.attrs["shape"] for n in _scratch(program)]) == stored
+  assert {len(_sums(loop)) for loop in _passes(program, terms)} == ({4} if stored else {1})
+  A, B = np.random.default_rng(741).normal(size=(24, terms)), np.random.default_rng(742).normal(size=(terms, 24))
+  actual = np.empty(1)
+  _run_raw(program, tmp_path, [A, B], [actual])
+  np.testing.assert_allclose(actual, np.abs(A @ B).max(), rtol=1e-12)
