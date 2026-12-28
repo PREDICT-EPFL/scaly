@@ -416,10 +416,37 @@ def test_cpuid_probe_falls_back_to_cache_root_on_noexec_tmp(tmp_path, monkeypatc
   toolchain._probe_host_cpu.cache_clear()
   monkeypatch.setattr(toolchain, "_run_cpuid_probe", fake_run)
   monkeypatch.setattr(toolchain, "cache_root", lambda: tmp_path)
-  cpu = toolchain._probe_host_cpu(("cc",))
+  compiler = tmp_path / "cc"
+  compiler.touch()
+  cpu = toolchain._probe_host_cpu(toolchain._compiler_key((str(compiler),)))
   toolchain._probe_host_cpu.cache_clear()
   assert seen_parents == [None, tmp_path]
   assert cpu == toolchain._HostCpu("GenuineIntel", 6, 173, True, True, True, True, True, False)
+
+
+def test_replacing_the_compiler_refreshes_native_cpu_flags(tmp_path, monkeypatch) -> None:
+  from scaly.codegen import toolchain
+
+  compiler = tmp_path / "cc"
+  compiler.write_text("old")
+  replacement = tmp_path / "replacement"
+  replacement.write_text("new")
+  kept = compiler.stat()
+  os.utime(replacement, ns=(kept.st_atime_ns, kept.st_mtime_ns))
+
+  def run_probe(command, parent):
+    if compiler.read_text() == "old":
+      raise OSError("compiler could not build the probe")
+    return "6 106 1 1 1 0 0 0 GenuineIntel"
+
+  monkeypatch.setattr(toolchain, "_run_cpuid_probe", run_probe)
+  monkeypatch.setattr(toolchain, "find_c_compiler", lambda: toolchain.Compiler((str(compiler),), "test"))
+  monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
+  monkeypatch.setattr(toolchain, "AVX512", None)
+  recipe = toolchain.BuildRecipe(cpu="native")
+  assert recipe.cpu_flags == ("-march=native", "-mno-avx512f")
+  replacement.replace(compiler)
+  assert recipe.cpu_flags == ("-march=native",)
 
 
 @pytest.mark.parametrize("raw,expected", [(None, None), ("", None), ("0", False), ("1", True)])
@@ -541,7 +568,7 @@ def test_native_recipe_uses_fixed_sve_width(monkeypatch):
   assert toolchain.native_recipe(("cc",)).vector_width == 4
 
 
-@pytest.mark.parametrize("change", ["command", "version", "macros", "real path", "executable", "environment", "target"])
+@pytest.mark.parametrize("change", ["command", "version", "macros", "real path", "executable", "equivalent executable", "environment", "target"])
 def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monkeypatch, change: str) -> None:
   from scaly.codegen import toolchain
 
@@ -592,6 +619,10 @@ def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monke
       cc.symlink_to(second)
   elif change == "executable":
     second.replace(first)
+  elif change == "equivalent executable":
+    second.write_text("18")
+    os.utime(second, ns=(first.stat().st_atime_ns, first.stat().st_mtime_ns))
+    second.replace(first)
   elif change == "environment":
     monkeypatch.setenv("MACOSX_DEPLOYMENT_TARGET", "14.0")
   else:
@@ -599,7 +630,7 @@ def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monke
 
   assert toolchain.native_recipe(command).vector_width == (1 if change in {"command", "target"} else 2)
   assert toolchain.no_slp_flags(command) == (() if change == "executable" else ("-fno-slp-vectorize",))
-  assert toolchain.compiler_fingerprint(command) != before
+  assert (toolchain.compiler_fingerprint(command) == before) is (change == "equivalent executable")
   assert probes == 2
 
 

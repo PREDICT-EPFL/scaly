@@ -213,13 +213,14 @@ def _run_cpuid_probe(command: tuple[str, ...], parent: Path | None) -> str:
 
 
 @lru_cache(maxsize=4)
-def _probe_host_cpu(command: tuple[str, ...]) -> _HostCpu | None:
+def _probe_host_cpu(key: _CompilerKey) -> _HostCpu | None:
   """Build and run ``_CPUID_PROBE`` with ``command``, asking the CPU directly so compilers that predate AVX10 still find it.
 
   Retries under ``cache_root()`` when the default temp directory is mounted ``noexec``. Returns
   ``None`` if the probe cannot be built or run, so callers fall back without surfacing a probe error
   before normal JIT error handling.
   """
+  command, *_ = key
   try:
     try:
       out = _run_cpuid_probe(command, None)
@@ -243,8 +244,13 @@ def _probe_host_cpu(command: tuple[str, ...]) -> _HostCpu | None:
 
 
 def _host_cpu() -> _HostCpu | None:
-  """Read host x86-64 CPUID facts via the default C compiler, caching per compiler command."""
-  return None if (compiler := find_c_compiler()) is None else _probe_host_cpu(compiler.command)
+  """Read host x86-64 CPUID facts via the default C compiler."""
+  if (compiler := find_c_compiler()) is None:
+    return None
+  try:
+    return _probe_host_cpu(_compiler_key(compiler.command))
+  except OSError:
+    return None
 
 
 def _native_avx512_supported(cpu: _HostCpu | None) -> bool:
@@ -404,7 +410,7 @@ def vector_libm_flags(command: tuple[str, ...], vector_libm: VectorLibm) -> tupl
 def compiler_fingerprint(command: tuple[str, ...]) -> str:
   """Hash what decides the machine code ``command`` emits on this host, for the JIT cache key.
 
-  Covers the command, its executable's real path and stat identity, its ``--version``
+  Covers the command, its executable's real path, size and modification time, its ``--version``
   output, and its native target macros, so a wrapper, a patched compiler at the same path or another
   CPU misses the cache. The probes are reused for the same executable and invocation inputs.
   """
@@ -413,9 +419,9 @@ def compiler_fingerprint(command: tuple[str, ...]) -> str:
 
 @lru_cache(maxsize=8)
 def _executable_fingerprint(key: _CompilerKey, flags: tuple[str, ...]) -> str:
-  command, executable, identity, _ = key
+  command, executable, (_, _, size, mtime_ns, _), _ = key
   version = subprocess.run([*command, "--version"], text=True, capture_output=True, check=True).stdout
-  parts = [command, executable, identity, version, _probe_native_macros(key, flags)]
+  parts = [command, executable, size, mtime_ns, version, _probe_native_macros(key, flags)]
   return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 

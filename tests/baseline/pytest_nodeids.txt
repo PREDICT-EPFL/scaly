@@ -1994,6 +1994,7 @@ tests/ad/test_joint_jvp.py::test_power_zero_base_with_inactive_runtime_exponent[
 tests/ad/test_joint_jvp.py::test_power_zero_base_with_inactive_runtime_exponent[single]
 tests/ad/test_joint_jvp.py::test_self_products_keep_matrix_product_rule[False]
 tests/ad/test_joint_jvp.py::test_self_products_keep_matrix_product_rule[True]
+tests/ad/test_lowering_hints.py::test_a_hinted_input_can_still_be_differentiated
 tests/ad/test_lowering_hints.py::test_derived_procs_inherit_stage_hint[block]
 tests/ad/test_lowering_hints.py::test_derived_procs_inherit_stage_hint[scalar]
 tests/ad/test_rules.py::test_float32_derivatives_stay_float32[abs]
@@ -3026,6 +3027,7 @@ tests/codegen/test_toolchain.py::test_build_recipe_validates_render_controls
 tests/codegen/test_toolchain.py::test_compiler_command_accepts_zig_subcommand[SCALY_CC]
 tests/codegen/test_toolchain.py::test_compiler_fingerprint_changes_with_the_compiler_and_host[command]
 tests/codegen/test_toolchain.py::test_compiler_fingerprint_changes_with_the_compiler_and_host[environment]
+tests/codegen/test_toolchain.py::test_compiler_fingerprint_changes_with_the_compiler_and_host[equivalent executable]
 tests/codegen/test_toolchain.py::test_compiler_fingerprint_changes_with_the_compiler_and_host[executable]
 tests/codegen/test_toolchain.py::test_compiler_fingerprint_changes_with_the_compiler_and_host[macros]
 tests/codegen/test_toolchain.py::test_compiler_fingerprint_changes_with_the_compiler_and_host[real path]
@@ -3096,6 +3098,7 @@ tests/codegen/test_toolchain.py::test_no_slp_flags_target_llvm_17_and_18[clang-1
 tests/codegen/test_toolchain.py::test_no_slp_flags_target_llvm_17_and_18[clang-19]
 tests/codegen/test_toolchain.py::test_no_slp_flags_target_llvm_17_and_18[gcc]
 tests/codegen/test_toolchain.py::test_plain_c_module_header_compiles_as_c99
+tests/codegen/test_toolchain.py::test_replacing_the_compiler_refreshes_native_cpu_flags
 tests/codegen/test_toolchain.py::test_scaly_avx512_env_is_tristate[-None]
 tests/codegen/test_toolchain.py::test_scaly_avx512_env_is_tristate[0-False]
 tests/codegen/test_toolchain.py::test_scaly_avx512_env_is_tristate[1-True]

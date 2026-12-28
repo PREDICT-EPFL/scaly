@@ -47,16 +47,17 @@ from .spec import (
   _leaves,
   _pattern_hole,
 )
-from .concrete import ConcreteFunction
+from .concrete import ConcreteFunction, _input_hint_bindings
 
 if TYPE_CHECKING:
-  from .annotated import HasNum, HasSym, Symbolic, _SymTree
+  from .annotated import Dual, HasNum, HasSym, Symbolic, _BareParams, _SymTree
 
 
 type _Callee[SO] = Function[object, HasSym[SO]] | ConcreteFunction[object, HasSym[SO]]
 type _DualCalleeOf[SO] = Function[HasNum[Any], HasSym[SO]] | ConcreteFunction[HasNum[Any], HasSym[SO]]
 type _DualCallee = Function[HasNum[Any], Any] | ConcreteFunction[HasNum[Any], Any]
-type _CondCallee[SI, SO] = Function[HasSym[SI], HasSym[SO]] | ConcreteFunction[HasSym[SI], HasSym[SO]]
+type _BareCondCallee[SO] = Function[_BareParams[Any], HasSym[SO]] | ConcreteFunction[_BareParams[Any], HasSym[SO]]
+type _CondCallee[SI, SO] = Function[Dual[SI, Any], HasSym[SO]] | ConcreteFunction[Dual[SI, Any], HasSym[SO]] | _BareCondCallee[SO]
 
 
 def _mapped_call(callee: _Callee[Any], length: int, inputs: Any, output: int = 0) -> Expr:
@@ -468,9 +469,13 @@ def _trace_capturing(fn: Callable[..., Any], base_spec: _Tuple, name: str) -> _T
     output_exprs = output_spec.flatten_symbolic(symbolic_outputs, f"{name} outputs")
   except ValueError as exc:
     raise TypeError(str(exc)) from exc
+  nodes = topo(output_exprs)
+  if hints := _input_hint_bindings(nodes, input_exprs):
+    output_exprs = substitute_many(output_exprs, hints)
+    nodes = topo(output_exprs)
   declared = {e.id for e in input_exprs}
   has_local: dict[int, bool] = {}
-  for node in topo(output_exprs):
+  for node in nodes:
     if node.op == ExprOp.INPUT:
       has_local[node.id] = node.id in declared
     elif node.op == ExprOp.CONST:
@@ -579,6 +584,8 @@ def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any, Any
 def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any, Any, Any, Any, Any, Any, Any], SO], ...], a: Any, b: Any, c: Any, d: Any, e: Any, f: Any, g: Any, h: Any, /) -> SO: ...
 @overload
 def cond[SO, *Rest](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any, Any, Any, Any, Any, Any, Any, Any, *Rest], SO], ...], a: Any, b: Any, c: Any, d: Any, e: Any, f: Any, g: Any, h: Any, i: Any, /, *rest: *Rest) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_BareCondCallee[SO], ...], *operands: Any) -> SO: ...
 @overload
 def cond[SO: _SymTree](selector: ExprLike, branches: tuple[Callable[[], SO], ...]) -> SO: ...
 @overload

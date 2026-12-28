@@ -247,7 +247,7 @@ class _Evaluator:
       yield env, kept
       return
     axis, *rest = loops
-    r = axis if node is None else substitute(axis, env)
+    r = axis if node is None else simplify(replace_ranges(axis, env))
     if node is not None:
       explicit = axis.attrs["axis_type"] == AxisType.UNROLL
       expand = (auto or explicit) and _can_expand(r)

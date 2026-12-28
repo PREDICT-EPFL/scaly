@@ -8,6 +8,7 @@ import re
 import numpy as np
 import pytest
 
+from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 import scaly as sc
@@ -17,6 +18,15 @@ from scaly.ir.expr import is_map, topo
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import Lowering
 from scaly.passes.range import lower_function, main_proc
+
+
+def test_a_hinted_input_can_still_be_differentiated() -> None:
+  x = sc.sym("x", 4)
+  hinted = x.scalar()
+  grad = sc.gradient(sc.sumsqr(hinted), hinted)
+  function = ConcreteFunction._from_exprs("hinted_input_gradient", (x,), (grad,), ("x",), ("grad",))
+  value = np.arange(4.0)
+  np.testing.assert_array_equal(function(value), 2 * value)
 
 
 @pytest.mark.parametrize("hint", ["scalar", "block"])

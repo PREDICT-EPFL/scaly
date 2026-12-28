@@ -57,10 +57,16 @@ def test_substituting_a_store_value_keeps_its_loop_bound() -> None:
   axis = range_(0, Carried(5, trip=True), index(a, 0) + 0)
   memo = {}
   simplify(axis + 2, memo)
-  value = substitute(axis + index(b, 0), {index(b, 0): const(2)}, memo=memo)
-  verify_range((store(param("out", 5, dtypes.int64, "output"), axis, value, (axis,)),))
   points = np.arange(3, dtype=np.int64)
-  np.testing.assert_array_equal(evaluate(value, {axis: points}), points + 2)
+  for node, mapping, expected in (
+    (axis + index(b, 0), {index(b, 0): const(2)}, points + 2),
+    (axis + index(a, 0), {index(a, 0): const(2)}, points + 2),
+    (index(b, 0), {index(b, 0): axis}, points),
+    (axis, {index(b, 0): const(2)}, points),
+  ):
+    value = substitute(node, mapping, memo=memo)
+    verify_range((store(param("out", 5, dtypes.int64, "output"), axis, value, (axis,)),))
+    np.testing.assert_array_equal(evaluate(value, {axis: points}), expected)
 
 
 def test_affine_runs_compare_differences_without_integer_overflow() -> None:
