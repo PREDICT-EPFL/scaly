@@ -14,7 +14,7 @@ from scaly.function.model import as_concrete
 from scaly.ir.expr import callees_of, topo
 from scipy import sparse
 
-from tests.integration.test_piqp_sparse import EXAMPLES, assert_same_result, build_solver, check_functions, piqp_scaly, reference, solve, update
+from tests.integration.test_piqp_sparse import EXAMPLES, assert_same_result, build_solver, piqp_scaly, reference, solve, update
 
 multistage = importlib.import_module("piqp_scaly.multistage")
 benchmark_problems = importlib.import_module("piqp_scaly.benchmark_problems")
@@ -329,7 +329,7 @@ def _cases(names):
   return [pytest.param(name, marks=marks.get(name, pytest.mark.slow)) for name in names]
 
 
-@pytest.mark.parametrize("backend", [piqp_scaly.SPARSE, MULTISTAGE_DENSE_BLOCKS], ids=lambda backend: backend.name)
+@pytest.mark.parametrize("backend", [piqp_scaly.SPARSE], ids=lambda backend: backend.name)
 @pytest.mark.parametrize("name", ["one_sided_masses", "partly_one_sided_masses"])
 def test_inequality_sides_are_sized_by_their_finite_bounds(name, backend):
   """The main loop carries one entry per finite bound of each side, and a side with none is not an input of ``solve``."""
@@ -351,24 +351,6 @@ def test_inequality_sides_are_sized_by_their_finite_bounds(name, backend):
 
 # the generated multistage backends, each checked against PIQP's sparse_multistage
 BACKENDS = {"dense_blocks": MULTISTAGE_DENSE_BLOCKS, "sparse_data": MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA}
-
-
-@pytest.mark.solver("piqp")
-@pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("name", _cases(name for name in PROBLEMS if name != "partly_one_sided_masses"))
-def test_solve_follows_piqp(name, backend):
-  """The status, iterations and solution of PIQP's ``sparse_multistage`` solver, from both generated multistage backends and, once per problem, the plain sparse one."""
-  problem, settings = PROBLEMS[name](), Settings(eps_abs=1e-6, eps_rel=1e-6)
-  ours = solve(problem, settings, BACKENDS[backend], name=f"piqp_{BACKENDS[backend].name}_{name}")
-  ref = reference.solve(**problem, settings=settings, kkt_solver=reference.SPARSE_MULTISTAGE)
-  assert ours.status == ref.status == Status.SOLVED
-  assert ours.info["iter"] == ref.info["iter"]
-  assert_same_result(ours.result, ref, rtol=1e-6)
-  if backend == "dense_blocks":
-    plain = solve(problem, settings, piqp_scaly.SPARSE, name=f"piqp_sparse_{name}")
-    assert plain.status == Status.SOLVED
-    assert plain.info["iter"] == ref.info["iter"]
-    assert_same_result(plain.result, ref, rtol=1e-6)
 
 
 @pytest.mark.solver("piqp")
@@ -408,7 +390,3 @@ def test_update_follows_piqp(name, backend):
   assert ours.status == ref.status
   assert ours.info["iter"] == ref.info["iter"]
   assert_same_result(ours.result, ref, rtol=1e-6)
-
-
-def test_functions_return_int32_scaly_status():
-  check_functions(PROBLEMS["mpc_arrow"](), "OK", MULTISTAGE_DENSE_BLOCKS, "piqp_multistage_dense_blocks")

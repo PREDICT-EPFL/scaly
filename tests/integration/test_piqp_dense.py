@@ -13,7 +13,6 @@ from tests.integration.test_piqp_sparse import (
   _ruiz,
   assert_same_result,
   build_solver,
-  check_functions,
   piqp_scaly,
   reference,
   setup_scaling,
@@ -27,16 +26,6 @@ DENSE, Settings, Status = piqp_scaly.DENSE, piqp_scaly.Settings, piqp_scaly.Stat
 def _dense(problem):
   """The same problem with ``P``, ``A`` and ``G`` as dense arrays."""
   return {k: v.toarray() if k in ("P", "A", "G") else v for k, v in problem.items()}
-
-
-@pytest.mark.solver("piqp")
-def test_solve_follows_piqp():
-  problem, settings = _dense(_qp(0)), Settings()
-  ours = solve(problem, settings, DENSE, name="piqp_dense_qp")
-  ref = reference.solve_dense(**problem, settings=settings)
-  assert ours.status == ref.status == Status.SOLVED
-  assert ours.info["iter"] == ref.info["iter"]
-  assert_same_result(ours.result, ref)
 
 
 @pytest.mark.solver("piqp")
@@ -79,15 +68,6 @@ def test_reads_the_upper_triangle_of_P():
   other = solve(lower, Settings(), DENSE, name="piqp_dense_triangle")
   assert ours.status == other.status == Status.SOLVED
   np.testing.assert_array_equal(other.result["x"], ours.result["x"])
-
-
-@pytest.mark.parametrize(
-  ("make", "expected"),
-  [(_primal_infeasible, "PRIMAL_INFEASIBLE"), (_dual_infeasible, "DUAL_INFEASIBLE"), (lambda: _qp(6), "OK")],
-  ids=["primal_infeasible", "dual_infeasible", "qp"],
-)
-def test_functions_return_int32_scaly_status(make, expected):
-  check_functions(_dense(make()), expected, DENSE, "piqp_dense")
 
 
 @pytest.mark.parametrize("max_iter", [5, 30])

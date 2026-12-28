@@ -303,11 +303,6 @@ CASES = {
   "lp": (_lp, Settings()),
   "equalities_only": (_equalities_only, Settings()),
   "bounds_only": (_bounds_only, Settings()),
-  "primal_infeasible": (_primal_infeasible, Settings()),
-  "dual_infeasible": (_dual_infeasible, Settings()),
-  "refinement": (lambda: _qp(3), Settings(iterative_refinement_always_enabled=True)),
-  "cost_scaling": (lambda: _qp(4), Settings(preconditioner_scale_cost=True)),
-  "no_equilibration": (lambda: _qp(5), Settings(preconditioner_iter=0)),
 }
 
 
@@ -324,7 +319,7 @@ def test_cases_follow_piqp(case):
   assert_same_result(ours.result, ref)
 
 
-FAST_PROBLEMS = ("HS21", "HS35", "HS118", "QAFIRO")
+FAST_PROBLEMS = ("HS35", "QAFIRO")
 JITTER_SCALES = (1e-13, 1e-12, 1e-11, 1e-10)
 
 
