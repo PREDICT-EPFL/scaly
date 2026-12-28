@@ -1125,8 +1125,9 @@ def test_mapped_stages_over_shifted_ranges_pack_one_hessian_without_a_horizon_sl
   ]
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=vector_width))
   rng = np.random.default_rng(619)
-  args = rng.normal(size=3 * 10), rng.normal(size=2 * 10 + 1), 0.7, rng.normal(size=3 * 9)
-  np.testing.assert_allclose(_tracking_hessian(9, terminal)(*args).toarray(), _np_tracking_hessian(*args, terminal), rtol=1e-13, atol=1e-13)
+  for n in (8, 16) if isinstance(terminal, str) else (9,):
+    args = rng.normal(size=3 * (n + 1)), rng.normal(size=2 * (n + 1) + 1), 0.7, rng.normal(size=3 * n)
+    np.testing.assert_allclose(_tracking_hessian(n, terminal)(*args).toarray(), _np_tracking_hessian(*args, terminal), rtol=1e-13, atol=1e-13)
   if isinstance(terminal, str):
     assert sum(scratch[0]) == sum(scratch[1])
   else:
