@@ -111,7 +111,11 @@ def render(fun: ConcreteFunction, out_dir: Path) -> Rendered:
       *library["compile_flags"],
     )
     sources += [(path, flags) for path in library["sources"]]
-    link += [*(f"-L{path}" for path in library["library_dirs"]), *(f"-l{name}" for name in library["link"])]
+    link += [
+      *(f"-L{path}" for path in library["library_dirs"]),
+      *(f"-Wl,-rpath,{path}" for path in library["library_dirs"]),
+      *(f"-l{name}" for name in library["link"]),
+    ]
   width = module.recipe.vector_width
   return Rendered(
     symbol=c_ident(fun.name),

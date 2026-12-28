@@ -423,17 +423,18 @@ def write_outputs(out_dir: Path, timeout: float = 120) -> None:
 
 def run_kernel(rendered: Rendered, out_dir: Path, benchmark_min_time: str, timeout: float = 120) -> tuple[str, dict[int, float], str]:
   benchmark = benchmark_name(rendered)
+  json_path = out_dir / "benchmark.json"
   cmd = [
     str(out_dir / ("benchmark.exe" if sys.platform == "win32" else "benchmark")),
     f"--benchmark_min_time={benchmark_min_time}",
-    "--benchmark_format=json",
+    f"--benchmark_out={json_path}",
+    "--benchmark_out_format=json",
     f"--benchmark_filter={benchmark}",
   ]
 
   def archive(stdout, stderr) -> tuple[str, str]:
     stdout, stderr = _text(stdout), _text(stderr)
-    (out_dir / "benchmark.json").write_text(stdout)
-    (out_dir / "run.log").write_text(f"$ {shlex.join(cmd)}\n{stderr}")
+    (out_dir / "run.log").write_text(f"$ {shlex.join(cmd)}\n{stderr}\n{stdout}")
     return stdout, stderr
 
   try:
@@ -445,9 +446,9 @@ def run_kernel(rendered: Rendered, out_dir: Path, benchmark_min_time: str, timeo
     stdout, stderr = archive(e.stdout, e.stderr)
     note = (stderr + stdout)[-400:].strip().replace("\n", " ")
     return "runtime_error", {}, note
-  stdout, _ = archive(proc.stdout, proc.stderr)
+  archive(proc.stdout, proc.stderr)
   try:
-    entries = json.loads(stdout)["benchmarks"]
+    entries = json.loads(json_path.read_text())["benchmarks"]
     prefix = f"{benchmark}/"
     runtimes = {
       int(entry["name"].removeprefix(prefix)): float(entry["cpu_time"])
