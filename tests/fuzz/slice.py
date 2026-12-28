@@ -18,6 +18,8 @@ import sys
 from .programs import draw
 from .run import NATIVE, check, check_derivatives, sanitizers
 
+assert sys.platform != "win32", "the runner needs dlopen, and the time limit needs process groups"
+
 SEEDS = range(24, 96)  # those of the slow shards in test_random_programs.py
 LIMIT = 900  # seconds for one program, above the 300 that run.py gives the C compiler before it tries again without optimizing
 CHECKS = {
