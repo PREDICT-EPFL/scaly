@@ -168,7 +168,7 @@ def _reduce_shape(expr: Expr) -> str | None:
   if kind not in {"add", "max", "min", "any", "all"}:
     return "REDUCE requires kind add, max, min, any or all"
   if (kind in {"any", "all"}) != expr.type.dtype.is_bool:
-    return "REDUCE of kind any or all takes booleans"
+    return "REDUCE requires boolean operands for any and all, and numeric operands for other kinds"
   if not isinstance(axes, tuple) or any(not isinstance(i, int) or i < 0 or i >= len(expr.args[0].shape) for i in axes):
     return "REDUCE requires normalized axes"
   if tuple(sorted(set(axes))) != axes:

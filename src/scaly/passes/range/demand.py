@@ -187,7 +187,7 @@ def _terms(node: RangeNode) -> list[RangeNode] | None:
   if not any(n.op == RangeOp.REDUCE and n.attrs["kind"] == "all" for n in toposort(loops, scalar_args)):
     return None
   cheap = [t for t in leaves if t not in loops]
-  # A false first entry can rule out an all reduction before its loop runs.
+  # When two tests fail at different points, probing the first entry of each all can avoid running both loops.
   firsts = [
     substitute(t.args[1], dict.fromkeys(t.args[2:], const(0)))
     for t in loops

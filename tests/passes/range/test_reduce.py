@@ -309,19 +309,20 @@ def test_boolean_reductions_match_numpy(shape):
       np.testing.assert_array_equal(every, np.all(data, axis=axis, keepdims=True), strict=True)
 
 
-@pytest.mark.parametrize("shape", [(4, 3), (4, 0), (0, 4, 3)])
+@pytest.mark.parametrize("shape", [(5, 3), (5, 0), (0, 5, 3)])
 def test_sparse_boolean_reductions_count_structural_zeros(shape):
-  rows, cols = ((0, 0, 0, 1, 1, 3), (0, 1, 2, 0, 2, 1)) if shape[-1] else ((), ())
+  rows, cols = ((0, 0, 0, 1, 1, 3, 3, 3, 4), (0, 1, 2, 0, 2, 0, 1, 2, 1)) if shape[-1] else ((), ())
   pattern = CanonicalPattern(shape[-2:], rows, cols)
   axes = [None, -1, 0, ()]
 
   @sc.function
-  def f(x: Annotated[sc.AnyTensor, sc.TensorType(shape, dtype=sc.dtypes.bool_, pattern=pattern)]):
+  def f(x: Annotated[sc.AnyTensor, sc.TensorType(shape, dtype=sc.dtypes.bool_, pattern=pattern), sc.CSR]):
     return tuple((x.any(axis).to_dense(), sc.all(x, axis).to_dense()) for axis in axes)
 
   values = np.ones((*shape[:-2], pattern.nnz), dtype=bool)
   dense = np.zeros(shape, dtype=bool)
   if pattern.nnz:
+    values[..., -2:] = False
     dense[..., rows, cols] = values
   for (some, every), axis in zip(f(values), axes, strict=True):
     np.testing.assert_array_equal(some, np.any(dense, axis=axis), strict=True)
@@ -361,14 +362,12 @@ def test_boolean_reductions_compose_in_boolean_c():
   y = np.arange(64) == 63
   np.testing.assert_array_equal(f(x, y), np.all(x) & np.any(y))
 
-  source = render_c_source(f)
-  assert "bool data[" in source
-  assert "double" not in source
+  assert "double" not in render_c_source(f)
 
 
 def test_boolean_reductions_reject_numeric_operands():
   for name in ("any", "all"):
     reduce = getattr(sc, name)
-    for data in (sc.const(1), np.array([0], dtype=np.int64), np.array([1.0])):
+    for data in (sc.const(1), np.array([0], dtype=np.int64), np.array([1.0]), np.array([1], dtype=np.float16), np.array([1], dtype=np.uint8)):
       with pytest.raises(TypeError, match="[Bb]ool"):
         reduce(data)

@@ -309,7 +309,7 @@ def _reduce_operands(n: RangeNode) -> str | None:
   if len(n.args) < 3 or n.attrs.get("kind") not in REDUCTIONS:
     return "REDUCE takes start, body and at least one range, with kind add, sub, max, min, any or all"
   if (n.attrs["kind"] in {"any", "all"}) != n.dtype.is_bool:
-    return "REDUCE of kind any or all takes booleans"
+    return "REDUCE requires boolean operands for any and all, and numeric operands for other kinds"
   if n.attrs["kind"] == "sub" and n.attrs.get("ordered") is not True:
     return "subtraction REDUCE must preserve sequential order"
   start, body, *loops = n.args

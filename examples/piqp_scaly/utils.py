@@ -55,10 +55,6 @@ def zeros(size: int) -> sc.Expr:
   return sc.const(np.zeros(size))
 
 
-def to_float(mask: sc.Expr) -> sc.Expr:
-  return sc.cast(mask, F64)
-
-
 def _expr(x: Any) -> sc.Expr:
   return x if isinstance(x, sc.Expr) else sc.const(float(x))
 
