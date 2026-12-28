@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from operator import is_
 
 from .layout import SparseLayout
 from .program import SCALAR_OPS, UNARY_FN_OPS, ProgramOp
@@ -20,6 +21,9 @@ _LOGIC = frozenset({ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT})
 _STORAGE = frozenset({RangeOp.STORE, RangeOp.SPARSE_CONTRACT})
 _LOOP_AXES = frozenset({AxisType.LOOP, AxisType.VECTOR, AxisType.UNROLL})
 _REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
+_MISSING = object()
+
+type _CheckedControls = dict[str, tuple[RangeNode, dict[int, RangeNode]]]
 
 
 def verify_range(
@@ -42,6 +46,7 @@ def verify_range(
     graph, roots = None, tuple(stores)
   order = toposort(roots)
   reduction_axes = {r for n in order if n.op == RangeOp.REDUCE for r in n.args[2:]}
+  controls: _CheckedControls = {}
   for node in order:
     if (
       node.op == RangeOp.RANGE
@@ -52,11 +57,12 @@ def verify_range(
       raise VerifyError(
         "verify_range: node op=range failed rule 'range-attrs': a Carried range may be VECTOR only in an unordered REDUCE; a CARRIED_LOOP never splits"
       )
-    result = spec.check(node)
+    control = node.op in CONTROL
+    result = _check_control(node, spec, controls) if control and type(spec) is Spec else spec.check(node)
     if result is not None:
       rule, diag = result
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule {rule.description!r}: {diag}")
-    if node.op in CONTROL:
+    if control:
       for nested in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
         if nested is not None and (id(nested), spec) not in checked:
           verify_range(nested, spec, _checked=checked)
@@ -183,10 +189,52 @@ def _index_operands(n: RangeNode) -> str | None:
   return None
 
 
-def _control_operands(n: RangeNode) -> str | None:
+def _check_control(n: RangeNode, spec: Spec, checked: _CheckedControls) -> tuple[Rule, str] | None:
+  for rule in spec.candidates(n.op):
+    diag = _control_operands(n, checked) if rule.check is _control_operands else rule.check(n)
+    if diag is not None:
+      return rule, diag
+  return None
+
+
+def _same_items(a: object, b: object) -> bool:
+  return a is b or type(a) is tuple is type(b) and len(a) == len(b) and all(map(is_, a, b))
+
+
+def _same_invocation(n: RangeNode, previous: RangeNode) -> bool:
+  if n.op is not previous.op or n.args != previous.args or len(n.attrs) != len(previous.attrs):
+    return False
+  # RangeNode freezes each result's tuples separately. Check the contents by identity
+  # so a value that compares equal but has the wrong type cannot bypass validation.
+  for name, value in previous.attrs.items():
+    if name in {"output", "size"}:
+      continue
+    other = n.attrs.get(name, _MISSING)
+    if name == "outputs" and type(value) is tuple is type(other) and len(value) == len(other):
+      if all(map(_same_items, value, other)):
+        continue
+    elif _same_items(value, other):
+      continue
+    return False
+  return True
+
+
+def _control_result(n: RangeNode, buffers: dict[int, RangeNode]) -> str | None:
+  if n.attrs.get("output") not in buffers:
+    return "control result must select one of the distinct output slots"
+  buf = buffers[n.attrs["output"]]
+  if buf.dtype != n.dtype or buf.attrs["size"] != n.attrs.get("size"):
+    return "control result dtype and size must match its selected buffer"
+  return None
+
+
+def _control_operands(n: RangeNode, checked: _CheckedControls | None = None) -> str | None:
   outputs = n.attrs.get("outputs")
-  if not isinstance(n.attrs.get("invocation"), str) or not isinstance(outputs, tuple) or not outputs:
+  invocation = n.attrs.get("invocation")
+  if not isinstance(invocation, str) or not isinstance(outputs, tuple) or not outputs:
     return "control boundary requires an invocation name and output buffers"
+  if checked is not None and len(outputs) > 1 and (cached := checked.get(invocation)) is not None and _same_invocation(n, cached[0]):
+    return _control_result(n, cached[1])
   if any(
     not isinstance(pair, tuple)
     or len(pair) != 2
@@ -200,11 +248,10 @@ def _control_operands(n: RangeNode) -> str | None:
   buffers = dict(outputs)
   if any(_param_attrs(buf) is not None for buf in buffers.values()):
     return "control output buffers must have valid PARAM attributes"
-  if len(buffers) != len(outputs) or n.attrs.get("output") not in buffers:
+  if len(buffers) != len(outputs):
     return "control result must select one of the distinct output slots"
-  buf = buffers[n.attrs["output"]]
-  if buf.dtype != n.dtype or buf.attrs["size"] != n.attrs.get("size"):
-    return "control result dtype and size must match its selected buffer"
+  if (diag := _control_result(n, buffers)) is not None:
+    return diag
   # The test under which the statement runs, if any, comes last.
   args = n.args[:-1] if n.args and n.args[-1].op == RangeOp.RANGE and n.args[-1].attrs["domain"] == Carried(1, trip=True) else n.args
   if any(a.op not in {RangeOp.PARAM, *CONTROL, RangeOp.STORE} for a in args):
@@ -296,6 +343,8 @@ def _control_operands(n: RangeNode) -> str | None:
       for i, buf in buffers.items()
     ):
       return "conditional branch outputs must match its result buffers"
+  if checked is not None and len(outputs) > 1:
+    checked[invocation] = n, buffers
   return None
 
 
