@@ -1,6 +1,6 @@
 name: x86 timing
 
-# Throwaway: times the C of four versions of the compiler on hosted runners. Not meant to merge.
+# Throwaway: times the C of three versions of the compiler on hosted runners. Not meant to merge.
 on:
   push:
     branches: [ted/time-x86-after-707]
@@ -17,24 +17,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2]
+        machine: [1, 2, 3, 4]
         setting:
-          - {name: gcc-4-lanes, cc: gcc, avx512: "0"}
-          - {name: clang-4-lanes, cc: clang, avx512: "0"}
           - {name: clang-8-lanes, cc: clang, avx512: ""}  # GCC 13.3 gets AVX-512 shuffles wrong, so Scaly gives it four lanes
     env:
       SCALY_AVX512: ${{ matrix.setting.avx512 }}
     steps:
+      - name: Stop on a machine without AVX-512
+        run: lscpu | grep "Model name"; grep -q avx512f /proc/cpuinfo
+
       - uses: actions/checkout@v7
         with: {path: bench}
       - uses: actions/checkout@v7
         with: {path: before, ref: 39ad3972457c5097c044e2739043bce97443d5a9}
       - uses: actions/checkout@v7
-        with: {path: r703, ref: d74c2ec99ee1f5aa4bdb0f4aba088dcb23990d80}
+        with: {path: r707, ref: ac672c2981f18e601a11e3a9e40d42f8dfc68525}
+
       - uses: actions/checkout@v7
-        with: {path: r705, ref: 6e24b4f9b26353b2450cd5dd5b5f22a5cb4f658a}
-      - uses: actions/checkout@v7
-        with: {path: now, ref: ac672c2981f18e601a11e3a9e40d42f8dfc68525}
+        with: {path: now, ref: main}
 
       - uses: astral-sh/setup-uv@v10.2.0
         with:
@@ -53,11 +53,11 @@ jobs:
           uv sync --frozen --no-install-package scaly-piqp --no-install-package scaly-ipopt --no-install-package scaly-fatrop
           uv pip install --no-deps ../dist/scaly_piqp-*.whl ../dist/scaly_ipopt-*.whl ../dist/scaly_fatrop-*.whl
 
-      - name: Time the four versions
+      - name: Time the three versions
         run: |
           sudo apt-get update -q && (sudo apt-get install -yq clang-20 || sudo apt-get install -yq clang-19) >/dev/null
           mkdir bin && ln -s "$(command -v clang-20 || command -v clang-19)" bin/clang
-          PATH="$PWD/bin:$PATH" bash bench/x86_timing/run.sh out ${{ matrix.setting.cc }} before=before r703=r703 r705=r705 now=now
+          PATH="$PWD/bin:$PATH" bash bench/x86_timing/run.sh out ${{ matrix.setting.cc }} before=before r707=r707 now=now
 
       - uses: actions/upload-artifact@v7
         if: always()
