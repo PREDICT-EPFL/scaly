@@ -302,25 +302,26 @@ def plan(release, monkeypatch, tmp_path, versions, tagged=()):
   monkeypatch.setattr(sys, "argv", [str(SCRIPT), "plan"])
   release.main()
   outputs = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
-  return {p["name"]: p["flags"] for p in json.loads(outputs["packages"])}, outputs["pages"]
+  return {p["name"]: p["flags"] for p in json.loads(outputs["packages"])}, outputs["pages"], set(outputs["pins"].split())
 
 
-PLUGINS = ("scaly-sqp", "scaly-piqp", "scaly-ipopt")
+PLUGINS = ("scaly-sqp", "scaly-piqp", "scaly-ipopt", "scaly-fatrop")
 
 
 def test_an_alpha_is_a_prerelease_that_leaves_latest_and_pages_alone(release, monkeypatch, tmp_path):
-  flags, pages = plan(release, monkeypatch, tmp_path, dict.fromkeys(("scaly", *PLUGINS), "0.2.0a1"))
+  flags, pages, pins = plan(release, monkeypatch, tmp_path, dict.fromkeys(("scaly", *PLUGINS), "0.2.0a1"))
   assert flags == dict.fromkeys(("scaly", *PLUGINS), ["--latest=false", "--prerelease"])
   assert pages == "false"
+  assert pins == {f"{name}==0.2.0a1" for name in ("scaly", *PLUGINS)}
 
 
 def test_a_stable_core_release_becomes_latest_and_publishes_its_documentation(release, monkeypatch, tmp_path):
-  flags, pages = plan(release, monkeypatch, tmp_path, {"scaly": "0.2.0"} | dict.fromkeys(PLUGINS, "0.2.0a1"), tagged=PLUGINS)
+  flags, pages, _ = plan(release, monkeypatch, tmp_path, {"scaly": "0.2.0"} | dict.fromkeys(PLUGINS, "0.2.0a1"), tagged=PLUGINS)
   assert flags == {"scaly": ["--latest"]}
   assert pages == "true"
 
 
 def test_a_plugin_only_release_leaves_latest_and_pages_alone(release, monkeypatch, tmp_path):
-  flags, pages = plan(release, monkeypatch, tmp_path, dict.fromkeys(("scaly", *PLUGINS), "0.2.0"), tagged=("scaly", "scaly-sqp", "scaly-ipopt"))
+  flags, pages, _ = plan(release, monkeypatch, tmp_path, dict.fromkeys(("scaly", *PLUGINS), "0.2.0"), tagged=("scaly", *(p for p in PLUGINS if p != "scaly-piqp")))
   assert flags == {"scaly-piqp": ["--latest=false"]}
   assert pages == "false"
