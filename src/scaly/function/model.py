@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 import hashlib
 import inspect
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
@@ -19,8 +20,6 @@ from .spec import (
   classes,
   inferred_input_spec,
   is_named_tuple,
-  like,
-  record,
   _Spec,
   _Tuple,
   _Hole,
@@ -30,6 +29,7 @@ from .spec import (
   _pattern_hole,
   _shape_hole,
   _leaves,
+  _map_leaves,
   flat_spec,
 )
 
@@ -127,7 +127,7 @@ def _bound_dtype(value: Any) -> DType:
   """The dtype a dtype hole binds from an expression, a NumPy or SciPy array, or a Python value."""
   if isinstance(value, Expr):
     return value.type.dtype
-  return dtypes.from_name((value if _is_scipy_sparse(value) else np.asarray(value)).dtype.name)
+  return dtypes.from_name((value if type(value) is np.ndarray or _is_scipy_sparse(value) else np.asarray(value)).dtype.name)
 
 
 def _mangle(
@@ -360,10 +360,24 @@ class Function[Parameters, Result]:
     layouts = (() if self.inputs is None else self.inputs.with_types(types).layouts) + (() if self.outputs is None else self.outputs.layouts)
     return (types, layouts) if any(layout is not None for layout in layouts) else types
 
+  @cached_property
+  def _fixed_call_instance(self) -> ConcreteFunction[Any, Any] | None:
+    if self.inputs is None or self.inputs.is_variadic or self.inputs.has_holes or self.inputs.has_records:
+      return None
+    instance = self.instantiate()
+    actual = instance.input_spec
+    if not instance.symbolic_only and not actual.has_records and self.inputs.types == actual.types:
+      if _structure(self.inputs.unflatten(self.inputs.types)) != _structure(actual.unflatten(actual.types)):
+        return None
+      return instance
+    return None
+
   def _resolve(self, args: tuple[Any, ...], what: str) -> ConcreteFunction[Any, Any]:
     return self._prepare_arguments(args, what)[0]
 
-  def _prepare_arguments(self, args: tuple[Any, ...], what: str) -> tuple[ConcreteFunction[Any, Any], tuple[Any, ...]]:
+  def _prepare_arguments(
+    self, args: tuple[Any, ...], what: str, *, fixed: ConcreteFunction[Any, Any] | None = None
+  ) -> tuple[ConcreteFunction[Any, Any], tuple[Any, ...]]:
     if self.symbolic_only and any(not isinstance(leaf, Expr) for leaf in _leaves(args)):
       raise TypeError(f"{what}: symbolic-only function requires Expr inputs; wrap numerical constants in scaly.const")
     spec_root = self.inputs
@@ -375,10 +389,6 @@ class Function[Parameters, Result]:
     canonical = []
 
     def bind(spec: _Spec | None, value: Any) -> Any:
-      if isinstance(spec, _Tuple):
-        return record(spec.cls, (bind(part, item) for part, item in zip(spec.parts, spec.unpack(value, what), strict=True)))
-      if spec is None and isinstance(value, tuple):
-        return like(value, (bind(None, item) for item in tuple.__iter__(value)))
       if spec is None:
         _check_bare_leaf(value, what)
       decl = None if spec is None else spec.decls[0]
@@ -386,7 +396,7 @@ class Function[Parameters, Result]:
       infer_dtype = spec is None or _dtype_hole(decl)
       if infer_dtype and not isinstance(value, Expr) and not _is_scipy_sparse(value):
         value = np.asarray(value)
-      dtype = _bound_dtype(value) if infer_dtype else TensorType(()).dtype if decl is None else decl.dtype
+      dtype = _bound_dtype(value) if infer_dtype else dtypes.float64 if decl is None else decl.dtype
       if isinstance(value, Expr):
         shape = value.shape
         if value.type.dtype != dtype:
@@ -394,11 +404,14 @@ class Function[Parameters, Result]:
         if decl is not None and not _pattern_hole(decl) and value.type.pattern is not decl.pattern:
           raise ValueError(f"{what}: different stored pattern for {name!r}")
       else:
-        shape = np.shape(value)
-        if decl is not None and decl.pattern is not None and shape == decl.storage_shape:
+        shape = value.shape if type(value) is np.ndarray else np.shape(value)
+        if decl is not None and decl.pattern is not None and shape != decl.shape and shape == decl.storage_shape:
           shape = decl.shape
       if decl is not None and not _shape_hole(decl) and shape != decl.shape:
         raise ValueError(f"{what}: expected shape {decl.shape} for {name!r}, got {shape}")
+      if fixed is not None:
+        prepared.append(value)
+        return None
       if spec is None or _pattern_hole(decl):
         pattern = value.type.pattern if isinstance(value, Expr) else None
         if _is_scipy_sparse(value):
@@ -412,13 +425,23 @@ class Function[Parameters, Result]:
       prepared.append(value)
       return TensorType(shape) if decl is None else decl
 
-    skeleton = bind(spec_root, args)
+    skeleton = _map_leaves(spec_root, args, what, bind, rebuild=fixed is None)
+    if fixed is not None:
+      return fixed, tuple(prepared)
     instance = self._bind(skeleton, what, canonical=self.symbolic_only)
     for index in canonical:
       layout = instance.input_spec.layouts[index]
       assert layout is not None
       prepared[index] = prepared[index][..., layout.permutation]
     return instance, cast(tuple[Any, ...], instance.input_spec.unflatten(tuple(prepared)))
+
+  def _evaluate(self, args: tuple[Any, ...], *, numerical: bool = False) -> Any:
+    fixed = self._fixed_call_instance if self.instances else None
+    what = f"{self.name}.numerical_call" if numerical else self.name
+    instance, prepared = self._prepare_arguments(args, what, fixed=fixed)
+    if fixed is not None:
+      return instance._evaluate(prepared, flat=True, numerical=numerical)
+    return instance.numerical_call(*prepared) if numerical else instance(*prepared)
 
   def _bind(self, skeleton: Any, what: str, *, canonical: bool = False) -> ConcreteFunction[Any, Any]:
     """Select the instance for ``skeleton``.
@@ -451,8 +474,7 @@ class Function[Parameters, Result]:
       """Bind open input types and call the instance. An empty call evaluates numerically unless symbolic-only."""
       if self.symbolic_only:
         return self.symbolic_call(*args)
-      instance, prepared = self._prepare_arguments(args, self.name)
-      return instance(*prepared)
+      return self._evaluate(args)
 
     def symbolic_call(self, *args: Any) -> Any:
       """Embed a symbolic call, including the zero-input case."""
@@ -463,8 +485,7 @@ class Function[Parameters, Result]:
       """Bind shapes, compile the instance, and evaluate its numerical outputs."""
       if self.symbolic_only:
         raise TypeError(f"{self.name}: symbolic-only function cannot be called numerically; call it inside a @sc.function")
-      instance, prepared = self._prepare_arguments(args, f"{self.name}.numerical_call")
-      return instance.numerical_call(*prepared)
+      return self._evaluate(args, numerical=True)
 
   @classmethod
   def _from_instance[P, R](cls, instance: ConcreteFunction[P, R]) -> Function[P, R]:

@@ -38,7 +38,32 @@ def test_dense_layout_reshape_uses_logical_order():
     return x.reshape((6,))
 
   x = np.arange(6, dtype=float).reshape(2, 3)
-  np.testing.assert_array_equal(fun(x), x.reshape(6))
+  x.flags.writeable = False
+
+  class ArraySubclass(np.ndarray):
+    pass
+
+  strided = np.repeat(x, 2, axis=1)[:, ::2]
+  swapped = x.astype(x.dtype.newbyteorder("S"))
+  for value in (x, x, np.asfortranarray(x), x[:, ::-1], strided, swapped, x.view(ArraySubclass), x.astype(np.float32), x.astype(int), x.tolist()):
+    result = fun(value)  # ty: ignore[no-matching-overload]
+    np.testing.assert_array_equal(result, np.asarray(value).reshape(6))
+    assert not np.shares_memory(result, value)
+
+
+def test_warm_call_with_overlapping_unaligned_read_only_inputs() -> None:
+  fun = sc.Function.build(lambda x, y: x - 2 * y, (sc.Vector2d, sc.Vector2d))
+  storage = np.ndarray(3, dtype=np.float64, buffer=bytearray(3 * 8 + 1), offset=1)
+  storage[:] = [1, 2, 4]
+  x, y = storage[:2], storage[1:]
+  x.flags.writeable = y.flags.writeable = False
+  assert np.shares_memory(x, y) and not x.flags.aligned and not y.flags.aligned
+
+  cold = fun(x, y)
+  warm = fun(x, y)
+  np.testing.assert_array_equal(cold, x - 2 * y)
+  np.testing.assert_array_equal(warm, cold)
+  assert not np.shares_memory(warm, storage)
 
 
 def test_dense_layout_calls_maps_and_derivatives():
