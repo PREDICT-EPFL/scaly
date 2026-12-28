@@ -236,10 +236,10 @@ under those directories counted as high risk, so a rename paid for the review fo
 review at raised effort, and the label stopped saying which changes deserve them. A refactor that
 changes a snapshot or what a test expects is high risk from then on.
 
-## Optional reviews
+## Optional modes
 
-Two more reviews exist for the cases the ordinary one does not cover. Each runs only when a
-maintainer asks for it by name, and `cross-review` holds the procedure.
+Two more procedures exist for the cases the ordinary workflow does not cover. Each has its own
+skill and runs only when a maintainer asks for it by name.
 
 - **`design-bakeoff`**, for an architecture question with several plausible answers. Two or three
   architects on different models each build a small working slice of their own design, with a
@@ -348,7 +348,8 @@ the rule holds only because `AGENTS.md` states it and every agent follows it.
 | Each maintainer's private instructions | Which model fills each role and which one replaces a reviewer that a provider refuses, their machines, their usage rule |
 
 The skills that form this workflow move into the repository so that both maintainers run the same
-ones: `implement`, `plan-next`, `record-decisions`, `cross-review` and `prune-tests`.
+ones: `implement`, `plan-next`, `record-decisions`, `cross-review`, `design-bakeoff`, `fresh-eyes`
+and `prune-tests`.
 They are written for Scaly: they name its checks and its tracker directly, and they name T3 Code's
 tools directly, since both maintainers use it. They never name models, because the maintainers use
 different ones.

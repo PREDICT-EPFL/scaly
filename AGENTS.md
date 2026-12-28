@@ -102,7 +102,8 @@ What planning, implementing or reviewing a Scaly change needs to know, whatever 
 
 Scaly's procedures are skills. The workflow is `record-decisions` to end a design discussion with
 issues, `plan-next` to choose what starts, `implement` to build an issue, and `cross-review` and
-`prune-tests` as its finishing steps. Beside them are `inspect-issues` and `update-issues` for the
+`prune-tests` as its finishing steps. Beside them are `design-bakeoff` for competing architecture prototypes, `fresh-eyes` for a
+context-free simplicity audit of a multi-part branch, `inspect-issues` and `update-issues` for the
 tracker, `write-docs` for published prose, `benchmark-study` for measurements and the benchmark
 pages, and `port-from-devrush` for tests and examples from the frozen branch. Use them only when
 the user or another skill asks for one by name. They name roles, such as the reviewer for taste,

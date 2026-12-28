@@ -1,6 +1,6 @@
 ---
 name: cross-review
-description: Get one independent review of a Scaly change from the model whose role fits it, then confirm the fixes with a short check on the fix alone, or run one of the optional reviews a maintainer asks for by name (design panel, design-bakeoff, fresh-eyes). Use only when a maintainer or another skill asks for it by name, never on your own initiative.
+description: Get one independent review of a Scaly change from the model whose role fits it, then confirm the fixes with a short check on the fix alone, or run a design panel when a maintainer asks for it by name. Use only when a maintainer or another skill asks for it by name, never on your own initiative.
 ---
 
 # Cross-review
@@ -154,17 +154,9 @@ document that `core_compiler_roadmap.md` does not cover.
   taste, the reviewer for bugs and the big-picture reviewer, and to the second reviewer for taste
   for the hardest decisions. Ask each for a recommendation and its main risks. Sort the findings
   into act on, consider, noted and dismissed, and say where the models agree.
-- **`design-bakeoff`.** For an architecture question with several plausible answers. Two or three
-  architects on different models each get the same question, the same evidence and a worktree,
-  and each builds a small working slice of its own design with a measurement the others can
-  check. Then each criticises the other proposals. Nobody reviews its own design, and the thread
-  that asked proposes none. Report where they agree, what each withdrew and what each critique
-  found, and let the maintainer choose. The slices are evidence and are never merged.
-- **`fresh-eyes`.** For a compiler branch built from several parts, before its review. One
-  reviewer for taste gets the diff, the standards and the mantra of `AGENTS.md`, and nothing
-  else: no issue, no description, no decisions, no history. It answers one question: what here
-  could be deleted, merged, or replaced by a general step that already exists? Its findings are
-  "act on" or "note" like any other.
+
+For competing architecture prototypes or a context-free simplicity audit, use the standalone
+`design-bakeoff` and `fresh-eyes` skills.
 
 ## Record
 
