@@ -5731,6 +5731,7 @@ tests/passes/range/test_sparse_products.py::test_sparse_product_matches_scipy_in
 tests/passes/range/test_sparse_products.py::test_sparse_product_skips_absent_infinite_factors_but_keeps_stored_zeros
 tests/passes/range/test_sparse_products.py::test_weighted_gram_tables_and_workspace_follow_fill[128-32]
 tests/passes/range/test_sparse_products.py::test_weighted_gram_tables_and_workspace_follow_fill[64-5]
+tests/passes/range/test_vector_safety.py::test_a_deep_chain_of_locals_can_supply_a_lane_index
 tests/passes/range/test_vector_safety.py::test_dense_sum_splits_typed_accumulators_and_remainder[dtype0]
 tests/passes/range/test_vector_safety.py::test_dense_sum_splits_typed_accumulators_and_remainder[dtype1]
 tests/passes/range/test_vector_safety.py::test_dense_vectors_keep_their_dtype_and_tail[c-dtype0]
