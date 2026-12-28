@@ -133,8 +133,14 @@ def solve(
   problem: dict[str, Any], backend: Any = None, settings: Any = None, name: str = "maros_meszaros"
 ) -> tuple[Any, dict[str, Any], dict[str, Any]]:
   """``problem`` solved by the generated solver of ``backend`` (``SPARSE`` by default): PIQP's status, the solution and the info."""
-  from piqp_scaly import SPARSE, Settings, build_solver
-  from piqp_scaly.build import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS
+  from scaly.solvers.generated.qp_ipm import (
+    FROM_SCALY_STATUS,
+    INFO_FIELDS,
+    QPSettings as Settings,
+    SOLUTION_FIELDS,
+    SPARSE,
+    build_qp_solver as build_solver,
+  )
 
   import scaly as sc
 

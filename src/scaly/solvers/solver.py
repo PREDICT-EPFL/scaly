@@ -10,6 +10,7 @@ import numpy as np
 from ..function.annotated import Dual
 from ..function.spec import Array, _Spec, _Tuple
 from ..ir.expr import Expr
+from .generated import build_generated, is_generated_backend
 from .model import SolverFunction
 from .nlp import build_nlp
 from .qp import build_qp
@@ -92,8 +93,10 @@ def solver[V: Dual[Any, Any], P: Dual[Any, Any]](
   call and shares the generated module and cache entry. PIQP's ``sparse`` and SQP's
   ``qp`` select a fixed compiled matrix interface.
   """
-  selected = get_backend(backend)
   solver_name = name or f"{problem.name}_{backend}"
+  if is_generated_backend(backend):
+    return cast(Solver[V, P], build_generated(problem, backend, name=solver_name, options=options))
+  selected = get_backend(backend)
   if selected.kind == "nlp":
     nlp_backend = require_backend(backend, "nlp")
     return Solver(build_nlp(problem, nlp_backend, name=solver_name, options=options))

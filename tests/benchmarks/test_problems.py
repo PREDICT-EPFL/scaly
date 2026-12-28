@@ -162,8 +162,7 @@ def test_cholesky_checks_the_factor_and_status(tmp_path: Path) -> None:
 
 @pytest.mark.solver("piqp")
 def test_piqp_times_solve_with_state_from_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  from examples.piqp_scaly import Status
-  from examples.piqp_scaly.build import INFO_FIELDS, SOLUTION_FIELDS, TO_SCALY_STATUS
+  from scaly.solvers.generated.qp_ipm import INFO_FIELDS, SOLUTION_FIELDS, Status, TO_SCALY_STATUS
 
   case = registry.CASES["oscillating_masses/solve/scaly_sparse"]
   cell = tmp_path / "cell"

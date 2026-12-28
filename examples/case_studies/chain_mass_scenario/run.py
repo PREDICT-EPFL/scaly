@@ -23,9 +23,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import scaly as sc  # noqa: E402
-from piqp_scaly import DENSE, SPARSE, Settings, Solver, build_solver, reference  # noqa: E402
-from piqp_scaly.build import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS  # noqa: E402
-from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS  # noqa: E402
+from piqp_scaly import reference  # noqa: E402
+from scaly.solvers.generated.qp_ipm import (  # noqa: E402
+  DENSE,
+  FROM_SCALY_STATUS,
+  INFO_FIELDS,
+  MULTISTAGE_DENSE_BLOCKS,
+  MatrixQPSolver as Solver,
+  QPSettings as Settings,
+  SOLUTION_FIELDS,
+  SPARSE,
+  build_qp_solver as build_solver,
+)
 from problem import ChainMassScenarioProblem  # noqa: E402
 
 # the benchmark's PIQP settings, eps_abs = eps_rel = 1e-6

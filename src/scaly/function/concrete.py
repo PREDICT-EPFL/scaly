@@ -101,6 +101,7 @@ class CustomRules:
   sparsity: tuple[tuple[SparsityPattern, ...], ...] | None = None
   tangent: ConcreteFunction | None = None
   forward_results: tuple[int, ...] = ()
+  refuse_derivative: bool = False
 
   @cached_property
   def adjoint_key(self) -> tuple[str, ...]:

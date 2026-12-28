@@ -17,11 +17,16 @@ import numpy as np
 # piqp_scaly is a package in examples/, one level up.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from piqp_scaly import Settings, Status, build_solver  # noqa: E402
 from piqp_scaly.benchmark_problems import oscillating_masses  # noqa: E402
-from piqp_scaly.build import FROM_SCALY_STATUS, SOLUTION_FIELDS  # noqa: E402
-from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS  # noqa: E402
-from piqp_scaly.utils import Layout  # noqa: E402
+from scaly.solvers.generated.common import Layout  # noqa: E402
+from scaly.solvers.generated.qp_ipm import (  # noqa: E402
+  FROM_SCALY_STATUS,
+  MULTISTAGE_DENSE_BLOCKS,
+  QPSettings as Settings,
+  SOLUTION_FIELDS,
+  Status,
+  build_qp_solver as build_solver,
+)
 
 HORIZON, MASSES = 10, 2
 START = np.array([1.8, -1.8, 1.8, 1.8])  # the positions of both masses, then their velocities

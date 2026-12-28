@@ -19,8 +19,7 @@ from typing import Any
 import numpy as np
 from scipy import sparse
 
-from .results import Status
-from .settings import Settings
+from scaly.solvers.generated.qp_ipm import QPSettings as Settings, Status
 
 _int = ctypes.c_int
 _float = ctypes.c_double
@@ -277,7 +276,9 @@ def _copy_settings(settings: Settings, native: _Settings, kkt_solver: int, compu
   """``settings`` into PIQP's C settings, which spell ``max_factor_retries`` as ``max_factor_retires``."""
   for field in fields(settings):
     if field.name != "verbose":
-      setattr(native, "max_factor_retires" if field.name == "max_factor_retries" else field.name, getattr(settings, field.name))
+      c_name = "max_factor_retires" if field.name == "max_factor_retries" else field.name
+      if hasattr(native, c_name):
+        setattr(native, c_name, getattr(settings, field.name))
   native.kkt_solver = kkt_solver
   native.compute_timings = int(compute_timings)
   native.verbose = int(settings.verbose)

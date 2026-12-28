@@ -156,8 +156,7 @@ def _leaf_bytes(leaves: Any) -> list[int]:
 
 def build(name: str, work: Path) -> None:
   """Export, compile and link one problem's generated setup and solve; writes ``build.json``."""
-  from piqp_scaly import SPARSE, Settings, build_solver
-  from piqp_scaly.build import INFO_FIELDS, SOLUTION_FIELDS
+  from scaly.solvers.generated.qp_ipm import INFO_FIELDS, QPSettings as Settings, SOLUTION_FIELDS, SPARSE, build_qp_solver as build_solver
   from scaly.codegen import write_module
   from scaly.codegen.abi import c_ident
   from scaly.codegen.toolchain import find_c_compiler, native_recipe, no_gather_flags, no_if_convert_flags, vector_libm_flags
@@ -300,8 +299,7 @@ def _fmt(value: Any, kind: str = "g") -> str:
 
 def _status(code: int, scaly: bool = False) -> str:
   """The PIQP status name of a code, which the generated solver gives as a ``ScalySolveStatus`` code."""
-  from piqp_scaly.build import FROM_SCALY_STATUS
-  from piqp_scaly.results import Status
+  from scaly.solvers.generated.qp_ipm import FROM_SCALY_STATUS, Status
 
   from scaly import ScalySolveStatus
 

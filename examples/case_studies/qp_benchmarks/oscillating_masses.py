@@ -163,18 +163,14 @@ def piqp_form(T: int, x_init: np.ndarray | None = None) -> tuple[dict[str, Any],
 
 
 def piqp_modes() -> dict[str, str]:
-  """The multistage backends of this checkout's piqp_scaly, by the name they have in the tables."""
-  from piqp_scaly import multistage
-
-  if hasattr(multistage, "SPARSE_MULTISTAGE"):  # the name of the first one before the second was added
-    return {"piqp_scaly": "SPARSE_MULTISTAGE"}
+  """The multistage backends of this checkout's ``qp_ipm``, by the name they have in the tables."""
   return {"piqp_scaly": "MULTISTAGE_DENSE_BLOCKS", "piqp_scaly_sparse_data": "MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA"}
 
 
 def generate_piqp_scaly(T: int, folder: Path, solver: str) -> dict[str, Any]:
   """PIQP written in Scaly, with a multistage backend: ``setup`` and ``solve`` as two C modules."""
-  from piqp_scaly import Settings, build_solver, multistage
-  from piqp_scaly.build import INFO_FIELDS, SOLUTION_FIELDS
+  from scaly.solvers.generated import qp_ipm as multistage
+  from scaly.solvers.generated.qp_ipm import INFO_FIELDS, QPSettings as Settings, SOLUTION_FIELDS, build_qp_solver as build_solver
   from scaly.codegen import write_module
 
   q, _ = piqp_form(T)

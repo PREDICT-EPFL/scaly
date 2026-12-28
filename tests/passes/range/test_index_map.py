@@ -311,7 +311,7 @@ def test_multistage_solver_keeps_index_tables_independent_of_the_horizon() -> No
   sizes = []
   for horizon in (15, 40, 80):
     m = chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=horizon).matrices
-    solver = piqp_scaly.build_solver(
+    solver = piqp_scaly.build_qp_solver(
       m["P"], m["A"], m["G"], settings=Settings(eps_abs=1e-6, eps_rel=1e-6), backend=MULTISTAGE_DENSE_BLOCKS, name=f"tables_{horizon}"
     )
     sizes.append([max(_table_entries(lower_function(fn)), default=0) for fn in (solver.setup, solver.solve, solver.update)])

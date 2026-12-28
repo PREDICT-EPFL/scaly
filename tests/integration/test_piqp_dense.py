@@ -1,4 +1,4 @@
-"""The dense backend of ``examples/piqp_scaly`` takes the decisions of PIQP 0.7.0's ``DenseSolver``: its status, iterations, scaling and solution."""
+"""The dense backend of ``scaly.solvers.generated.qp_ipm`` takes the decisions of PIQP 0.7.0's ``DenseSolver``: its status, iterations, scaling and solution."""
 
 import numpy as np
 import pytest
@@ -20,7 +20,7 @@ from tests.integration.test_piqp_sparse import (
   update,
 )
 
-DENSE, Settings, Status = piqp_scaly.DENSE, piqp_scaly.Settings, piqp_scaly.Status
+DENSE, Settings, Status = piqp_scaly.DENSE, piqp_scaly.QPSettings, piqp_scaly.Status
 
 
 def _dense(problem):

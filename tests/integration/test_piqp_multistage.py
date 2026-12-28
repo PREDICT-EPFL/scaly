@@ -1,7 +1,6 @@
-"""The multistage backend of ``examples/piqp_scaly``: PIQP 0.7.0's blocks, its factorization, solve and products by stages against NumPy, and its decisions against PIQP's ``sparse_multistage``."""
+"""The multistage backend of ``scaly.solvers.generated.qp_ipm``: PIQP 0.7.0's blocks, its factorization, solve and products by stages against NumPy, and its decisions against PIQP's ``sparse_multistage``."""
 
 from typing import Annotated
-import importlib
 import importlib.util
 import sys
 from types import SimpleNamespace
@@ -12,19 +11,19 @@ import pytest
 import scaly as sc
 from scaly.function.model import as_concrete
 from scaly.ir.expr import callees_of, topo
+from scaly.solvers.generated.kkt import block_structure
+from scaly.solvers.generated.kkt.arrow import extract_arrow_structure
+from scaly.solvers.generated.kkt.block import MultistageKKT, SparseDataMultistageKKT
+from scaly.solvers.generated.kkt.stage_kernels import StageKernels
 from scipy import sparse
 
-from tests.integration.test_piqp_sparse import EXAMPLES, assert_same_result, build_solver, piqp_scaly, reference, solve, update
+from tests.integration.test_piqp_sparse import EXAMPLES, _load_example_module, assert_same_result, build_solver, piqp_scaly, reference, solve, update
 
-multistage = importlib.import_module("piqp_scaly.multistage")
-benchmark_problems = importlib.import_module("piqp_scaly.benchmark_problems")
-extract_arrow_structure = importlib.import_module("piqp_scaly.multistage.multistage_kkt").extract_arrow_structure
-block_structure = importlib.import_module("piqp_scaly.multistage.block_structure")
-StageKernels = importlib.import_module("piqp_scaly.multistage.stage_kernels").StageKernels
+benchmark_problems = _load_example_module("piqp_scaly_benchmark_problems", EXAMPLES / "piqp_scaly" / "benchmark_problems.py")
 mpc_qp, banded_qp, oscillating_masses = benchmark_problems.mpc_qp, benchmark_problems.banded_qp, benchmark_problems.oscillating_masses
-MultistageKKT, MULTISTAGE_DENSE_BLOCKS = multistage.MultistageKKT, multistage.MULTISTAGE_DENSE_BLOCKS
-SparseDataMultistageKKT, MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA = multistage.SparseDataMultistageKKT, multistage.MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA
-Settings, Status = piqp_scaly.Settings, piqp_scaly.Status
+MULTISTAGE_DENSE_BLOCKS = piqp_scaly.MULTISTAGE_DENSE_BLOCKS
+MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA = piqp_scaly.MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA
+Settings, Status = piqp_scaly.QPSettings, piqp_scaly.Status
 
 _chain_spec = importlib.util.spec_from_file_location("chain_mass_scenario_problem", EXAMPLES / "case_studies" / "chain_mass_scenario" / "problem.py")
 assert _chain_spec is not None and _chain_spec.loader is not None
@@ -191,7 +190,7 @@ def test_stages_apart_call_one_kernel_in_the_generated_c():
 
   q = banded_qp(16, 2, 0.3, 0, seed=2)
   assert [k.stages for k in _kkt_of(q.P, q.A, q.G).stage_kernels.kernels][0] == (range(0, 1), range(3, 5))
-  solver = piqp_scaly.build_solver(q.P, q.A, q.G, q.h_l, q.h_u, settings=Settings(), backend=MULTISTAGE_DENSE_BLOCKS, name="banded_irregular")
+  solver = piqp_scaly.build_qp_solver(q.P, q.A, q.G, q.h_l, q.h_u, settings=Settings(), backend=MULTISTAGE_DENSE_BLOCKS, name="banded_irregular")
   source = render_c_source(solver.solve)
   assert len(re.findall(r"^static[^\n(]* factor_stage_d1_o0\w*\(.*\{$", source, flags=re.MULTILINE)) == 1
   assert len(re.findall(r"^ +factor_stage_d1_o0\w*\(", source, flags=re.MULTILINE)) == 2
@@ -239,6 +238,7 @@ def test_products_keep_their_pattern_beside_a_dense_block():
   for i in range(7):
     A[i, [6 * i, *range(6 * i + 6, 6 * i + 10)]] = 1.0
   kkt = _kkt_of(sparse.csc_array(q.P + A.T @ A), A, q.G, SparseDataMultistageKKT)
+  assert kkt.AtA.D[1] is not None and kkt.AtA.D[1].type.pattern is not None
   assert kkt.AtA.D[1].type.pattern.nnz == 10
 
 
@@ -258,6 +258,8 @@ def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree
   q = oscillating_masses(8)
   regular = _kkt_of(q.P, q.A, q.G, SparseDataMultistageKKT)
   assert regular.layout.segments == _kkt_of(q.P, q.A, q.G).layout.segments == (range(0, 1), range(1, 7), range(7, 8))
+  assert regular.P.D[1] is not None and regular.P.D[1].type.pattern is not None
+  assert regular.GT.D[1] is not None and regular.GT.D[1].type.pattern is not None
   assert [regular.P.D[1].type.pattern.nnz, regular.GT.D[1].type.pattern.nnz] == [6, 6]
 
   # G is the identity on the stages' variables: row `start` bounds the first variable of stage 4
@@ -267,14 +269,14 @@ def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree
   assert _kkt_of(q.P, q.A, G).layout.segments == (range(0, 1), range(1, 7), range(7, 8))
   irregular = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
   assert irregular.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
-  assert [irregular.GT.D[r].type.pattern.nnz for r in range(5)] == [6, 6, 7, 6, 6]
+  assert [b.type.pattern.nnz for b in irregular.GT.D[:5] if b is not None and b.type.pattern is not None] == [6, 6, 7, 6, 6]
 
   G = sparse.lil_array(q.G)
   G[start, [start + 7, start + 8]] = 1.0
   assert _kkt_of(q.P, q.A, G).layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
   coupled = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
   assert coupled.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 6), range(6, 7), range(7, 8))
-  assert [coupled.GT.D[r].type.pattern.nnz for r in range(6)] == [6, 6, 6, 6, 6, 6]
+  assert [b.type.pattern.nnz for b in coupled.GT.D[:6] if b is not None and b.type.pattern is not None] == [6, 6, 6, 6, 6, 6]
 
 
 def test_an_indefinite_matrix_fails_to_factor():
@@ -343,7 +345,7 @@ def test_inequality_sides_are_sized_by_their_finite_bounds(name, backend):
   m = problem["G"].shape[0]
   for side in ("l", "u"):
     finite = int(np.isfinite(problem.get(f"h_{side}", np.full(m, np.inf))).sum())
-    assert inputs.get(f"problem__h_{side}") == ((finite,) if finite else None)
+    assert inputs.get(f"data_ineq_problem__h_{side}") == ((finite,) if finite else None)
     sizes = {key: shape for key, shape in carried.items() if key.endswith((f"_z_{side}", f"_s_{side}", f"_z_{side}_inv"))}
     assert set(sizes.values()) == {(finite,)}
     assert outputs[f"result_z_{side}"] == outputs[f"result_s_{side}"] == ((m,) if finite else (0,))

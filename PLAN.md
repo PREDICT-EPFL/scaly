@@ -26,17 +26,17 @@ Everything except the solver iteration itself is shared under `src/scaly/solvers
   - `sc.linalg.analyze(K, *, assume="sym", ordering=None)` with `.factor` and `.solve` (sparse & dense)
   - `x[index_array]` (1D int/bool NumPy array indexing), `sc.zeros`, `sc.eye`, `sc.clip`, empty-vector `norm_inf`, `IntEnum` preserving `int32` in `Expr.const`/`where`
   - Tests in `tests/linalg/test_analyze.py` and `tests/ir/test_language_helpers.py`; 380 tests + ruff + ty + byte-identical C snapshots passing
-- [in_progress] **M2: Shared generated-solver core + `qp_ipm`**
+- [done] **M2: Shared generated-solver core + `qp_ipm`**
   - Shared `common.py`, `bounds.py`, `kkt/` (dense, sparse, block Cholesky)
-  - `qp_ipm` with `setup`, partial updates (`cost`, `eq`, `ineq`, `vectors`), `solve`, runtime tolerances + `max_iter` under compiled cap
-  - Hook into `sc.solver(problem, "qp_ipm", options=...)`, refusing derivatives through a solve, populating `SolverStats`
-  - Migrate `examples/piqp_scaly` (keep small dense example), update `benchmarks/problems/oscillating_masses.py` and existing tests
-  - Verify exact PIQP iteration parity on `small_qp`, `masses10`, `masses40`, `oscillating_masses`, `scaled_cost`, `wrong_ok`, and partial updates (`preconditioner_reuse_on_update=True`)
-- [pending] **M3: `nlp_ipm` (Fatrop's algorithm with restoration, clean-room)**
+  - `qp_ipm` with `setup`, partial updates (`cost`, `eq`, `ineq`, `vectors`), `solve`, runtime tolerances + `max_iter` under compiled cap, tiny-cost normalization (`tiny_cost_threshold=1e-3`, exact no-op for normal QPs), runtime parametric bound masks and crossed-bound detection
+  - Hooked into `sc.solver(problem, "qp_ipm", options=...)`, refusing derivatives through a solve (`CustomRules.refuse_derivative`), populating `SolverStats`
+  - Moved algorithm out of `examples/piqp_scaly/` (leaving `dense_example.py`, `reference.py`, `benchmark_problems.py`, thin `__init__.py` shim), updated `benchmarks/problems/oscillating_masses.py` and existing tests
+  - Verified exact PIQP iteration parity on `small_qp`, `masses10`, `masses40`, `oscillating_masses`, `scaled_cost`, `wrong_ok`, partial updates (`preconditioner_reuse_on_update=True`), and 98 tests + ruff + ty + smoke + byte-identical C snapshots passing
+- [in_progress] **M3: `nlp_ipm` (Fatrop's algorithm with restoration, clean-room)**
   - Phase 3a: Filter IPM + restoration on dense/sparse LDL^T and shared Block Cholesky (`delta=1e-8` + iterative refinement)
   - Phase 3b: General `Riccati` linear solver (`kkt/riccati.py`) and integration with `nlp_ipm`
   - Verify against Fatrop/IPOPT on `hs71`, `cartpole20`, `cartpole60`, HoloHover `shot` (81 recorded solves), `scaled_cost`, `wrong_ok`, and restoration fixtures
-- [pending] **M4: `nlp_sqp` (laOPT SQP in Scaly with `qp_ipm` inside)**
+- [in_progress] **M4: `nlp_sqp` (laOPT SQP in Scaly with `qp_ipm` inside)** (delegated to `claude-opus-5-6` in isolated worktree)
   - Modified LDL^T / normal-space convexification in Scaly
   - SQP loop with `qp_ipm` setup + partial updates, filter and L1-merit/watchdog globalization
   - Verify against `scaly-sqp` on `hs71`, `cartpole20`, `cartpole60`, `scaled_cost`, `wrong_ok`

@@ -811,6 +811,8 @@ def _vmap_jvp_outputs(
   """Differentiate sibling results together in one helper invocation."""
   active = {i: t for i, t in enumerate(tangents) if t is not None and _map_reads_tangent(expr, i, t)}
   callee = expr.attrs["callee"]
+  if callee.rules is not None and callee.rules.refuse_derivative:
+    raise NotImplementedError(f"active derivative through generated solver {callee.name!r} needs sc.custom_derivative on a wrapping Function")
   reads = {i: _reads(callee, i) for i in outputs}
   outputs = tuple(i for i, used in reads.items() if any(used[j] for j in active))
   if not outputs:
@@ -999,6 +1001,9 @@ def _call_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
     return _stored_result(
       Expr.const(np.zeros((nseed, *expr.type.storage_shape), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype), expr, (nseed,)
     )
+  callee = expr.attrs["callee"]
+  if callee.rules is not None and callee.rules.refuse_derivative:
+    raise NotImplementedError(f"active derivative through generated solver {callee.name!r} needs sc.custom_derivative on a wrapping Function")
   active_tangents = {i: t for i in formals if (t := tangents[i]) is not None}
   masked = tuple(i for i, t in active_tangents.items() if _mask_of(t) is not None)
   constants = tuple(values(t).value if values(t).op == ExprOp.CONST else None for t in active_tangents.values())
@@ -1281,6 +1286,8 @@ def _vmap_vjp(
 def _call_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None, *, pullback: _Pullback) -> tuple[Expr, ...]:
   args = expr.args
   callee = expr.attrs["callee"]
+  if callee.rules is not None and callee.rules.refuse_derivative:
+    raise NotImplementedError(f"active derivative through generated solver {callee.name!r} needs sc.custom_derivative on a wrapping Function")
   output_idx = expr.attrs["output"]
   callee_out = callee.results[output_idx]
   # Differentiate the callee body against a fresh cotangent symbol, then graft the real ``cot``

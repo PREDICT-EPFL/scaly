@@ -101,8 +101,7 @@ def _settings() -> Any:
 
 
 def _backend(name: str) -> Any:
-  from piqp_scaly import SPARSE
-  from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS, MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA
+  from scaly.solvers.generated.qp_ipm import MULTISTAGE_DENSE_BLOCKS, MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA, SPARSE
 
   return {"sparse": SPARSE, "multistage_dense_blocks": MULTISTAGE_DENSE_BLOCKS, "multistage_dense_blocks_sparse_data": MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA}[name]
 
@@ -176,8 +175,8 @@ def measure(T: int, backend: str, out: Path, masses: int = MASSES, seed: int = S
 
 def check(T: int, backend: str, masses: int = MASSES, seed: int = SEED) -> dict[str, Any]:
   """Compile and run the generated solver, and compare it with PIQP."""
-  from piqp_scaly import build_solver, reference
-  from piqp_scaly.build import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS
+  from piqp_scaly import reference
+  from scaly.solvers.generated.qp_ipm import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS, build_qp_solver as build_solver
 
   import scaly as sc
 

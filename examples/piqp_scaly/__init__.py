@@ -1,22 +1,44 @@
-"""A QP interior-point solver generated with Scaly that reproduces PIQP 0.7.0, with a sparse, a dense and a multistage backend.
+"""Small dense QP example and benchmark helpers for ``qp_ipm``.
 
-The modules here are what every backend shares, as PIQP shares ``solver.tpp`` and ``kkt_system.tpp``
-between its modes: ``settings``, ``results``, ``variables``, ``data``, ``preconditioner`` (Ruiz
-equilibration), ``kkt`` (the KKT solver's interface), ``kkt_system``, ``setup``, ``solver`` and
-``update``, and ``build``, which generates ``setup``, ``solve`` and ``update`` as three Functions. ``sparse`` and ``dense`` supply the matrix storage and the KKT solver of each backend, and
-``multistage`` the KKT solver that factors by stages on the sparse backend's data.
-``reference`` runs the PIQP library the ``scaly-piqp`` plugin vendors, for comparison.
-``benchmark_problems`` builds random multistage QPs for the tests and checks.
+The solver algorithm itself now lives in ``scaly.solvers.generated.qp_ipm`` and is invoked via
+``sc.solver(problem, "qp_ipm", options={"linear_solver": ...})``.
 """
 
-from .backend import Backend
-from .build import Solver, build_solver
-from .dense import DENSE
-from .results import Info, Result, Status
-from .settings import Settings
-from .setup import setup
-from .solver import solve
-from .sparse import SPARSE
-from .update import update
+from scaly.solvers.generated.qp_ipm import (
+  DENSE,
+  FROM_SCALY_STATUS,
+  INFO_FIELDS,
+  MULTISTAGE_DENSE_BLOCKS,
+  MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA,
+  MatrixQPSolver as Solver,
+  QPBackend as Backend,
+  QPSettings as Settings,
+  SOLUTION_FIELDS,
+  SPARSE,
+  Status,
+  build_qp_solver as build_solver,
+  setup,
+  solve_impl as solve,
+  update,
+)
+from scaly.solvers.generated.qp_ipm.types import Info, Result
 
-__all__ = ["DENSE", "SPARSE", "Backend", "Info", "Result", "Settings", "Solver", "Status", "build_solver", "setup", "solve", "update"]
+__all__ = [
+  "DENSE",
+  "FROM_SCALY_STATUS",
+  "INFO_FIELDS",
+  "MULTISTAGE_DENSE_BLOCKS",
+  "MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA",
+  "SOLUTION_FIELDS",
+  "SPARSE",
+  "Backend",
+  "Info",
+  "Result",
+  "Settings",
+  "Solver",
+  "Status",
+  "build_solver",
+  "setup",
+  "solve",
+  "update",
+]

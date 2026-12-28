@@ -97,9 +97,13 @@ def _settings() -> Any:
 
 def build(M: int, N: int, backend: str, work: Path) -> None:
   """Export, compile and link one solver's setup and solve; writes ``build.json``."""
-  from piqp_scaly import SPARSE, build_solver
-  from piqp_scaly.build import INFO_FIELDS, SOLUTION_FIELDS
-  from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS
+  from scaly.solvers.generated.qp_ipm import (
+    INFO_FIELDS,
+    MULTISTAGE_DENSE_BLOCKS,
+    SOLUTION_FIELDS,
+    SPARSE,
+    build_qp_solver as build_solver,
+  )
   from scaly.codegen import write_module
   from scaly.codegen.abi import c_ident
   from scaly.codegen.toolchain import find_c_compiler, native_recipe, no_gather_flags, no_if_convert_flags, vector_libm_flags
@@ -188,7 +192,7 @@ def _outputs(work: Path) -> dict[str, np.ndarray]:
 
 
 def _status(code: int) -> str:
-  from piqp_scaly.build import FROM_SCALY_STATUS
+  from scaly.solvers.generated.qp_ipm import FROM_SCALY_STATUS
 
   import scaly as sc
 
@@ -257,7 +261,7 @@ def _analysis(q: dict[str, Any]) -> Any:
   from scipy import sparse
 
   import scaly as sc
-  from piqp_scaly.multistage import MultistageKKT
+  from scaly.solvers.generated.kkt.block import MultistageKKT
 
   def packed(M: Any) -> sc.Expr:
     M = sparse.coo_array(M)
@@ -271,7 +275,7 @@ def _analysis(q: dict[str, Any]) -> Any:
 
 def stage_flops(d: int, o: int, a: int) -> dict[str, int]:
   """Flops of one stage with a ``d x d`` diagonal block, ``o`` coupling rows and an arrow ``a`` wide, every entry of each block, in PIQP's counts (``flops_*``)."""
-  from piqp_scaly.multistage.multistage_kkt import flops_gemm, flops_potrf, flops_trsm
+  from scaly.solvers.generated.kkt.arrow import flops_gemm, flops_potrf, flops_trsm
 
   return {
     # L = chol(D - C C^T); C = B L^-T; F = (E - F C^T) L^-T and the corner's F F^T

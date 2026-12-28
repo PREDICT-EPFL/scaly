@@ -1,4 +1,4 @@
-"""PIQP's oscillating-masses QP solved by the PIQP solver generated with Scaly, with its sparse, dense and multistage backends.
+"""PIQP's oscillating-masses QP solved by ``qp_ipm`` (PIQP 0.7.0 in Scaly) with its sparse, dense and multistage backends.
 
 The timed call is ``solve`` on the state ``setup`` prepared, checked against PIQP itself through the
 ``scaly-piqp`` plugin's library.
@@ -17,15 +17,14 @@ SIZES = (3, 10, 20)
 
 @cache
 def _solver(backend: str, n: int):
-  from examples.piqp_scaly import DENSE, SPARSE, Settings, build_solver
   from examples.piqp_scaly.benchmark_problems import oscillating_masses
-  from examples.piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS
+  from scaly.solvers.generated.qp_ipm import DENSE, MULTISTAGE_DENSE_BLOCKS, QPSettings, SPARSE, build_qp_solver
 
   qp = oscillating_masses(n)._asdict()
-  settings = Settings()
+  settings = QPSettings()
   structure = {name: value for name, value in qp.items() if name not in ("c", "b")}
   selected = {"dense": DENSE, "sparse": SPARSE, "multistage": MULTISTAGE_DENSE_BLOCKS}[backend]
-  return build_solver(**structure, settings=settings, backend=selected), qp, settings
+  return build_qp_solver(**structure, settings=settings, backend=selected), qp, settings
 
 
 def build(backend: str, n: int):
@@ -34,8 +33,9 @@ def build(backend: str, n: int):
 
 
 def sample(backend: str, n: int, function) -> Sample:
-  from examples.piqp_scaly import Status, reference
-  from examples.piqp_scaly.build import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS
+  from examples.piqp_scaly import reference
+  from scaly.solvers.generated.qp_ipm import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS, Status
+  from scaly.solvers.stats import ScalySolveStatus
 
   solver, qp, settings = _solver(backend, n)
   state = solver.setup(solver.values(**qp))
@@ -50,7 +50,7 @@ def sample(backend: str, n: int, function) -> Sample:
   iteration = 1 + num_vars + INFO_FIELDS.index("iter")
 
   def check(index: int, outputs: tuple[np.ndarray, ...]) -> None:
-    status = FROM_SCALY_STATUS.get(int(outputs[0].item()))
+    status = FROM_SCALY_STATUS.get(ScalySolveStatus(int(outputs[0].item())))
     assert status == Status.SOLVED, f"status {status}, expected SOLVED"
     assert status == expected.status, f"status {status}, expected {expected.status}"
     assert outputs[iteration] == expected.info["iter"], f"iterations {outputs[iteration]}, expected {expected.info['iter']}"

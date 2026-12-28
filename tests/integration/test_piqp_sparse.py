@@ -1,4 +1,4 @@
-"""The sparse backend of ``examples/piqp_scaly`` takes PIQP 0.7.0's decisions: its status, iterations, scaling and solution."""
+"""The sparse backend of ``scaly.solvers.generated.qp_ipm`` takes PIQP 0.7.0's decisions: its status, iterations, scaling and solution."""
 
 import importlib.util
 import sys
@@ -10,32 +10,28 @@ import numpy as np
 from numpy.typing import NDArray
 import pytest
 import scaly as sc
+from scaly.solvers.generated import common as utils
+from scaly.solvers.generated import qp_ipm as piqp_scaly
+from scaly.solvers.generated.qp_ipm.update import _INTEGER_INFO
 from scipy import sparse
+
+build = piqp_scaly
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
 
-def _load_example():
-  spec = importlib.util.spec_from_file_location(
-    "piqp_scaly", EXAMPLES / "piqp_scaly" / "__init__.py", submodule_search_locations=[str(EXAMPLES / "piqp_scaly")]
-  )
+def _load_example_module(module_name: str, path: Path):
+  spec = importlib.util.spec_from_file_location(module_name, path)
   assert spec is not None and spec.loader is not None
-  module = sys.modules.setdefault("piqp_scaly", importlib.util.module_from_spec(spec))
-  if not hasattr(module, "build_solver"):
-    spec.loader.exec_module(module)
+  module = sys.modules.setdefault(module_name, importlib.util.module_from_spec(spec))
+  spec.loader.exec_module(module)
   return module
 
 
-piqp_scaly = _load_example()
-_mm_spec = importlib.util.spec_from_file_location("maros_meszaros", EXAMPLES / "case_studies" / "maros_meszaros" / "maros_meszaros.py")
-assert _mm_spec is not None and _mm_spec.loader is not None
-maros_meszaros = importlib.util.module_from_spec(_mm_spec)
-_mm_spec.loader.exec_module(maros_meszaros)
-build = importlib.import_module("piqp_scaly.build")
-reference = importlib.import_module("piqp_scaly.reference")
-utils = importlib.import_module("piqp_scaly.utils")
+maros_meszaros = _load_example_module("maros_meszaros", EXAMPLES / "case_studies" / "maros_meszaros" / "maros_meszaros.py")
+reference = _load_example_module("piqp_scaly_reference", EXAMPLES / "piqp_scaly" / "reference.py")
 
-Settings, Status, SPARSE = piqp_scaly.Settings, piqp_scaly.Status, piqp_scaly.SPARSE
+Settings, Status, SPARSE = piqp_scaly.QPSettings, piqp_scaly.Status, piqp_scaly.SPARSE
 MATRICES = ("P", "A", "G")
 BOUNDS = ("h_l", "h_u", "x_l", "x_u")
 
@@ -135,7 +131,7 @@ def build_solver(
   default name and a problem of the same structure.
   """
   parts = {} if update_parts is None else {"update_parts": update_parts}
-  return piqp_scaly.build_solver(*(problem.get(key) for key in MATRICES + BOUNDS), settings=settings, backend=backend, name=name, **parts)
+  return piqp_scaly.build_qp_solver(*(problem.get(key) for key in MATRICES + BOUNDS), settings=settings, backend=backend, name=name, **parts)
 
 
 def run(solver: Any, state: Any) -> Run:
@@ -234,7 +230,7 @@ def check_functions(problem: Mapping[str, Any], expected: str, backend: Any, pre
   assert status.dtype == np.int32
   assert int(status) == sc.ScalySolveStatus[expected]
   counters = dict(zip(build.INFO_FIELDS, utils._flatten(info), strict=True))
-  assert {name for name, value in counters.items() if np.asarray(value).dtype == np.int32} == build._INTEGER_INFO
+  assert {name for name, value in counters.items() if np.asarray(value).dtype == np.int32} == _INTEGER_INFO
   error, updated = solver.update(state, solver.values(solver.update_inputs, **problem))
   assert int(error) == sc.ScalySolveStatus.OK
   dense = lambda leaf: leaf.toarray() if sparse.issparse(leaf) else np.asarray(leaf)  # noqa: E731
@@ -248,7 +244,7 @@ def check_functions(problem: Mapping[str, Any], expected: str, backend: Any, pre
   ids=["primal_infeasible", "dual_infeasible", "qp"],
 )
 def test_functions_return_int32_scaly_status(make, expected):
-  check_functions(make(), expected, SPARSE, "piqp_sparse")
+  check_functions(make(), expected, SPARSE, "qp_ipm_sparse")
 
 
 def _ruiz(problem, max_iter=10, epsilon=1e-3):
@@ -280,7 +276,8 @@ def setup_scaling(problem: Mapping[str, Any], settings: Any, backend: Any) -> li
   n, p = problem["P"].shape[0], problem["A"].shape[0]
 
   def scaling_body(tree):
-    preconditioner = piqp_scaly.setup(**raw.unpack(tree), **idx, settings=settings, backend=backend)[3]
+    kw: dict[str, Any] = {**raw.unpack(tree), **idx}
+    preconditioner = piqp_scaly.setup(**kw, settings=settings, backend=backend)[3]
     delta = preconditioner.delta
     return preconditioner.c, delta[:n], delta[n : n + p], delta[n + p :], preconditioner.delta_b
 
