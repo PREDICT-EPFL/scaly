@@ -182,6 +182,19 @@ def test_procedures_of_several_entries_are_defined_once(tmp_path, order, frame_b
   _through_pointers(tmp_path, module, calls)
 
 
+def test_a_small_entry_is_written_for_its_callers_as_when_they_are_exported_alone():
+  @sc.function
+  def stage(x: sc.Vector4d) -> Annotated[sc.Vector4d, "xnext"]:
+    return sc.const(np.arange(16.0).reshape(4, 4)) @ x + x.sin()
+
+  @sc.function
+  def rollout(x: sc.Vector4d) -> Annotated[sc.Vector4d, "y"]:
+    return stage(stage(x))
+
+  alone, together = (re.search(r"void stage_raw\(.*?\n}", render_c_module(funs, name="m").body, re.S) for funs in ([rollout], [stage, rollout]))
+  assert alone and together and alone[0] == together[0]
+
+
 def test_an_entry_whose_residuals_another_entry_reads(tmp_path):
   @sc.function
   def energy(x: MATRIX) -> Annotated[sc.Scalar64, "y"]:
@@ -218,6 +231,10 @@ def test_the_module_needs_a_name_and_distinct_symbols():
   def update(cost_scale: sc.Vector3d) -> Annotated[sc.Vector3d, "y"]:
     return cost_scale * 2.0
 
+  @sc.function
+  def solve_raw(x: sc.Vector3d) -> Annotated[sc.Vector3d, "y"]:
+    return x * 2.0
+
   with pytest.raises(ValueError, match="name="):
     render_c_module([update_cost, solve])
   with pytest.raises(ValueError, match="at least one Function"):
@@ -226,6 +243,8 @@ def test_the_module_needs_a_name_and_distinct_symbols():
     render_c_module([solve, solve], name="qp")
   with pytest.raises(ValueError, match="'update_cost' and 'update' both declare 'update_cost_scale_t'"):
     render_c_module([update_cost, update], name="qp")
+  with pytest.raises(ValueError, match="'solve_raw' clashes with another declaration"):
+    render_c_module([solve, solve_raw], name="qp")
 
 
 def test_several_functions_have_the_c_interface_only(tmp_path):

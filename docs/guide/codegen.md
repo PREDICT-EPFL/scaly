@@ -289,11 +289,12 @@ uv run scaly_codegen model:predict model:correct --name kalman -o generated/
 ```
 
 Each function has its own workspace type and `<function>_WORKSPACE_BYTES`, and
-`module.workspace_sizes` lists the bytes by function. They can differ from the
-sizes of separate exports, because a shared procedure is compiled one way for
-all its callers. A workspace keeps nothing between calls. Where memory is
-scarce, functions that never run at the same time can use one
-`union { predict_workspace_t predict; correct_workspace_t correct; }`.
+`module.workspace_sizes` lists the bytes by function. A shared procedure is
+generated one way for all its callers, so these sizes, and the last digits of a
+result, can differ from those of separate exports. A workspace keeps nothing
+between calls. Where memory is scarce, functions that never run at the same
+time can use one `union { predict_workspace_t predict; correct_workspace_t
+correct; }`.
 
 Two functions with the same name, or whose names lead to the same C
 identifier, raise `ValueError`. A module of several functions has only the C
