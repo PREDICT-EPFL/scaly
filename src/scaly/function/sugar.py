@@ -47,7 +47,7 @@ from .spec import (
   _leaves,
   _pattern_hole,
 )
-from .concrete import ConcreteFunction, _input_hint_bindings
+from .concrete import ConcreteFunction
 
 if TYPE_CHECKING:
   from .annotated import Dual, HasNum, HasSym, Symbolic, _BareParams, _SymTree
@@ -469,13 +469,9 @@ def _trace_capturing(fn: Callable[..., Any], base_spec: _Tuple, name: str) -> _T
     output_exprs = output_spec.flatten_symbolic(symbolic_outputs, f"{name} outputs")
   except ValueError as exc:
     raise TypeError(str(exc)) from exc
-  nodes = topo(output_exprs)
-  if hints := _input_hint_bindings(nodes, input_exprs):
-    output_exprs = substitute_many(output_exprs, hints)
-    nodes = topo(output_exprs)
   declared = {e.id for e in input_exprs}
   has_local: dict[int, bool] = {}
-  for node in nodes:
+  for node in topo(output_exprs):
     if node.op == ExprOp.INPUT:
       has_local[node.id] = node.id in declared
     elif node.op == ExprOp.CONST:

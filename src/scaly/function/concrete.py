@@ -46,15 +46,6 @@ def _jit():
   return jit
 
 
-def _input_hint_bindings(nodes: Sequence[Expr], inputs: Sequence[Expr]) -> dict[Expr, Expr]:
-  """Keep a hint on an input use while binding it to the original declaration."""
-  hinted = [node for node in nodes if node.op == ExprOp.INPUT and node.lowering != "auto" and node not in inputs]
-  if not hinted:
-    return {}
-  declared = {expr.with_lowering("auto"): expr for expr in inputs}
-  return {node: _apply_lowering(original, node.lowering) for node in hinted if (original := declared.get(node.with_lowering("auto"))) is not None}
-
-
 @dataclass(frozen=True, slots=True)
 class DerivSpec:
   """Base class for typed requests passed to ConcreteFunction.factory."""
@@ -205,7 +196,7 @@ class ConcreteFunction[Parameters, Result]:
     return cls(
       name,
       input_spec,
-      tuple(inputs),
+      tuple(expr._without_lowering_identity() for expr in inputs),
       output_spec,
       tuple(outputs),
       tuple(output_coloring_widths) if output_coloring_widths is not None else (None,) * len(outputs),
@@ -239,10 +230,8 @@ class ConcreteFunction[Parameters, Result]:
         output_exprs = outputs.flatten_symbolic(symbolic_outputs, f"{name} outputs")
       except ValueError as exc:
         raise TypeError(str(exc)) from exc
-      nodes = topo(output_exprs)
-      hints = _input_hint_bindings(nodes, input_exprs)
-      declared = set(input_exprs) | hints.keys()
-      missing = [e.name or f"%{e.id}" for e in nodes if e.op == ExprOp.INPUT and e not in declared]
+      declared = {e.id for e in input_exprs}
+      missing = [e.name or f"%{e.id}" for e in topo(output_exprs) if e.op == ExprOp.INPUT and e.id not in declared]
       if missing:
         if trace_tag is not None:
           raise ValueError(
@@ -250,8 +239,6 @@ class ConcreteFunction[Parameters, Result]:
             "pass them as arguments or use an inline callable in sc.cond, sc.scan or sc.while_loop"
           )
         raise ValueError(f"function {name!r} has undeclared symbolic inputs: {missing}")
-      if hints:
-        output_exprs = substitute_many(output_exprs, hints)
       if trace_tag is not None:
         canonical_inputs = inputs.flatten_symbolic(inputs.symbols(), f"{name} inputs")
         output_exprs = substitute_many(output_exprs, dict(zip(input_exprs, canonical_inputs, strict=True)))
@@ -301,13 +288,6 @@ class ConcreteFunction[Parameters, Result]:
     non_inputs = [expr.name or f"%{expr.id}" for expr in self.inputs if expr.op != ExprOp.INPUT]
     if non_inputs:
       raise ValueError(f"function {name!r} declares non-input expressions as inputs: {non_inputs}")
-    if hints := _input_hint_bindings(self.nodes, self.inputs):
-      results = substitute_many(self.results, hints)
-      output_count = len(self.outputs)
-      object.__setattr__(self, "outputs", results[:output_count])
-      if self.rules is not None:
-        object.__setattr__(self, "rules", replace(self.rules, residuals=results[output_count:]))
-      self.__dict__.pop("nodes")
     verify_expr((*self.inputs, *self.results))
     for expr in (*self.inputs, *self.results):
       if expr.type.dtype not in dtypes.all():

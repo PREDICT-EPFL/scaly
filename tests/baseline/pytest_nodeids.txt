@@ -1997,6 +1997,7 @@ tests/ad/test_joint_jvp.py::test_self_products_keep_matrix_product_rule[True]
 tests/ad/test_lowering_hints.py::test_a_hinted_input_can_still_be_differentiated
 tests/ad/test_lowering_hints.py::test_derived_procs_inherit_stage_hint[block]
 tests/ad/test_lowering_hints.py::test_derived_procs_inherit_stage_hint[scalar]
+tests/ad/test_lowering_hints.py::test_differentiation_inside_a_function_keeps_hinted_input_uses
 tests/ad/test_rules.py::test_float32_derivatives_stay_float32[abs]
 tests/ad/test_rules.py::test_float32_derivatives_stay_float32[acos]
 tests/ad/test_rules.py::test_float32_derivatives_stay_float32[add]

@@ -20,7 +20,7 @@ from .calls import _call_jvp_many_const_function, map_window
 from .forward import _pushforward, jvp_many
 from .sparsity import (
   _callee_mask,
-  _check_wrt,
+  _wrt_input,
   _depends_on,
   _incidence,
   _mask_sparsity,
@@ -113,7 +113,7 @@ def sparse_jacobian_colored(expr: Expr, wrt: Expr) -> Expr:
 
 
 def _colored(expr: Expr, wrt: Expr) -> _Compact:
-  _check_wrt(wrt)
+  wrt = _wrt_input(wrt)
   expr = cse(expr)
   sparsity = jacobian_sparsity(expr, wrt)
   coloring_pattern = (
@@ -200,7 +200,7 @@ def sparse_jacobian(expr: Expr, wrt: Expr) -> Expr:
 
 
 def _sparse_jacobian(expr: Expr, wrt: Expr) -> _Compact:
-  _check_wrt(wrt)
+  wrt = _wrt_input(wrt)
   structured = _sparse_jacobian_structured(expr, wrt)
   if structured is not None:
     return structured
@@ -404,7 +404,7 @@ def _sparse_hessian(expr: Expr, wrt: Expr, *, triangle: Triangle = "full") -> _C
   triangle = _validate_triangle(triangle)
   if expr.size != 1:
     raise ValueError("sparse_hessian expects a scalar expression")
-  _check_wrt(wrt)
+  wrt = _wrt_input(wrt)
   if wrt.type.pattern is not None:
     grad = stored_values(gradient(expr, wrt))
     relation = jacobian_sparsity(grad, wrt)

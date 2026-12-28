@@ -43,7 +43,7 @@ from .rules import (
   times_partial,
   tangent as _elementwise_tangent,
 )
-from .sparsity import _check_wrt, _prunable_support
+from .sparsity import _prunable_support, _wrt_input
 
 
 def jvp(expr: Expr, wrt: Expr, seed: Expr) -> Expr:
@@ -73,7 +73,7 @@ def jvp_many(expr: Expr, wrt: Expr, seeds: Expr) -> Expr:
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration. One traversal
   shares primal work across all seeds. A missing derivative rule raises.
   """
-  _check_wrt(wrt)
+  wrt = _wrt_input(wrt)
   if len(seeds.shape) < 1 or seeds.shape[1:] != wrt.shape:
     raise ValueError(f"multi-seed JVP expects seeds shape (nseed, *{wrt.shape}), got {seeds.shape}")
   if not wrt.type.dtype.is_floating or not expr.type.dtype.is_floating:
