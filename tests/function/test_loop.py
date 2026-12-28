@@ -125,24 +125,19 @@ def test_lowering_hints_on_function_inputs(hint: str) -> None:
 def test_loop_reports_a_carry_changing_sparse_storage(loop: str, starts_sparse: bool) -> None:
   @sc.function(bare=True)
   def change_storage(carry, x):
-    next_carry = carry.to_dense() if starts_sparse else sc.sparsify(carry + x[:, None] * x[None, :])
-    return next_carry, x
-
-  @sc.function(bare=True)
-  def change_storage_while(carry, x):
-    return change_storage(carry, x)[0]
+    return carry.to_dense() if starts_sparse else sc.sparsify(carry + x[:, None] * x[None, :])
 
   initial = sc.sym("P", (3, 3))
   if starts_sparse:
     initial = sc.sparsify(initial)
   entering, leaving = ("sparse", "dense") if starts_sparse else ("dense", "sparse")
   fix = r"sc\.sparsify" if starts_sparse else r"\.to_dense\(\)"
-  match = rf"{loop}.*change_storage.*carry.*{entering}.*{leaving}.*{fix}"
+  match = rf"{loop}.*change_storage.*carry 0\b.*{entering}.*{leaving}.*{fix}"
   with pytest.raises(TypeError, match=match):
     if loop == "scan":
       result = sc.scan(change_storage, initial, (sc.sym("xs", (5, 3)),), length=5)[0]
     else:
-      result = sc.while_loop(lambda carry, x: x[0] > 0, change_storage_while, initial, params=(sc.sym("x", 3),), max_iter=5)[0]
+      result = sc.while_loop(lambda carry, x: x[0] > 0, change_storage, initial, params=(sc.sym("x", 3),), max_iter=5)[0]
     ConcreteFunction._from_exprs("run", tuple(result.inputs().values()), (result,), tuple(result.inputs()), ("result",))
 
 
