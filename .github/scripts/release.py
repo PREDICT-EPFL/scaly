@@ -17,6 +17,7 @@ SOURCES = {
   "scaly-sqp": ["plugins/scaly-sqp"],
   "scaly-piqp": ["plugins/scaly-piqp"],
   "scaly-ipopt": ["plugins/scaly-ipopt"],
+  "scaly-fatrop": ["plugins/scaly-fatrop"],
 }
 # A normalized PEP 440 version holds these letters only in a pre-release or development segment.
 PRERELEASE = re.compile(r"(a|b|rc|\.dev)\d+")
