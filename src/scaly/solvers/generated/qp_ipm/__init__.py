@@ -343,6 +343,14 @@ class GeneratedQPSolver:
       raise RuntimeError("solver has not been called numerically yet")
     return self._last_stats
 
+  def export_functions(self) -> tuple[Function[Any, Any], ...]:
+    """Return ``(setup, update_cost, [update_eq], update_ineq, update_vectors, solve)`` for ``write_module``."""
+    fns: list[Function[Any, Any]] = [self.setup_function, self.update_cost_function]
+    if self.update_eq_function is not None:
+      fns.append(self.update_eq_function)
+    fns.extend([self.update_ineq_function, self.update_vectors_function, self.solve_function])
+    return tuple(fns)
+
 
 def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, Any] | None = None) -> GeneratedQPSolver:
   """Build a generated ``qp_ipm`` (PIQP 0.7.0) solver for ``problem``."""

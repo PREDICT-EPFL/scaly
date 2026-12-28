@@ -228,44 +228,68 @@ def test_qp_ipm_statuses_runtime_limit_and_refused_derivatives() -> None:
 
 
 def test_qp_ipm_c_export_setup_update_solve(tmp_path: Path) -> None:
-  """Export ``setup``, ``update_cost`` and ``solve`` and chain them in C via ``_abi`` without copying."""
+  """Export ``setup``, updates, and ``solve`` into one C module and run setup -> solve -> update_cost -> solve in C."""
 
   @sc.problem
   def simple(x: sc.Vector2d, w: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
-    return sc.ProblemSpec(minimize=0.5 * w * (x[0] ** 2 + 2.0 * x[1] ** 2) - w * x[0], eq=(x[0] + x[1] - 1.0,))
+    return sc.ProblemSpec(minimize=0.5 * w * (x[0] ** 2 + 2.0 * x[1] ** 2) - (w + 1.0) * x[0], eq=(x[0] + x[1] - 1.0,))
 
   s = sc.solver(simple, "qp_ipm", options={"linear_solver": "dense"})
   assert isinstance(s, GeneratedQPSolver)
-  for fn in (s.setup_function, s.update_cost_function, s.solve_function):
-    write_module(fn, tmp_path)
+  x_py1 = np.asarray(s(np.array(1.0))[0])
+  s.update_cost(np.array(4.0))
+  x_py2 = np.asarray(s.solve()[0])
 
-  # Compile all three generated C units together and verify setup + update_cost + solve link cleanly.
+  module = write_module(s.export_functions(), tmp_path, name="qp")
+  assert set(module.workspace_sizes) == {fn.name for fn in s.export_functions()}
+  rt_init = ", ".join(repr(float(v)) for v in s.settings.runtime_vector())
+
+  # Run setup -> solve -> update_cost -> solve in C with shared structs, no casts, and a workspace union.
   driver = tmp_path / "main.c"
   driver.write_text(
-    """\
+    f"""\
 #include <stdio.h>
-#include "simple_qp_ipm_setup.h"
-#include "simple_qp_ipm_update_cost.h"
-#include "simple_qp_ipm_solve.h"
-int main(void) {
-  static simple_qp_ipm_setup_workspace_t ws_setup;
-  static simple_qp_ipm_update_cost_workspace_t ws_upd;
-  static simple_qp_ipm_solve_workspace_t ws_solve;
-  (void)ws_setup; (void)ws_upd; (void)ws_solve;
-  printf("linked\\n");
+#include "qp.h"
+int main(void) {{
+  static union {{
+    simple_qp_ipm_setup_workspace_t setup;
+    simple_qp_ipm_update_cost_workspace_t upd;
+    simple_qp_ipm_solve_workspace_t solve;
+  }} ws;
+  static simple_qp_ipm_setup_data_t data;
+  simple_qp_ipm_setup_w_t w1 = {{{{ 1.0 }}}};
+  simple_qp_ipm_update_cost_w_t w2 = {{{{ 4.0 }}}};
+  simple_qp_ipm_solve_settings_t rt = {{{{ {rt_init} }}}};
+  simple_qp_ipm_solve_x_t x;
+  simple_qp_ipm_solve_lam_x_t lam_x;
+  simple_qp_ipm_solve_lam_eq_t lam_eq;
+  simple_qp_ipm_solve_lam_ineq_t lam_ineq;
+  simple_qp_ipm_solve_status_t st;
+  simple_qp_ipm_solve_native_status_t nst;
+  simple_qp_ipm_solve_iter_t it;
+  simple_qp_ipm_solve_obj_t obj;
+  simple_qp_ipm_solve_primal_viol_t viol;
+  if (simple_qp_ipm_setup_grouped(&w1, &data, &ws.setup) != SCALY_SUCCESS) return 1;
+  if (simple_qp_ipm_solve_grouped(&data, &rt, &x, &lam_x, &lam_eq, &lam_ineq, &st, &nst, &it, &obj, &viol, &ws.solve) != SCALY_SUCCESS) return 2;
+  printf("%.12f %.12f %d\\n", x.data[0], x.data[1], st.data[0]);
+  if (simple_qp_ipm_update_cost_grouped(&w2, &data.scaling, &data.cost, &ws.upd) != SCALY_SUCCESS) return 3;
+  if (simple_qp_ipm_solve_grouped(&data, &rt, &x, &lam_x, &lam_eq, &lam_ineq, &st, &nst, &it, &obj, &viol, &ws.solve) != SCALY_SUCCESS) return 4;
+  printf("%.12f %.12f %d\\n", x.data[0], x.data[1], st.data[0]);
   return 0;
-}
+}}
 """
   )
-  res = subprocess.run(
-    ["cc", "-std=gnu11", "-O2", "main.c", "simple_qp_ipm_setup.c", "simple_qp_ipm_update_cost.c", "simple_qp_ipm_solve.c", "-lm", "-o", "main"],
-    cwd=tmp_path,
-    capture_output=True,
-    text=True,
-  )
+  res = subprocess.run(["cc", "-std=gnu11", "-O2", "main.c", "qp.c", "-lm", "-o", "main"], cwd=tmp_path, capture_output=True, text=True)
   assert res.returncode == 0, res.stderr
   run = subprocess.run(["./main"], cwd=tmp_path, capture_output=True, text=True, check=True)
-  assert run.stdout.strip() == "linked"
+  lines = [line.split() for line in run.stdout.strip().splitlines()]
+  assert len(lines) == 2
+  x_c1 = np.array([float(lines[0][0]), float(lines[0][1])])
+  x_c2 = np.array([float(lines[1][0]), float(lines[1][1])])
+  assert int(lines[0][2]) == int(sc.ScalySolveStatus.OK) and int(lines[1][2]) == int(sc.ScalySolveStatus.OK)
+  np.testing.assert_allclose(x_c1, x_py1, atol=1e-10)
+  np.testing.assert_allclose(x_c2, x_py2, atol=1e-10)
+  assert not np.allclose(x_c1, x_c2)
 
 
 def test_qp_ipm_box_violation_manual_cache_tiny_cost_and_promoted_inf() -> None:

@@ -449,6 +449,14 @@ class MatrixQPSolver(NamedTuple):
     names = names or self.inputs
     return Layout(names, ()).pack({name: _raw_value(name, parts[name], self.types[name]) for name in names})
 
+  def export_functions(self) -> tuple[Function[Any, Any], ...]:
+    """Return ``(setup, update_cost, [update_eq], update_ineq, update_vectors, solve)`` for ``write_module``."""
+    fns: list[Function[Any, Any]] = [self.setup, self.update_cost]
+    if self.update_eq is not None:
+      fns.append(self.update_eq)
+    fns.extend([self.update_ineq, self.update_vectors, self.solve])
+    return tuple(fns)
+
 
 def build_qp_solver(
   P: Any,
