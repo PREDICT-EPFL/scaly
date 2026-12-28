@@ -11,12 +11,14 @@ from scipy import sparse
 import scaly as sc
 from scaly.codegen import render_c_source
 from scaly.ir.program import ProgramOp, walk_program
+from scaly.ir.range import is_update, toposort
 from scaly.passes.range import lower_function, main_proc
 
 type _Pair = Annotated[sc.VectorXf, 2]
 _LEADING, _ = sc.SparsityPattern((2, 3), (0, 1, 1), (0, 0, 1)).canonicalize()
 
 type _Index = Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]
+type _Indices = Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int64)]
 
 
 @sc.function
@@ -126,6 +128,11 @@ _REFUSED = {
     (sc.Vector3d, _Index),
     "`sc.while_loop` of `halve` (its number of steps is known only at run time)",
   ),
+  "large_update": (
+    lambda x, i: sc.scatter(x, i, sc.const(np.ones(70_000))),
+    (sc.Vector3d, Annotated[sc.DenseTensor, sc.TensorType((70_000,), sc.dtypes.int64)]),
+    "an indexed update (it is too large to write out)",
+  ),
   "large_product": (lambda x: x @ x.T, (Annotated[sc.MatrixXd, (60, 60)],), "a result of size 3600 (it is too large to write out)"),
 }
 
@@ -168,19 +175,19 @@ def test_a_hint_that_is_followed_is_silent(case) -> None:
 
 @pytest.mark.parametrize("combine", ["add", "set"])
 def test_a_hinted_scatter_writes_out_runtime_updates_in_order(combine, isolated_cache) -> None:
-  @sc.function
-  def bump(x: Annotated[sc.VectorXd, 4], i: Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int64)], u: sc.Vector2d):
-    return sc.scatter(x, i, u, combine=combine).scalar()
+  def make_bump(mode: str) -> sc.Function:
+    @sc.function
+    def bump(x: Annotated[sc.VectorXd, 4], i: _Indices, u: sc.Vector2d):
+      return sc.scatter(x, i, u, combine=combine, mode=mode).scalar()
 
-  @sc.function
-  def drop(x: Annotated[sc.VectorXd, 4], i: Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int64)], u: sc.Vector2d):
-    return sc.scatter(x, i, u, combine=combine, mode="fill").scalar()
+    return bump
 
   x = np.array([3.0, 1e16, 5.0, 6.0])
   u = np.array([-1e16, 1.0])
   with warnings.catch_warnings():
     warnings.simplefilter("error")
-    for fn, cases in ((bump, ([1, 1], [1, 3])), (drop, ([1, 1], [-1, 1], [1, 4], [-1, 4]))):
+    for mode, cases in (("promise_in_bounds", ([1, 1], [1, 3])), ("fill", ([1, 1], [-1, 1], [1, 4], [-1, 4]))):
+      fn = make_bump(mode)
       assert all(n.op != ProgramOp.FOR for n in walk_program(main_proc(lower_function(fn))))
       for i in np.array(cases, dtype=np.int64):
         valid = (i >= 0) & (i < x.size)
@@ -190,6 +197,49 @@ def test_a_hinted_scatter_writes_out_runtime_updates_in_order(combine, isolated_
         else:
           np.put(expected, i[valid], u[valid])
         np.testing.assert_array_equal(fn(x, i, u), expected)
+
+
+def test_a_hinted_scatter_writes_out_updates_after_a_runtime_loop(isolated_cache) -> None:
+  @sc.function
+  def bump(x: sc.Vector3d, i: _Indices, u: sc.Vector2d):
+    return sc.index_add(shrink(x), i, u).scalar()
+
+  stages = {}
+  with pytest.warns(UserWarning, match=r"sc\.while_loop.*halve"):
+    lower_function(bump, observe_range=stages.__setitem__)
+  assert not any(is_update(n) and n.args[3:] for n in toposort(stages["schedule"]))
+
+  x = np.arange(1.0, 4.0)
+  i, u = np.array([1, 1], dtype=np.int64), np.array([2.0, 3.0])
+  expected = _halved(x)
+  np.add.at(expected, i, u)
+  with pytest.warns(UserWarning, match=r"sc\.while_loop.*halve"):
+    np.testing.assert_array_equal(bump(x, i, u), expected)
+
+
+def test_a_hinted_scatter_writes_out_the_reduction_for_one_update(isolated_cache) -> None:
+  @sc.function
+  def bump(x: sc.Vector3d, i: _Index, u: sc.Vector2d):
+    return sc.index_add(x, i, u @ u).scalar()
+
+  with warnings.catch_warnings():
+    warnings.simplefilter("error")
+    assert all(n.op != ProgramOp.FOR for n in walk_program(main_proc(lower_function(bump))))
+    np.testing.assert_array_equal(bump(np.array([1.0, 2.0, 3.0]), np.array(1, dtype=np.int64), np.array([2.0, 3.0])), [1.0, 15.0, 3.0])
+
+
+def test_a_hinted_scatter_keeps_combined_values_at_indices_folded_during_lowering(isolated_cache) -> None:
+  @sc.function
+  def bump(x: sc.Vector4d, i: _Indices, u: sc.Vector2d):
+    place = sc.const([1, 1], dtype=sc.dtypes.int64)
+    j = sc.where(i > 9, place, place)
+    return sc.scatter(sc.scatter(x, i, u), j, 2 * u).scalar()
+
+  x, i, u = np.array([3.0, 5.0, 7.0, 9.0]), np.array([1, 3], dtype=np.int64), np.array([2.0, 3.0])
+  expected = x.copy()
+  np.add.at(expected, i, u)
+  np.add.at(expected, [1, 1], 2 * u)
+  np.testing.assert_array_equal(bump(x, i, u), expected)
 
 
 def test_hinted_scatter_code_size_does_not_multiply_base_and_update_sizes() -> None:

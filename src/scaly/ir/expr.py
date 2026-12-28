@@ -749,9 +749,9 @@ class Expr(Generic[_Storage]):
   def scalar(self) -> Expr:
     """Return this expression with a hint to expand its procedure into straight-line scalar code.
 
-    The hint overrides the automatic size limits and applies to the entry point too. Procedures
-    expand only when scalar substitution preserves each store's rounding and conversion. A
-    ``block`` hint in the same function wins. A warning names each operation that stays a loop.
+    The hint overrides the automatic size limits and applies to the entry point too. Expansion
+    can retain stores to preserve their rounding and conversion. A ``block`` hint in the same
+    function wins. A warning names each operation that stays a loop.
     See the lowering page of *How it works* for the policy.
     """
     return self.with_lowering("scalar")
@@ -1981,8 +1981,6 @@ def scatter(
   ``combine`` is ``set``, ``add``, ``max`` or ``min``. ``fill`` discards
   out-of-range updates. ``axis=None`` addresses the flattened base. With an
   axis, values have the shape a gather at the same indices would return.
-  A ``.scalar()`` hint can write out the updates even when the indices are
-  known only at run time.
   """
   base, values = as_expr(base), as_expr(values)
   if combine not in ("set", "add", "max", "min"):

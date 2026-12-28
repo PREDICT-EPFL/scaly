@@ -310,10 +310,9 @@ A `block` hint anywhere in a function wins over `.scalar()`. Some work cannot
 be written out even with the hint, such as a loop whose length is known only at
 run time, or loops of more than 65,536 steps in one function. Scaly then keeps
 the loop and
-[warns](../guide/codegen.md#loops-or-scalar-code), naming the operation. A
-scatter with run-time indices can still be written out when its update count
-is known. Each update writes to its computed address in index order. Under
-`auto`, the size limits are fields of `ScheduleTarget` in
+[warns](../guide/codegen.md#loops-or-scalar-code), naming the operation. When
+Scaly writes out a scatter at run-time indices, it emits one write per update
+in index order. Under `auto`, the size limits are fields of `ScheduleTarget` in
 `passes/range/schedule.py`: 4096 scalar operations for the ranges one function
 writes out, where a value that several entries share counts once, and 256 for a
 fixed-length `sc.scan`, which is unrolled below that limit even in the entry
