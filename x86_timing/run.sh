@@ -2,7 +2,7 @@
 # run.sh OUT CC NAME=CHECKOUT ...: time the C of several compiler versions with one C compiler, and the first against itself for the noise.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); project=$(dirname "$here"); mkdir -p "$1"; export REBUILD_BENCH=$(cd "$1" && pwd); cc=$2; shift 2
-cells=(full heldout stages dense)
+cells=(oscillating_masses/solve/scaly_dense:3,10,20 oscillating_masses/solve/scaly_multistage:10,20 quadcopter_tracking/solve/scaly_multistage:10 npmpc_decoder/hess/scaly:64 cholesky/factor/scaly:16,32 micro_tile/product/scaly:32)
 bench() { uv run --no-sync --with piqp --project "$project" "$here/bench.py" "$@"; }
 lscpu | grep -E "Model name|^CPU\(s\)|L1d|L2|L3|Flags" | sed -E 's/(Flags: *).*(avx512f|avx2).*/\1... \2/'; uname -r; $cc --version | head -1
 arms=()

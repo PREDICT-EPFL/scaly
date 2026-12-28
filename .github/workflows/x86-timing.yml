@@ -22,7 +22,7 @@ jobs:
           - {name: clang-4-lanes, cc: clang, avx512: "0"}
           - {name: clang-8-lanes, cc: clang, avx512: ""}  # GCC 13.3 gets AVX-512 shuffles wrong, so Scaly gives it four lanes
         include:
-          - {machine: 4, setting: {name: clang-8-lanes, cc: clang, avx512: ""}}
+          - {machine: 4, setting: {name: clang-4-lanes, cc: clang, avx512: "0"}}
     env:
       SCALY_AVX512: ${{ matrix.setting.avx512 }}
     steps:
@@ -40,6 +40,8 @@ jobs:
         with: {path: previous, ref: d8eb24fc1cfc3511b1aea006c5c6566e23681c3a}
       - uses: actions/checkout@v7
         with: {path: final, ref: baf3bb05d8bd3470fb137ced16b320de9b0e35f5}
+      - name: Give the last version the solver sources of the others, whose names the programs import
+        run: rm -r final/examples && cp -r previous/examples final/examples
 
       - uses: astral-sh/setup-uv@v10.2.0
         with:
