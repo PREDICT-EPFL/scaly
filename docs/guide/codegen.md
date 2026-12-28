@@ -867,6 +867,9 @@ for large ones. Two hints override that choice for the function they appear in.
 loops. [Loops or scalar code](../how_it_works/lowering.md#loops-or-scalar-code)
 explains the default choice and how hints combine.
 
+A fixed number of scatter updates can be written out even when the indices
+come from the inputs. The updates still run in index order.
+
 Some operations stay loops even with `.scalar()`. The code still compiles and
 gives the same result, and a warning names each operation that kept a loop. Here
 the number of steps depends on the input:
@@ -895,7 +898,6 @@ UserWarning: the `.scalar()` hint of function 'shrink' left loops in its code, f
 The operations below stay loops too:
 
 - `sc.cond` on a value from the inputs, when a branch contains a loop
-- an update such as `sc.index_set` at several indices from the inputs
 - `sc.scan` over a function that computes in `float32`
 - `sc.vmap` or `sc.scan` over a function with a `.block()` hint
 - the loops of a function that also prints or calls external C

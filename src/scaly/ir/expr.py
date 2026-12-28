@@ -1981,6 +1981,8 @@ def scatter(
   ``combine`` is ``set``, ``add``, ``max`` or ``min``. ``fill`` discards
   out-of-range updates. ``axis=None`` addresses the flattened base. With an
   axis, values have the shape a gather at the same indices would return.
+  A ``.scalar()`` hint can write out the updates even when the indices are
+  known only at run time.
   """
   base, values = as_expr(base), as_expr(values)
   if combine not in ("set", "add", "max", "min"):

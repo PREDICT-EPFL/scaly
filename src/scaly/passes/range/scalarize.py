@@ -78,6 +78,10 @@ class _OverBudget(_Dynamic):
   pass
 
 
+class _RuntimeIndex(_Dynamic):
+  pass
+
+
 class _Unwritten(_Dynamic):
   pass
 
@@ -234,7 +238,7 @@ class _Evaluator:
   def integer(self, node: RangeNode, env: dict[RangeNode, RangeNode]) -> int:
     value = self.value(node, env)
     if not is_const(value):
-      raise _Dynamic("an index is known only at run time")
+      raise _RuntimeIndex("an index is known only at run time")
     return int(value.attrs["value"])
 
   def points(
@@ -339,7 +343,7 @@ class _Evaluator:
         elif keep_ranges or is_table(source) or source.op == RangeOp.PARAM and source.attrs["kind"] == "input" and source not in self.arrays:
           result = _fold(index(source, at))
         else:
-          raise _Dynamic("an index is known only at run time")
+          raise _RuntimeIndex("an index is known only at run time")
       elif n.op == RangeOp.REDUCE:
         result = self.reduce(n, env, auto)
       elif n.op == ProgramOp.SELECT and len(args) == 1:
@@ -792,7 +796,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     def expand_store(node: RangeNode, partial: _Evaluator, auto: bool) -> RangeNode:
       dest, at, value, *loops = node.args
       result = dest
-      written = _Buffer(input_buffer(dest))
+      written = None if is_update(node) else _Buffer(input_buffer(dest))
       for bindings, kept in partial.points(loops, {}, node, auto):
         body = partial.value(value, bindings, auto)
         if not kept and body.op == RangeOp.INDEX and body.args[0].op == RangeOp.STORE and is_const(body.args[1]):
@@ -933,11 +937,19 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         try:
           size = dest.attrs["size"]
           budget.use(size)
-          array = _Evaluator(budget, templates=templates, bindings=known).array(result)
-          for at in range(size):
-            budget.spend(array[at])
+          try:
+            array = _Evaluator(budget, templates=templates, bindings=known).array(result)
+            for at in range(size):
+              budget.spend(array[at])
+          except _RuntimeIndex:
+            if not (forced and is_update(result) and result.args[3:] and all(map(_can_expand, result.args[3:]))):
+              raise
+            budget = new_budget()
+            partial = _Evaluator(budget, store_buffer=store_buffer, has_unroll=has_unroll, simplified=simplify_memo, scans=scans)
+            result = expand_store(result, partial, True)
+          else:
+            result = emit(dest, array, size)
           commit(budget)
-          result = emit(dest, array, size)
         except _Dynamic as error:
           refused[result] = error
       elif isinstance(node.op, ProgramOp) and (enabled or not node.dtype.is_floating):

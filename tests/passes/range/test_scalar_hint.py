@@ -180,7 +180,7 @@ def test_a_hinted_scatter_writes_out_runtime_updates_in_order(combine, isolated_
   u = np.array([-1e16, 1.0])
   with warnings.catch_warnings():
     warnings.simplefilter("error")
-    for fn, cases in ((bump, ([1, 1], [1, 3])), (drop, ([-1, 1], [1, 4], [-1, 4]))):
+    for fn, cases in ((bump, ([1, 1], [1, 3])), (drop, ([1, 1], [-1, 1], [1, 4], [-1, 4]))):
       assert all(n.op != ProgramOp.FOR for n in walk_program(main_proc(lower_function(fn))))
       for i in np.array(cases, dtype=np.int64):
         valid = (i >= 0) & (i < x.size)
@@ -193,19 +193,18 @@ def test_a_hinted_scatter_writes_out_runtime_updates_in_order(combine, isolated_
 
 
 def test_hinted_scatter_code_size_does_not_multiply_base_and_update_sizes() -> None:
-  def operations(size: int, updates: int) -> int:
+  def operations(size: int) -> int:
     @sc.function
-    def bump(
-      x: Annotated[sc.VectorXd, size], i: Annotated[sc.DenseTensor, sc.TensorType((updates,), sc.dtypes.int64)], u: Annotated[sc.VectorXd, updates]
-    ):
+    def bump(x: Annotated[sc.VectorXd, size], i: Annotated[sc.DenseTensor, sc.TensorType((size,), sc.dtypes.int64)], u: Annotated[sc.VectorXd, size]):
       return sc.scatter(x, i, u).scalar()
 
     with warnings.catch_warnings():
       warnings.simplefilter("error")
-      return sum(1 for _ in walk_program(main_proc(lower_function(bump))))
+      nodes = list(walk_program(main_proc(lower_function(bump))))
+    assert all(n.op != ProgramOp.FOR for n in nodes)
+    return len(nodes)
 
-  small = operations(8, 8)
-  assert operations(64, 64) <= 8 * small
+  assert operations(64) <= 8 * operations(8)
 
 
 def test_a_block_hint_in_the_same_function_wins_silently() -> None:
