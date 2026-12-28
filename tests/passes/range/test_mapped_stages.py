@@ -119,6 +119,41 @@ def test_cross_stage_consumer_keeps_materialized_producer():
   np.testing.assert_allclose(fn(data), np.sin(data[:-1]) + np.sin(data[1:]))
 
 
+def test_shifted_maps_share_the_work_of_their_overlapping_input():
+  length = 40
+  row = sc.sym("row", 3)
+  stage = _function("overlap_energy", [row], [row * row.sum()])
+  x = sc.sym("x", (length, 3))
+  shared = sc.vmap(stage, length)(x).sin()
+  first, second = (sc.vmap(stage, length - 1)(part) for part in (shared[:-1], shared[1:]))
+  fn = _function("shared_shifted_input", [x], [first, second])
+  assert executed(lower_function(fn))[ProgramOp.SIN] == x.size
+  data = np.linspace(-0.7, 0.8, x.size).reshape(x.shape)
+
+  def energy(values):
+    return values * values.sum(axis=1, keepdims=True)
+
+  expected = energy(np.sin(energy(data)))
+  np.testing.assert_allclose(fn(data), (expected[:-1], expected[1:]))
+
+
+def test_shifted_arguments_of_one_map_share_their_input():
+  length = 16
+  row, next_row = sc.sym("row", 3), sc.sym("next_row", 3)
+  encode = _function("shift_encode", [row], [row * row.sum()])
+  encode_last = _function("shift_encode_last", [row], [row * row.sum() + row.cos()])
+  step = _function("shift_step", [row, next_row], [row * row.sum() - next_row])
+  x = sc.sym("x", (length + 1, 3))
+  shared = sc.concat([sc.vmap(encode, length)(x[:-1]).tanh(), sc.vmap(encode_last, 1)(x[-1:]).tanh()])
+  fn = _function("shifted_arguments", [x], [sc.vmap(step, length)(shared[:-1], shared[1:])])
+  assert executed(lower_function(fn))[ProgramOp.TANH] == x.size
+  data = np.linspace(-0.7, 0.8, x.size).reshape(x.shape)
+  values = data * data.sum(axis=1, keepdims=True)
+  values[-1] += np.cos(data[-1])
+  values = np.tanh(values)
+  np.testing.assert_allclose(fn(data), values[:-1] * values[:-1].sum(axis=1, keepdims=True) - values[1:])
+
+
 @pytest.mark.parametrize(("objective_size", "max_stores"), [(2, 8), (22, 3)])
 def test_sparse_hessian_lower_triangle_has_only_surviving_stage_stores(objective_size, max_stores):
   x = sc.sym("x", 2)
@@ -289,6 +324,22 @@ def test_a_map_joins_one_that_hands_a_part_of_its_rows_to_a_call():
   z = sc.sym("z", 4)
   fn = _function("part", [z], [_mapped_call(choice, 4, [(_mapped_call(rows, 4, [(z, 0, 1)]), 0, 2)])])
   np.testing.assert_allclose(fn(np.array([-3.0, 1.0, -2.0, 2.0])), [4.0, 3.0, 3.0, 4.0])
+
+
+def test_a_partial_row_read_in_a_map_prologue_keeps_its_producer():
+  wide, narrow = sc.sym("wide", 3), sc.sym("narrow", 2)
+  producer = _function("prologue_producer", [wide], [(wide.sin() * wide.exp()).block()])
+  consumer = _function("prologue_consumer", [narrow], [(narrow.sin() * narrow.exp()).sum().block()])
+  z = sc.sym("z", (1, 3))
+  rows = sc.vmap(producer, 1)(z)
+  result = sc.vmap(consumer, 1)(sc.window(rows.ravel(), 1, 0))
+  fn = _function("partial_row_prologue", [z], [rows, result])
+  data = np.array([[-0.7, 0.3, 0.5]])
+  expected = np.sin(data) * np.exp(data)
+  part = expected[:, 1:]
+  actual_rows, actual_result = fn(data)
+  np.testing.assert_allclose(actual_rows, expected)
+  np.testing.assert_allclose(actual_result, (np.sin(part) * np.exp(part)).sum(axis=1))
 
 
 def test_two_block_gathers_upstream_of_map_still_fuse():
