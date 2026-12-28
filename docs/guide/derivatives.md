@@ -30,7 +30,7 @@ import numpy as np
 import scaly as sc
 
 @sc.function
-def tracking_cost(x: sc.Vector2d, target: sc.Vector2d) -> sc.Scalar64:
+def tracking_cost(x: sc.Vector2d, target: sc.Vector2d) -> Annotated[sc.Scalar64, "cost"]:
     return sc.sumsqr(x - target)
 
 grad = sc.gradient(tracking_cost, wrt="x")
