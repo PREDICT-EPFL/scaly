@@ -22,9 +22,12 @@ are the skills in `.agents/skills/`.
 4. [Writing an issue](#writing-an-issue)
 5. [Running an issue](#running-an-issue)
 6. [Reviewing the pull request](#reviewing-the-pull-request)
-7. [Choosing what starts next](#choosing-what-starts-next)
-8. [Skills and where things live](#skills-and-where-things-live)
-9. [Decisions, and what they rejected](#decisions-and-what-they-rejected)
+7. [Optional reviews](#optional-reviews)
+8. [Choosing what starts next](#choosing-what-starts-next)
+9. [What needs a maintainer's word](#what-needs-a-maintainers-word)
+10. [Rules that came from incidents](#rules-that-came-from-incidents)
+11. [Skills and where things live](#skills-and-where-things-live)
+12. [Decisions, and what they rejected](#decisions-and-what-they-rejected)
 
 ## The problems this answers
 
@@ -193,8 +196,12 @@ The finishing steps, in order:
    review or queued, the thread waits for it to merge first.
 5. The checks a merge needs, and the measurements the issue asks for, with raw data, profiles and
    emitted C kept in gitignored `benchmarks/results/<topic>_<date>/` (summarized in the pull
-   request description; nothing one-off committed under `internal/notes/`).
-6. `cross-review`: one review from another model, then a short check on the fixes.
+   request description; nothing one-off committed under `internal/notes/`). A change to semantics,
+   code generation or differentiation also runs the slow random programs,
+   `uv run -m tests.fuzz.slice`.
+6. `cross-review`: one review from another model, then a short check on the fixes. Only a reviewer
+   whose finding led to a change is asked for that check, and only about that change. A reviewer
+   that approved, or whose findings changed nothing, has nothing to confirm.
 7. The description, as the next section says.
 
 ## Reviewing the pull request
@@ -213,10 +220,40 @@ model's review for the rest of the lines. Reading less per line is the accepted 
 workflow. It is acceptable for three reasons. Reviewing every small pull request did not stop
 weak tests. The examples were agreed before the code existed. And correctness in the IR,
 differentiation and code generation does not rest on a maintainer reading lines: each example is
-a differential test against NumPy or an unrolled reference, every such change gets a second
-review that only hunts bugs, and non-mechanical high-risk or multi-issue changes also get a
+a differential test against NumPy or an unrolled reference, and every change to what the compiler
+computes or emits gets a second review that looks only for bugs. Such a change, unless it is a
+small bug fix, and any non-mechanical change in a milestone of several issues also get a
 big-picture review that checks the diff, emitted C and measurements against the roadmap and
 sibling issues.
+
+Compiler changes come in two classes, told apart by what the change does and not by the directory
+it touches. A refactor that moves, renames or simplifies code in `ir/`, `ad/` or `passes/` cannot
+change a value, a derivative or a line of C. The full suite with byte-identical C snapshots proves
+that, and it gets the ordinary single review. A change to semantics, code generation or
+differentiation is high risk: it gets the differential test, the slow random programs, the review
+for bugs and, unless it is a small bug fix, the big-picture review. Until 2026-12-28 every edit
+under those directories counted as high risk, so a rename paid for the review for bugs and a main
+review at raised effort, and the label stopped saying which changes deserve them. A refactor that
+changes a snapshot or what a test expects is high risk from then on.
+
+## Optional reviews
+
+Two more reviews exist for the cases the ordinary one does not cover. Each runs only when a
+maintainer asks for it by name, and `cross-review` holds the procedure.
+
+- **`design-bakeoff`**, for an architecture question with several plausible answers. Two or three
+  architects on different models each build a small working slice of their own design, with a
+  measurement the others can check, and then criticise the other proposals. Nobody reviews its own
+  design. The compiler rebuild of 2026-12-25 was chosen this way: of three proposals, one became
+  the frame, one gave an operation and a correctness rule that were kept, and one was withdrawn
+  by its author on its own evidence. A working slice settles what an argument on paper cannot.
+  It costs several agents for the length of the trial, so it is for decisions that are hard to
+  undo.
+- **`fresh-eyes`**, for a compiler branch built from several parts. One reviewer gets the diff and
+  the project's standards and nothing else: no issue, no description, no history. It answers one
+  question, what here could be deleted, merged or replaced by a general step that already exists.
+  A reviewer that has read the reasons for each part tends to accept each part, and the thread
+  that built them has the same blind spot.
 
 The maintainer who agreed the examples reviews the pull request. When the other one reviews, they
 read and agree the examples before the work starts. Either may read the draft pull request and
@@ -265,6 +302,42 @@ thread.
 part of an issue that is still running, that part either moves into the issue that needs it, or
 lands early as described above, or the second issue waits.
 
+## What needs a maintainer's word
+
+A question that starts with "what if" is brainstorming. The agent answers it and starts no thread,
+no worktree and no subagent for it, however promising the idea looks. Agents are quick to turn a
+question into a running experiment, and an experiment nobody asked for uses quota, leaves a
+worktree behind and has to be read by someone.
+
+Merging or queueing a pull request, pushing to the default branch, and running a release or
+deployment workflow each need the maintainer's explicit consent, given for that action. Consent
+for one merge does not cover the next. Nothing technical asks for that consent. The repository's
+ruleset for `main` requires the merge queue and the `ci` check but no approval from a maintainer,
+and no deny rule in an agent's settings blocks these actions. That is the maintainers' choice, so
+the rule holds only because `AGENTS.md` states it and every agent follows it.
+
+## Rules that came from incidents
+
+- **Never edit a worktree while pytest or a build runs against it.** The suite takes minutes and
+  its workers import the files at different moments, so an edit made during a run gives failures
+  that belong to neither version of the code. Try a fix in a scratch copy of the worktree, or wait
+  for the run to end.
+- **Regenerate the node-ID baseline with the recipe exactly as `docs/dev/contributing.md` writes
+  it.** The recipe discards pytest's error output. With `2>&1` in its place, a message can land in
+  the middle of a node ID and corrupt `tests/baseline/pytest_nodeids.txt`.
+- **Word the brief of the reviewer for bugs neutrally.** Ask for "differential correctness
+  verification" and for "counterexamples". Leave out "attack", "hunt", "fuzzer", "exploit" and
+  "sanitize". A provider's safety filter can read a request to find inputs that break a C code
+  generator as a request to break into something: in #705 it stopped the usual reviewer for bugs
+  twice, and another model took its place. When that happens again, the thread starts the same
+  brief on the fallback named in the maintainer's private instructions, without asking, and names
+  the model that ran on the review line.
+- **Keep the note of an experiment before its worktree goes.** An experimental worktree that
+  produced a design note worth keeping is not settled or snoozed until the note is committed under
+  `internal/notes/` or its summary is attached to a GitHub issue. A note that lives only in a
+  worktree's gitignored scratch directory disappears with the worktree, and the next discussion
+  repeats the experiment.
+
 ## Skills and where things live
 
 | Where | What it holds |
@@ -272,13 +345,17 @@ lands early as described above, or the second issue waits.
 | This note | Why the workflow is what it is, the sequence, and each decision with what it rejected |
 | `docs/dev/issue_tracking.md` | The tracker rules and the form of an issue, for every contributor |
 | `.agents/skills/` | The procedures |
-| Each maintainer's private instructions | Which model fills each role, their machines, their usage rule |
+| Each maintainer's private instructions | Which model fills each role and which one replaces a reviewer that a provider refuses, their machines, their usage rule |
 
 The skills that form this workflow move into the repository so that both maintainers run the same
 ones: `implement`, `plan-next`, `record-decisions`, `cross-review` and `prune-tests`.
 They are written for Scaly: they name its checks and its tracker directly, and they name T3 Code's
 tools directly, since both maintainers use it. They never name models, because the maintainers use
 different ones.
+
+A skill states the rules that are specific to Scaly, with the reason when the reason is not
+obvious. It does not spell out steps that a current model takes unaided, such as how to call a
+tool the harness already documents, and it does not repeat a rule that another skill owns.
 
 They name six roles, and each maintainer's private instructions say which model fills each and
 at which effort:
@@ -289,8 +366,8 @@ at which effort:
 | The reviewer for taste | Reviews design, public interfaces, user-facing behaviour and the shape of generated C |
 | The second reviewer for taste | Reviews what the first one wrote |
 | The reviewer for prose | Reviews documentation |
-| The reviewer for bugs | Hunts bugs and edge cases, and adds a review to every high-risk change |
-| The big-picture reviewer | Audits non-mechanical high-risk and multi-issue changes against the roadmap, sibling issues, emitted C and complexity targets |
+| The reviewer for bugs | Looks for bugs and edge cases with their reproductions, and adds a review to every high-risk change |
+| The big-picture reviewer | Audits high-risk changes other than small bug fixes, and non-mechanical changes in a milestone of several issues, against the roadmap, sibling issues, emitted C and complexity targets |
 
 Each skill still says to use it only when a maintainer or another skill asks for it by name, so
 that an outside contributor's agent never runs into them.
@@ -334,3 +411,12 @@ without choosing.
     status had to be kept in step with the issues. Rejected on 2026-11-25, two days after GitHub
     released the built-in statuses: a custom `workflow status` field of the organization, which
     was set on every issue for a day, was hidden from outside contributors and moved with nothing.
+11. **High risk names what a change does, not where it is.** A change to semantics, code
+    generation or differentiation is high risk. A refactor in the same directories that keeps the
+    generated C byte for byte is not. Rejected: every edit under `ir/`, `ad/` or `passes/` as high
+    risk, which gave a rename the review for bugs and a main review at raised effort.
+12. **Consent is a rule, not a lock.** Merges, pushes to the default branch and release or
+    deployment workflows need a maintainer's explicit consent, and nothing technical asks for it.
+    Rejected: a more restrictive repository ruleset, and deny rules in the agents' settings.
+13. **A fix is checked by the reviewer that asked for it.** Rejected: a check from every reviewer
+    after every fix.

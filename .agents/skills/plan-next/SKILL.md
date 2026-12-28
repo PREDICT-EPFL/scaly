@@ -16,17 +16,15 @@ content only when the code has moved since it was written, and say what moved.
 [Tracking work](../../../docs/dev/issue_tracking.md) defines status, assignment and the form of an
 issue. Read the tracker through `inspect-issues` and change it through `update-issues`.
 
-## 1. Survey
+## Survey
 
-Collect:
+Collect every open issue in scope with its status, milestone, blockers, assignee and recent
+comments, the open pull requests, drafts included, with the files each touches
+(`gh pr diff <n> --name-only`, since a draft is how running work shows what it edits), the running
+threads (`t3_thread_list`), so that nothing starts twice, and the *Order of work* and *Release
+scope* of `internal/notes/core_compiler_roadmap.md`.
 
-- every open issue in scope, with its status, milestone, blockers, assignee and recent comments
-- the open pull requests, drafts included, and the files each touches (`gh pr diff <n>
-  --name-only`). A draft is how running work shows what it edits.
-- the running threads (`t3_thread_list`), so that nothing starts twice
-- the *Order of work* and *Release scope* of `internal/notes/core_compiler_roadmap.md`
-
-## 2. Check each candidate against the code
+## Check each candidate against the code
 
 The tracker can be wrong. For each issue that looks ready:
 
@@ -44,17 +42,11 @@ The tracker can be wrong. For each issue that looks ready:
   measurement on the reference machine, a platform only CI has. The start message then says who
   provides it.
 
-## 3. Read who holds what
+An unassigned issue is free for either maintainer. An assigned one in Todo or Backlog is proposed
+only for its assignee. An assigned one in progress or in review is left alone. Never propose
+taking an issue from its assignee: put the question to the maintainer.
 
-| On the issue | Meaning | What to propose |
-|---|---|---|
-| Unassigned | Free | Either maintainer may take it |
-| Assigned, Todo or Backlog | Its assignee wants it soon | Only for its assignee, or ask them |
-| Assigned, In progress or In review | Being worked on | Leave it |
-
-Never propose taking an issue from its assignee. Put the question to the maintainer instead.
-
-## 4. Work out what can run together
+## Work out what can run together
 
 Two relations matter, and only the first belongs on the tracker:
 
@@ -64,8 +56,6 @@ Two relations matter, and only the first belongs on the tracker:
 - **A and B collide** when they edit the same code. This depends on the code today and on what is
   running, so work it out each time and never record it. Every claim names the file and the
   function where the two meet. A claim without that evidence is dropped.
-
-Then:
 
 | Situation | Handling |
 |---|---|
@@ -78,19 +68,17 @@ Then:
 Each issue ends in a review by a maintainer, and several large reviews on one day are worse than
 the same work in sequence. Say who reviews what, and spread the endings.
 
-## 5. Group the loose issues
+## Group the loose issues
 
 Bug reports and agent-filed follow-ups never had a design discussion, and issues without a status
-have not been assessed. For those only:
+have not been assessed. For those only, propose a status for each unassessed issue, or its closure
+with a reason. Where several ask for changes to the same code toward one result, propose one
+issue in the form `issue_tracking.md` gives, carrying their content as its examples, and the
+closure of the ones it folds.
 
-- propose a status for each unassessed issue, or its closure with a reason
-- where several loose issues ask for changes to the same code toward one result, propose one
-  issue in the form `issue_tracking.md` gives, carrying their content as its examples, and the
-  closure of the ones it folds
+## Propose, then hand over
 
-## 6. Propose
-
-Send one message:
+Send one message, then stop and wait for the maintainer:
 
 1. the tracker changes: statuses, issues to close with the evidence, grouped issues to create,
    edits to issues that the code has overtaken
@@ -99,14 +87,10 @@ Send one message:
 3. the order in which they land, with the snapshot order stated
 4. every open question, each with a recommended answer
 
-Then stop and wait for the maintainer.
-
-## 7. Hand over
-
-Apply the approved tracker changes through `update-issues`. Then write the message that starts
-each issue: `implement` and the issue, plus only what the issue does not say, such as "keep the
-pull request in draft until #N merges". The maintainer chooses the model and the machine and
+Once approved, apply the tracker changes through `update-issues` and write the message that
+starts each issue: `implement` and the issue, plus only what the issue does not say, such as "keep
+the pull request in draft until #N merges". The maintainer chooses the model and the machine and
 starts each thread.
 
-Forbidden: editing code, merging, launching threads, changing an issue's examples beyond what
-step 2 showed, and closing an issue without the check from step 2.
+Forbidden: editing code, merging, launching threads, changing an issue's examples beyond what the
+check against the code showed, and closing an issue without that check.

@@ -179,14 +179,43 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
     is one of those bits (decided 2026-11-19 on [#429], since folded into [#71]): a sum of
     negative zeros may be `-0.0` under one lowering and `+0.0` under another or in NumPy, and
     tests compare values without the sign of zero. *Rejected: NumPy's `+0.0`, which costs one
-    addition in every scalar-lowered sum.*
+    addition in every scalar-lowered sum.* *Extended 2026-12-25 and 2026-12-28 with what the compiler
+    rebuild ([#703]) settled or left open.* (1) The order of a sum may depend on the straight-line size
+    budget: a five-term sum is written out in order when its function has room for it, and is a
+    loop with partial sums when it does not, so the same expression may round differently
+    depending on how much else is written out. This was already so before the rebuild. (2) Fused
+    multiply-adds are left to the C compiler by default. Scaly emits no `FP_CONTRACT` pragma and
+    passes no `-ffp-contract` flag, so results can differ in the last bits between compilers and
+    targets, and [the generated interface page](../../docs/how_it_works/generated_interface.md#build-recipe)
+    says so. *Rejected: `#pragma STDC FP_CONTRACT OFF` in every generated file, which fixes the
+    rounding at some cost in speed.* (3) A maximum of two zeros may return either
+    zero, and which one depends on the machine: `maximum(0.0, -0.0)` is `0.0` on ARM and `-0.0` on
+    x86. NumPy and C do not promise one either. Dropping the promise let a maximum be split into
+    several accumulators like a sum, without tracking the position of each winner.
 14. **Predictable lowering.** Users and libraries write performance-critical kernels, such as
     register-blocked dense products with tile sizes chosen in Python, as ordinary expressions.
     Lowering keeps the structure they wrote (Function boundaries, loops, lowering hints), keeps
     small loop carries in C locals, reads affine slices in place and hoists packing out of loops.
     Scaly does not try to rediscover BLASFEO's kernels by itself. Devrush's later speed work
     (register tiles, cache panels and blocked factorizations chosen in lowering) is a study for
-    after this roadmap, not part of it.
+    after this roadmap, not part of it. *Revised 2026-12-25 with the compiler rebuild ([#703]) and
+    its follow-ups:*
+    - *Callers promise that buffers do not overlap.* The generated C marks its pointers
+      `restrict` ([#74]). Results may overlap neither the inputs nor each other, so
+      `step(x, u, x)` from C is no longer allowed. The user guide and the generated header say so,
+      and debug builds check it.
+    - *The `in_place=` keyword is gone.* It had become an assertion that changed no generated
+      code. Loops share the storage of their carries whenever that is safe, and that is decided
+      when storage is assigned, with no separate proof ([#36]).
+    - *The compiler groups sums further than the author wrote.* Sums are written out up to 256
+      terms, and up to sixteen independent outputs are computed together, enough to fill four
+      vector registers: sixteen columns of one row, eight of two rows or four of four ([#705]).
+      Nothing larger is chosen by the compiler, and block sizes beyond that stay the author's.
+      One C file uses one vector width, and the cap that narrowed a loop with many live values is
+      gone.
+    - *Direction, not on main yet ([#743], for [#741]):* one rule for sums and products,
+      "neighbouring sums run together until they fill eight registers", in place of the
+      separate choices `schedule.py` makes for products, and no loop interchange for the cache.
 15. **One target description, read only by lowering, the program passes and code generation
     (settled 2026-11-19 for [#492]).** A frozen target value holds hardware facts (cache sizes,
     vector width, alignment, stack limit) and the compiler's budgets, each derived from the facts
@@ -222,7 +251,7 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
     lanes, unit-stride inner axis selection, unified two-case contractions, amortized `stage_read`,
     and promoted-scan reassociation matching Decision 13) and **looping** (`LOOP`/`REDUCE`/`CARRIED`),
     explicit `SPARSE_CONTRACT` for Gustavson/sampled/batched sparse products, and view-aware
-    destination passing + in-place bufferization. The Range dialect stays internal (nothing exported
+    destination passing. The Range dialect stays internal (nothing exported
     from `scaly/__init__.py` and no `docs/how_it_works/` edits) until cutover in `#562`, when
     `docs/how_it_works/` switches to three dialects (`expr` -> `range` -> `prog` using `range.store`)
     and `sc.render_range_assembly` is re-exported alongside `sc.render_expr_assembly` and
@@ -233,8 +262,25 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
     cutover). Build `passes/range/` in parallel behind an internal switch across `#558`, `#564`,
     `#559`, `#560`, `#573`, `#570`, `#571`, and `#561` (zero snapshot churn, zero disruption to
     unblocked work), then cut over, delete the superseded `passes/lowering/` and `passes/program/`
-    passes (clearly separating surviving general C-prep from multistage/colored-Hessian C-prep
-    `pack_masks` and `fold_reorders`), and regenerate the 11 C snapshots once in `#562`. *Revised
+    passes, and regenerate the 11 C snapshots once in `#562`. *Revised 2026-12-25 by the compiler
+    rebuild ([#703], design in
+    [`compiler_rebuild_2026_12_25/design.md`](compiler_rebuild_2026_12_25/design.md)): everything
+    is decided on values, and storage is assigned last. The order of `passes/range/` is now:
+    expressions become stores (`rangeify`), stores are split where they do different things
+    (`split_stores`), cheap values are inlined (`inline_stores`), stages over different horizons
+    are lined up (`stages`, [#707]), work around a loop is fused into it (`fuse`), small ranges
+    are written out (`scalarize`), only entries that are read are written (`demand`), loops are
+    scheduled (`schedule`), each statement gets the test under which it runs (`demand` again), and
+    storage is assigned (`bufferize`). Retired with it: the separate in-place proof
+    (`passes/range/in_place.py`) and the `in_place=` keyword, the scatter-add operation, the
+    vector width cap, and the program passes `fold_reorders`, `pack_masks` and `coalesce_stores`.
+    [#706] then removed the statement of known zeros at every operation (they are stated only at
+    sums, at inputs and at values stored outside the loop that reads them, with no size
+    threshold), loops of one step, and `.scalar()` hints that were ignored without a warning.
+    Tried and dropped ([#704]): storing every value whole and cutting the stored entries in one
+    late pass, as tinygrad's rangeify rewrite does. `rangeify` builds index tables and must know
+    the entries first, and the trial computed 262,144 sines where 15 were read. Do not try it
+    again without an answer to that.* *Revised
     2026-12-04: (1) renamed `RangeOp.STAGE` → `RangeOp.STORE` and `remove_stage` → `inline_stores`
     (`#573`, before `#570`/`#561`) so Range IR does not collide with optimal-control time stages
     (rejected: `BUFFERIZE`, `fuse_stores`, or folding into `#570`); (2) moved unified `scalarize`
@@ -389,7 +435,8 @@ Outside the release, independently of the loop compiler
 In a capability milestone, with no place in this order yet
   #78 checked builds (after #35, #77; Control flow support)
 
-Then #109, the GPU milestone definition.
+After 0.2.0 (Release scope): #746 a suite of generated solvers, #748 SIMD and several cores for
+vmap on the CPU, #109 the GPU milestone definition.
 ```
 
 Why this order:
@@ -509,6 +556,27 @@ issues and said nothing about progress on any capability.*
 The current milestone and issue states are tracked in GitHub. This paragraph preserves the
 release decisions; it is not a separate completion checklist. Release execution is tracked in
 [#85].
+
+### After 0.2.0
+
+Directions recorded 2026-12-28. None has a design yet. [#746] and [#748] each list what a
+maintainer must settle before the issue is split into work.
+
+- **A suite of generated solvers ([#746]).** Quadratic programs, second-order cone programs, a
+  nonlinear interior-point method and sequential quadratic programming, each for dense, sparse
+  and multistage problems. The seeds are `examples/piqp_scaly` and the nonlinear interior-point
+  prototype of the Radxa study, which ran within 1.18 times of hand-written C on one Cortex-A55
+  core. 0.2.0 keeps its generated solvers in `examples/`. This direction ships them, and first
+  needs decisions on packaging and naming, on the structure the solvers share, and on how many of
+  their tests run on pull requests ([the test budget](../../docs/dev/contributing.md#tests-for-a-generated-solver)).
+- **SIMD and several cores for `vmap` on the CPU ([#748]).** Sampling controllers on small ARM
+  boards run 20 to 100 times slower through today's `vmap` lowering than hand-written NEON on
+  four cores. The capabilities it names are lanes across samples, vector math on AArch64, fusing
+  a rollout with its weighted average, float16 state, and threads across samples.
+- **The GPU milestone ([#109]), with a narrower target.** It aims at desktop and Jetson-class
+  NVIDIA GPUs, and no longer at the GPUs of small embedded boards: on the Radxa Zero 3W, four
+  Cortex-A55 cores beat the onboard Mali-G52 at every sample count from 256 to 65,536, through
+  OpenGL ES, Vulkan and OpenCL alike. Sampling on such boards is [#748]'s.
 
 ## Rules for every item
 
@@ -829,8 +897,8 @@ has one.*
 (`passes/arith.py`, `fold_arith`) and render float32 literals as `%.9g` with an `f` suffix; never
 pass int64 constants through `float(v)` (`lowering.py:492`). libm names by dtype (`sinf`, `fabsf`,
 `fminf`) and integer `abs`/`min`/`max`. The scalarize gate admits float32 once folding keeps each
-store's rounding. `widen_ranges` handles float32 lanes; `coalesce_stores` generalizes `STORE_PAIR`
-or a test pins float32 as untouched. `pack_workspace` spills float64 buffers only.
+store's rounding. `widen_ranges` handles float32 lanes. (`coalesce_stores` and `STORE_PAIR`,
+which this item was to generalize or pin, were retired by [#703].) `pack_workspace` spills float64 buffers only.
 Typed spilling is deferred to [#56] so that one layer owns the workspace format.
 `ProgramNode` loses its float64 default so every implicit double shows up, and `verify_program`
 checks that loads and stores match their buffer's dtype. Integer sums use integer accumulators.
@@ -1583,7 +1651,11 @@ failing in `_Frame.pointer`. `segment_sum`, `segment_max`, `take`, `dynamic_slic
 `index_set` are builders. Snapshots byte-identical for constant indices.
 *Replaced in #35: constant-index zero-base add scatters in promise_in_bounds mode retain their zero-fill loops to preserve C snapshots; other zero-base scatters emit memset.*
 
-**[#36]. In-place loop carries.** Buffer reuse in `passes/lowering/in_place.py`. Semantics stay
+**[#36]. In-place loop carries.** *Replaced 2026-12-25 by the compiler rebuild ([#703]): there is
+no separate in-place pass and no proof. Every value gets one home when storage is assigned, the
+output its copies end in if nothing interferes, a register for a small carry, otherwise a scratch
+buffer, and whether two values share storage answers the question the proof used to. The three
+rules below describe what that sharing must still get right.* Semantics stay
 functional; writing into the old buffer is a lowering decision, by three rules, cheapest first:
 
 1. *Last use.* A `SCATTER` writes into its base's buffer when nothing reads the base after it in the
@@ -1606,10 +1678,8 @@ overwrote gave `[2.5, 2.5, 3.5]` where NumPy gives `[1.5, 2.5, 3.5]`. Every read
 op, a missing one reads everything, and in-place forms take their names from [#10]'s scope, since a
 user Function named like devrush's `<name>_inplace` took the procedure's place.
 
-The `in_place=` keyword was removed because lowering already reuses carry storage when it can prove
-the update is safe. The in-place procedure takes one `inout` buffer parameter instead of two aliased
-pointers; `scalarize` refuses it, `hoist_invariant`
-never treats it as invariant, and `pack_workspace` counts it as read and written. Devrush measured
+The `in_place=` keyword was removed because lowering already reuses carry storage when that is
+safe. Devrush measured
 an update of four entries in a 100k carry 354 times faster than with two alternating slots.
 
 **[#83]. `sc.extern` and `sc.CLibrary`.** External C code is its own construct, not a Function body:
@@ -1714,7 +1784,8 @@ Choices this roadmap leaves open on purpose. Each names the item that settles it
 - **Batched sparse tensors with a different pattern per batch entry, automatic compaction of
   dense-typed values, and dense-block or supernode detection inside a pattern** ([#91]): after
   [#47], when a workload asks.
-- **The GPU milestone** ([#109]): after this roadmap; [#62] leaves nothing to inherit.
+- **The GPU milestone** ([#109]): after this roadmap, for desktop and Jetson-class NVIDIA GPUs
+  ([After 0.2.0](#after-020)); [#62] leaves nothing to inherit.
 
 ## Evidence from devrush
 
@@ -1914,3 +1985,12 @@ writing the guide).
 [#511]: https://github.com/PREDICT-EPFL/scaly/issues/511
 [#442]: https://github.com/PREDICT-EPFL/scaly/issues/442
 [#594]: https://github.com/PREDICT-EPFL/scaly/issues/594
+[#703]: https://github.com/PREDICT-EPFL/scaly/pull/703
+[#704]: https://github.com/PREDICT-EPFL/scaly/pull/704
+[#705]: https://github.com/PREDICT-EPFL/scaly/pull/705
+[#706]: https://github.com/PREDICT-EPFL/scaly/pull/706
+[#707]: https://github.com/PREDICT-EPFL/scaly/pull/707
+[#741]: https://github.com/PREDICT-EPFL/scaly/issues/741
+[#743]: https://github.com/PREDICT-EPFL/scaly/pull/743
+[#746]: https://github.com/PREDICT-EPFL/scaly/issues/746
+[#748]: https://github.com/PREDICT-EPFL/scaly/issues/748

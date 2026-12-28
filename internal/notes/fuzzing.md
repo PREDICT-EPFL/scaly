@@ -41,7 +41,10 @@ directional derivative, the derivative of the gradient, and the dense and the sp
 agree with each other.
 
 **Every program runs in a separate process**, with inputs and outputs allocated at their exact size,
-outputs and workspace filled with a byte pattern, and inputs checked for changes. A third
+and inputs checked for changes. Before each call the outputs, the workspace and the stack below the
+call are filled with a pattern that reads as NaN in a double or a float, as a huge integer and as
+neither value of a flag, so a result that depends on memory nothing wrote cannot agree with NumPy by
+luck. A third
 of the runs use AddressSanitizer and UndefinedBehaviorSanitizer, where the compiler has them. A crash is then a result like any other.
 A batch of programs shares one library, because macOS takes about 0.4 s to load a new one.
 

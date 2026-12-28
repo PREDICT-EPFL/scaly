@@ -65,10 +65,28 @@ What planning, implementing or reviewing a Scaly change needs to know, whatever 
   and *Where to add things* in `docs/dev/codebase.md`.
 - **Checks.** The [pre-merge command](#commands) runs `ty`, both Ruff checks, the full suite,
   the benchmark smoke, the documentation build and the private-name check.
-- **High risk.** Changes to the IR, differentiation and code generation. They get a differential
-  test against NumPy or an unrolled reference, the most thorough review, and C snapshots that stay
-  byte-identical. When the issue says to regenerate them, the pull request shows the reviewed diff
-  and measurements of source size, generation time and run time.
+- **Compiler changes** come in two classes, told apart by what the change does and not by the
+  directory it touches. Both run the full suite.
+  - *A refactor that keeps the generated C.* Code in `ir/`, `ad/` or `passes/` is moved, renamed
+    or simplified, and no value, derivative or line of C can change. The full suite with
+    byte-identical C snapshots is its proof, and it gets the ordinary single review.
+  - *High risk.* A change to semantics, code generation or differentiation. It gets a differential
+    test against NumPy or an unrolled reference, the slow random programs
+    (`uv run -m tests.fuzz.slice`, which CI runs on these pull requests with a time limit per
+    program), a review for bugs and, unless it is a small bug fix, a big-picture review. Its C
+    snapshots stay byte-identical too,
+    unless the issue says to regenerate them. Then the pull request shows the reviewed diff and
+    measurements of source size, generation time and run time.
+
+  A refactor that changes a snapshot or what a test expects is high risk from then on.
+  [Compiler maintenance context](internal/notes/compiler_maintenance_context.md) holds the rules
+  for writing either kind.
+- **Consent.** A question that starts with "what if" is brainstorming. Answer it, and start no
+  thread, worktree or subagent for it. Merging or queueing a pull request, pushing to the default
+  branch, and running a release or deployment workflow each need the maintainer's explicit consent,
+  given for that action. The repository's ruleset requires the merge queue and the `ci` check but
+  no approval from a maintainer, and no deny rule in an agent's settings blocks these actions, by
+  the maintainers' choice. The rule holds only because you follow it.
 - **Other proof.** A user-visible feature updates its guide page and API entries and keeps the
   README and `examples/` running. A performance claim needs a measurement with `benchmark-study`;
   a Python-level timing is never evidence.
@@ -138,6 +156,16 @@ Identifier spellings, several of which reach the generated C:
   program-dialect names. Retired names ("semantic IR" and the `P`-prefixed spellings) stay gone.
 - Derived outputs are `{kind}_{of}_{wrt}`. These become C symbols and the sparsity-table prefixes in
   the generated header, so renaming one moves symbols in everyone's build.
+
+## Changing the compiler
+
+> Solve problems with a few general ideas, each in the one place it belongs. A special case is a
+> sign that the design is wrong. Prefer deleting to adding.
+
+Never recognize a node by its shape. A pass that needs a fact about a node reads it from the one
+place that owns it: an attribute, a type, or an analysis that other passes consume too. It does not
+infer the fact from what the node happens to look like.
+[Compiler maintenance context](internal/notes/compiler_maintenance_context.md) gives the reasons.
 
 ## Traps
 

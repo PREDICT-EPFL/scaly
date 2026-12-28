@@ -126,6 +126,34 @@ def test_something(): ...
 The root `conftest.py` skips those when the library is absent; CI installs both solver wheels and
 requires every solver. Never hand-roll a "is the solver loadable" skip condition.
 
+## Tests for a generated solver
+
+Pull requests and the merge queue each aim to finish in 15 minutes on a typical run and in 20
+minutes on nine runs out of ten. Nearly all of that time is pytest, and the tests of generated
+solvers are its largest family, so a new solver comes with a budget.
+
+- **On every pull request**, a new generated solver runs one small end-to-end problem per
+  backend, compared with a reference solver. Beside it go the checks of its status codes and
+  failure cases, and one update of the problem data followed by a second solve where the solver
+  supports updates.
+- **Marked `slow`**, the same comparison runs over a matrix that varies problem families,
+  horizons, settings and backends together. Run it before landing a change to the solver or to
+  the compiler paths it relies on, with `uv run pytest -n=auto -m slow <test file>`.
+- **Marked `nightly`**, exhaustive problem sets and fresh random searches run every night. A
+  random search reports the seed of a failure, and each failure it finds becomes a fixed test in
+  the default suite.
+
+Put the mark on the individual parameters with `pytest.param(..., marks=pytest.mark.slow)`, so
+that the collected node IDs stay the same in every selection. Compile a solver once in a module
+fixture and let the tests of that module share it, and solve a reference problem once per problem
+when the comparison repeats per backend. When a large problem is the only one that reaches a
+special branch, write a small differential test for that branch before moving the large problem
+to `slow`.
+
+The `solver` marker says which native library a test needs. It says nothing about cost. A
+generated solver needs no native library and its tests can be the expensive ones, so do not
+select the fast tests with `-m "not solver"`.
+
 ## What CI runs
 
 Pull requests and the merge queue run the same jobs of `ci.yml`, all on the Python version in
@@ -136,6 +164,10 @@ Pull requests and the merge queue run the same jobs of `ci.yml`, all on the Pyth
   conventional-commit prefix, since the title becomes the commit title on main. Ruff forbids
   `sys.version_info`, because CI runs a single Python version and would never test the other branch.
 - `docs` builds the site and fails on any warning, such as a broken link.
+- `random-programs` runs `uv run -m tests.fuzz.slice --sanitizers` when the change touches
+  `src/scaly/ir/`, `ad/`, `passes/`, `codegen/`, `function/` or `tests/fuzz/`, and passes at once
+  otherwise. It runs the slow random programs one process per program with a limit of fifteen
+  minutes each, so a program that hangs is reported by its seed instead of stopping the job.
 - `platforms / linux-x86_64` builds the wheels and checks clean installations. Its pytest suite
   includes the Scaly closed-loop examples and skips tests marked `slow` or `nightly`.
 - `smoke / linux-x86_64` builds the wheels and runs the benchmark smoke checks.
@@ -209,6 +241,12 @@ has its tests in `tests/passes/range/`. Outside the mirror:
 - `tests/fuzz/` draws random programs and compares their compiled results and derivatives with NumPy.
   The default and slow tests use fixed seeds. Nightly also draws fresh programs. A failure prints
   a small program that can be pasted into a test. To cover a new operation, add one `@op` function to `tests/fuzz/programs.py`.
+  Before each call the runner fills the outputs, the workspace and the stack with NaN, so a
+  program that reads memory it never wrote disagrees with NumPy. `test_memory_poison.py` checks
+  that and runs programs with all their arrays in the workspace. `uv run -m tests.fuzz.slice`
+  runs the slow programs one by one under a time limit, as CI does for compiler changes.
+- `tests/test_guide_examples.py` runs every Python example of the user guide, one page at a time.
+  A guide example that must fail states the error it raises.
 - `tests/typing/` holds the expected-error assertions that `ty check` covers.
 - `tests/baseline/` holds `pytest_nodeids.txt` and the generated-C snapshots under `c/`, checked by
   the root-level `tests/test_c_snapshot.py`.

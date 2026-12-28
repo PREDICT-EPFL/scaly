@@ -66,13 +66,12 @@ from scaly.solvers.paths import solver_diagnostic, solver_loadable  # noqa: E402
 
 
 def pytest_collection_modifyitems(items) -> None:
-  """Make `@pytest.mark.solver("piqp")` both select and skip.
+  """Skip a test marked `@pytest.mark.solver("piqp")` when that library is absent.
 
-  CI splits the suite with `-m solver` / `-m "not solver"`, so the marker decides which
-  job a test runs in; deriving the skip from the same marker means a test cannot land in
-  the solver job while silently erroring in the core one. The solver job sets
-  SCALY_REQUIRE_SOLVERS=1 to require every marked solver, or a comma-separated list to require
-  only the supported backends. Missing required libraries fail collection instead of skipping.
+  The marker names the native library a test needs. It does not divide the suite: every job runs
+  marked and unmarked tests together. SCALY_REQUIRE_SOLVERS=1 requires every marked solver, and a
+  comma-separated list requires only the named backends. A missing required library fails
+  collection instead of skipping.
   """
   require = os.environ.get("SCALY_REQUIRE_SOLVERS", "")
   required = set(require.split(",")) if require else set()
