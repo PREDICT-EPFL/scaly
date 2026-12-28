@@ -221,18 +221,19 @@ workflow. It is acceptable for three reasons. Reviewing every small pull request
 weak tests. The examples were agreed before the code existed. And correctness in the IR,
 differentiation and code generation does not rest on a maintainer reading lines: each example is
 a differential test against NumPy or an unrolled reference, and every change to what the compiler
-computes or emits gets a second review that looks only for bugs. Non-mechanical high-risk or
-multi-issue changes also get a big-picture review that checks the diff, emitted C and measurements
-against the roadmap and sibling issues.
+computes or emits gets a second review that looks only for bugs. Such a change, unless it is a
+small bug fix, and any non-mechanical change in a milestone of several issues also get a
+big-picture review that checks the diff, emitted C and measurements against the roadmap and
+sibling issues.
 
 Compiler changes come in two classes, told apart by what the change does and not by the directory
 it touches. A refactor that moves, renames or simplifies code in `ir/`, `ad/` or `passes/` cannot
 change a value, a derivative or a line of C. The full suite with byte-identical C snapshots proves
 that, and it gets the ordinary single review. A change to semantics, code generation or
 differentiation is high risk: it gets the differential test, the slow random programs, the review
-for bugs and the big-picture review. Until 2026-12-28 every edit under those directories counted
-as high risk, so a rename paid for three reviews, and the label stopped saying which changes
-deserve them. A refactor that changes a snapshot or what a test expects is high risk from then on.
+for bugs and, unless it is a small bug fix, the big-picture review. Until 2026-12-28 every edit
+under those directories counted as high risk, so a rename paid for the review for bugs and a main
+review at raised effort, and the label stopped saying which changes deserve them. A refactor that changes a snapshot or what a test expects is high risk from then on.
 
 ## Optional reviews
 
@@ -309,10 +310,10 @@ worktree behind and has to be read by someone.
 
 Merging or queueing a pull request, pushing to the default branch, and running a release or
 deployment workflow each need the maintainer's explicit consent, given for that action. Consent
-for one merge does not cover the next. No repository ruleset and no deny rule in an agent's
-settings enforces this. That is the maintainers' choice: a lock would also stop the agent a
-maintainer has just told to merge, and it would have to be kept in step on every machine and
-harness. The rule holds because every skill repeats it and every agent follows it.
+for one merge does not cover the next. Nothing technical asks for that consent. The repository's
+ruleset for `main` requires the merge queue and the `ci` check and no more, and no deny rule in an
+agent's settings blocks these actions. That is the maintainers' choice, so the rule holds only
+because `AGENTS.md` states it and every agent follows it.
 
 ## Rules that came from incidents
 
@@ -365,7 +366,7 @@ at which effort:
 | The second reviewer for taste | Reviews what the first one wrote |
 | The reviewer for prose | Reviews documentation |
 | The reviewer for bugs | Looks for bugs and edge cases with their reproductions, and adds a review to every high-risk change |
-| The big-picture reviewer | Audits non-mechanical high-risk and multi-issue changes against the roadmap, sibling issues, emitted C and complexity targets |
+| The big-picture reviewer | Audits high-risk changes other than small bug fixes, and non-mechanical changes in a milestone of several issues, against the roadmap, sibling issues, emitted C and complexity targets |
 
 Each skill still says to use it only when a maintainer or another skill asks for it by name, so
 that an outside contributor's agent never runs into them.
@@ -412,9 +413,9 @@ without choosing.
 11. **High risk names what a change does, not where it is.** A change to semantics, code
     generation or differentiation is high risk. A refactor in the same directories that keeps the
     generated C byte for byte is not. Rejected: every edit under `ir/`, `ad/` or `passes/` as high
-    risk, which sent renames through three reviews.
+    risk, which gave a rename the review for bugs and a main review at raised effort.
 12. **Consent is a rule, not a lock.** Merges, pushes to the default branch and release or
-    deployment workflows need a maintainer's explicit consent, and nothing technical enforces it.
-    Rejected: a restrictive repository ruleset, and deny rules in the agents' settings.
+    deployment workflows need a maintainer's explicit consent, and nothing technical asks for it.
+    Rejected: a more restrictive repository ruleset, and deny rules in the agents' settings.
 13. **A fix is checked by the reviewer that asked for it.** Rejected: a check from every reviewer
     after every fix.

@@ -559,8 +559,8 @@ release decisions; it is not a separate completion checklist. Release execution 
 
 ### After 0.2.0
 
-Directions recorded 2026-12-28. None has a design yet, and each issue lists what a maintainer must
-settle before it is split into work.
+Directions recorded 2026-12-28. None has a design yet. [#746] and [#748] each list what a
+maintainer must settle before the issue is split into work.
 
 - **A suite of generated solvers ([#746]).** Quadratic programs, second-order cone programs, a
   nonlinear interior-point method and sequential quadratic programming, each for dense, sparse

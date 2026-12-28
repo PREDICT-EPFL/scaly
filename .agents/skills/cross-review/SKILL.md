@@ -82,8 +82,9 @@ model unasked, except as step 3 allows for a refused bug review.
    findings, the responses and `git diff <reviewed commit>..HEAD`, and nothing else. It answers
    whether each of its findings is resolved and whether the fix broke anything next to it, and
    does not look for new problems elsewhere. A reviewer that approved, or whose findings changed
-   nothing, is not asked again. The delta check is a new `delegate_task`, never a message to the
-   earlier child thread.
+   nothing, is not asked again. A change to logic that no finding asked for, such as a fix for
+   CI, a maintainer's remark or a rebase that changes generated C, goes to the main reviewer. The
+   delta check is a new `delegate_task`, never a message to the earlier child thread.
 6. **Stop there.** If a delta check still finds something to act on, fix it and list it as an
    open point in the pull request description. Do not start a third round. A change that needs
    one rests on an unclear decision, and the maintainer should see that.
@@ -104,8 +105,9 @@ filter what the reviewer sees:
   under `benchmarks/results/<topic>_<date>/` or `internal/scratch/<topic>_<date>/`
 
 It tells the reviewer to read the design document and `internal/notes/core_compiler_roadmap.md`
-directly, to query the tracker itself for the open and recently closed issues of the milestone
-and the issues those documents name (within the shared API allowance), and to inspect the
+directly, to query the tracker itself for the open and recently closed issues of the milestone,
+their `blockedBy` and `blocking` issues and the issues those documents name (within the shared
+API allowance), and to inspect the
 emitted C, the measurements and the subsystem's structure instead of taking the description at
 its word. The questions:
 

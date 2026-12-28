@@ -30,8 +30,9 @@ gh api graphql --paginate -f query='query($endCursor: String) { repository(owner
 
 How to read what you find:
 
-- A prerequisite closed as not planned does not prove that the behaviour exists, and an issue
-  depends on what is on main, not on a branch. A mention is not a prerequisite.
+- Read each prerequisite issue for its state and outcome. One closed as not planned does not
+  prove that the behaviour exists, and an issue depends on what is on main, not on a branch. A
+  mention is not a prerequisite.
 - Assignment reads together with status: unassigned is free, assigned with Todo or Backlog means
   its assignee wants it soon, assigned with In progress means it is being worked on. Several agent
   sessions share one account, so the branch and the draft pull request identify the active work,

@@ -29,10 +29,16 @@ static void poison(void *buffer, size_t size) {
   for (size_t i = 0; i < size; ++i) ((unsigned char *)buffer)[i] = NOT_A_NUMBER[i % 4];
 }
 
-/* Leaves NaN where the frames of the next call will be. */
+/* Leaves NaN in the half megabyte of stack below this function's own saved registers. */
 static __attribute__((noinline)) void poison_stack(void) {
   volatile unsigned char frames[1 << 19];
   for (size_t i = 0; i < sizeof frames; ++i) frames[i] = NOT_A_NUMBER[(uintptr_t)&frames[i] % 4];
+}
+
+/* Calls a program with its frames below the bytes that poison_stack could not fill. */
+static __attribute__((noinline)) void call(program_t program, const void **arg, void **res, void *w) {
+  volatile unsigned char gap[1024];
+  gap[0] = (unsigned char)program(arg, res, w);
 }
 
 static void *symbol(void *library, const char *name, const char *suffix) {
@@ -68,7 +74,7 @@ int main(int argc, char **argv) {
       for (int i = n; i < n + m; ++i) poison(buffer[i], size[i]);
       poison(w, *workspace);
       poison_stack();
-      program((const void **)buffer, buffer + n, w);
+      call(program, (const void **)buffer, buffer + n, w);
       for (int i = 0; i < n; ++i)
         if (memcmp(kept[i], buffer[i], size[i])) return fprintf(stderr, "%s changed its input %d\n", name, i), 3;
       for (int i = n; i < n + m; ++i) fwrite(buffer[i], 1, size[i], stdout);

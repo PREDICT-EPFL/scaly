@@ -132,9 +132,10 @@ subagent knows. It states:
 
 Answer a subagent's question yourself, with `t3_pending_request`, when the issue or `PLAN.md`
 settles it, and pass a permission request on to the maintainer. Read each returned diff before
-merging it and restore any assertion it weakened. After merging two parts that share a contract,
-run an example that crosses it. When a design assumption fails, stop the subagents whose parts
-depend on it with `task_cancel`.
+merging it and restore any assertion it weakened, then run the tests of the parts merged so far.
+After merging two parts that share a contract, run an example that crosses it. If a part misses
+its examples, keep what is usable and delegate the remainder as a new part with a new brief. When
+a design assumption fails, stop the subagents whose parts depend on it with `task_cancel`.
 
 Never edit a worktree while pytest or a build runs against it: the run then tests a mix of two
 states and describes neither. To try a fix during a long run, work in a scratch copy and bring it
@@ -142,7 +143,7 @@ over when the run has finished.
 
 You may edit code throughout: conflicts, CI failures and review remarks are yours. A fix that
 changes logic in the IR, differentiation or code generation after the review gets the delta check
-that `cross-review` defines.
+that `cross-review` defines, from the main reviewer when no reviewer's finding asked for it.
 
 What you or a subagent finds on the way goes one of two ways:
 
@@ -164,15 +165,17 @@ done and what remains. The maintainer decides whether a part lands early or the 
 
 In this order:
 
-1. **Catch up with main.** Rebase onto `origin/main`, and push with `--force-with-lease` if that
-   rewrote published commits. If the branch changes generated C, keep your pull request in draft
+1. **Catch up with main.** Fetch and rebase onto `origin/main`, and push with
+   `--force-with-lease` if that rewrote published commits. Resolve a conflict earlier, as soon as
+   the draft shows one. If the branch changes generated C, keep your pull request in draft
    while another one that regenerates the snapshots is ready for review or queued, or is the one
-   your start message says lands first. Once that one has merged, rebase again.
+   your start message says lands first. Once that one has merged, fetch and rebase again.
 2. **Simplify.** Read the production code in `git diff origin/main...HEAD` once more for changes
    that leave less code: helpers used once, functions more general than their callers need,
    internal checks that an earlier check or a type already guarantees. Keep boundary validation,
    IR invariants and verifier checks: a check missing in the compiler rarely fails cleanly
-   downstream, it yields a wrong derivative or wrong C. Stay inside the diff.
+   downstream, it yields a wrong derivative or wrong C. Stay inside the diff, and rerun the
+   affected tests.
 3. **Prune.** Run `prune-tests` on the tests the branch added or changed, with the issue as
    context.
 4. **Regenerate the C snapshots, once,** and read their diff line by line. Regenerate the node-ID
@@ -241,7 +244,7 @@ turns. Never merge or queue. The maintainer does both.
   `ci_rerun`.
 - **The code changes after the review**, through a fix or a rebase: rerun the checks it affects.
   If generated C could change, regenerate the snapshots and compare the diff with the reviewed
-  one. Any hunk that differs gets a delta check.
+  one. Any hunk that differs gets a delta check from the main reviewer.
 - **The maintainer reviews:** read the summary and the unresolved threads with
   `pull_request_read`. Treat each comment as a rule: a remark on one example applies to every
   example and every page the pull request touched. Fix, run the checks for what changed, push, and
@@ -265,8 +268,9 @@ pull request, state its review and CI status, then answer one question:
 Lead with that point and what is at stake. Always flag a missing review or an unresolved
 decision. Do not recap the description, and when nothing stands out, send the status line alone.
 After a round of maintainer review, send a fresh handoff once every comment is answered and the
-head meets the same conditions, with the comments you interpreted or dispute. A push, a green
-rerun or a message from another thread alone warrants none.
+head meets the same conditions, with the comments you interpreted or dispute and anything from
+the earlier handoff that still applies. A push, a green rerun or a message from another thread
+alone warrants none.
 
 ## Landing a part early
 
@@ -275,7 +279,7 @@ Then make a second branch from `origin/main` that holds only that part's commits
 open a pull request for it that says `Part of #N`. The part must stand on its own on main. Run
 [Finish](#finish) and [The description](#the-description) on that branch, for the examples of
 that part only. The issue's own draft stays open with `PLAN.md` in it, its status stays In
-progress, and a comment on the issue says which part is in review. After the merge, rebase the
+progress, and a comment on the issue says which part is in review. After the merge, fetch, rebase the
 issue's branch and continue. *Left out* items are filed only when the issue's last pull request
 has merged.
 

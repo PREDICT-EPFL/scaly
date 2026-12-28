@@ -33,7 +33,7 @@ const size_t stack_workspace_size = 0, workspace_workspace_size = 64, output_wor
 int stack_run(const void **arg, void **res, void *w) {
   double local[8];
   double *volatile seen = local;
-  *(double *)res[0] = seen[5];
+  for (int i = 0; i < 8; ++i) ((double *)res[0])[i] = seen[i];
   return 0;
 }
 int workspace_run(const void **arg, void **res, void *w) { return *(double *)res[0] = ((double *)w)[5], 0; }
@@ -46,8 +46,8 @@ def test_memory_that_nothing_wrote_reads_as_nan(tmp_path: Path) -> None:
   subprocess.run([*c_compiler(), *NATIVE, "-shared", "-fPIC", "reads.c", "-o", "library.so"], cwd=tmp_path, check=True)
   program = runner(NATIVE)
   assert program is not None
-  # Each line names a program with no input, one output of eight bytes, and one run.
-  asked = b"".join(f"{name} 0 1 1 8\n".encode() for name in ("stack", "workspace", "output"))
+  # Each line names a program with no input, one output of that many bytes, and one run.
+  asked = b"stack 0 1 1 64\nworkspace 0 1 1 8\noutput 0 1 1 8\n"
   out = subprocess.run([program, str(tmp_path / "library.so")], input=asked, capture_output=True, check=True).stdout
   assert np.isnan(np.frombuffer(out, "float64")).all() and np.isnan(np.frombuffer(out, "float32")).all()
   assert (np.abs(np.frombuffer(out, "int64")) > 2**60).all() and not np.isin(np.frombuffer(out, "uint8"), (0, 1)).any()

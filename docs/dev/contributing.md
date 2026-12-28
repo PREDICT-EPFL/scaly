@@ -132,14 +132,14 @@ Pull requests and the merge queue each aim to finish in 15 minutes on a typical 
 minutes on nine runs out of ten. Nearly all of that time is pytest, and the tests of generated
 solvers are its largest family, so a new solver comes with a budget.
 
-- **On every pull request**, each generated solver has one small end-to-end problem per backend,
-  compared with a reference solver. Beside it are the checks of its status codes and failure
-  cases, and one update of the problem data followed by a second solve where the solver supports
-  updates.
+- **On every pull request**, a new generated solver runs one small end-to-end problem per
+  backend, compared with a reference solver. Beside it go the checks of its status codes and
+  failure cases, and one update of the problem data followed by a second solve where the solver
+  supports updates.
 - **Marked `slow`**, the same comparison runs over a matrix that varies problem families,
   horizons, settings and backends together. Run it before landing a change to the solver or to
   the compiler paths it relies on, with `uv run pytest -n=auto -m slow <test file>`.
-- **Marked `nightly`**, exhaustive problem sets and fresh random searches run once a night. A
+- **Marked `nightly`**, exhaustive problem sets and fresh random searches run every night. A
   random search reports the seed of a failure, and each failure it finds becomes a fixed test in
   the default suite.
 
@@ -164,10 +164,10 @@ Pull requests and the merge queue run the same jobs of `ci.yml`, all on the Pyth
   conventional-commit prefix, since the title becomes the commit title on main. Ruff forbids
   `sys.version_info`, because CI runs a single Python version and would never test the other branch.
 - `docs` builds the site and fails on any warning, such as a broken link.
-- `random-programs` runs `uv run -m tests.fuzz.slice` when the change touches `src/scaly/ir/`,
-  `ad/`, `passes/`, `codegen/` or `tests/fuzz/`, and passes at once otherwise. It runs the slow
-  random programs one process per program with a limit of five minutes each, so a program that
-  hangs is reported by its seed instead of stopping the job.
+- `random-programs` runs `uv run -m tests.fuzz.slice --sanitizers` when the change touches
+  `src/scaly/ir/`, `ad/`, `passes/`, `codegen/`, `function/` or `tests/fuzz/`, and passes at once
+  otherwise. It runs the slow random programs one process per program with a limit of fifteen
+  minutes each, so a program that hangs is reported by its seed instead of stopping the job.
 - `platforms / linux-x86_64` builds the wheels and checks clean installations. Its pytest suite
   includes the Scaly closed-loop examples and skips tests marked `slow` or `nightly`.
 - `smoke / linux-x86_64` builds the wheels and runs the benchmark smoke checks.

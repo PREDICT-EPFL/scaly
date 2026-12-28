@@ -73,7 +73,8 @@ What planning, implementing or reviewing a Scaly change needs to know, whatever 
   - *High risk.* A change to semantics, code generation or differentiation. It gets a differential
     test against NumPy or an unrolled reference, the slow random programs
     (`uv run -m tests.fuzz.slice`, which CI runs on these pull requests with a time limit per
-    program), a review for bugs and a big-picture review. Its C snapshots stay byte-identical too,
+    program), a review for bugs and, unless it is a small bug fix, a big-picture review. Its C
+    snapshots stay byte-identical too,
     unless the issue says to regenerate them. Then the pull request shows the reviewed diff and
     measurements of source size, generation time and run time.
 
@@ -83,8 +84,9 @@ What planning, implementing or reviewing a Scaly change needs to know, whatever 
 - **Consent.** A question that starts with "what if" is brainstorming. Answer it, and start no
   thread, worktree or subagent for it. Merging or queueing a pull request, pushing to the default
   branch, and running a release or deployment workflow each need the maintainer's explicit consent,
-  given for that action. No repository ruleset and no deny rule in an agent's settings enforces
-  this, by the maintainers' choice, so it holds only because you follow it.
+  given for that action. The repository's ruleset requires only the merge queue and the `ci` check,
+  and no deny rule in an agent's settings blocks these actions, by the maintainers' choice. The
+  rule holds only because you follow it.
 - **Other proof.** A user-visible feature updates its guide page and API entries and keeps the
   README and `examples/` running. A performance claim needs a measurement with `benchmark-study`;
   a Python-level timing is never evidence.

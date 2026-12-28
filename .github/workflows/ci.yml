@@ -123,7 +123,7 @@ jobs:
       - name: Look for a change to the compiler
         id: compiler
         run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || ! git diff --quiet HEAD^ HEAD -- src/scaly/ir src/scaly/ad src/scaly/passes src/scaly/codegen tests/fuzz; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || ! git diff --quiet HEAD^ HEAD -- src/scaly/ir src/scaly/ad src/scaly/passes src/scaly/codegen src/scaly/function tests/fuzz; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -140,7 +140,7 @@ jobs:
 
       - name: Slow random programs
         if: steps.compiler.outputs.changed
-        run: uv run -m tests.fuzz.slice
+        run: uv run -m tests.fuzz.slice --sanitizers
 
   platforms:
     uses: ./.github/workflows/ci-platform.yml

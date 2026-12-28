@@ -45,12 +45,12 @@ Both run the full suite.
 | What it is | Code in `ir/`, `ad/` or `passes/` is moved, renamed or simplified. No value, derivative or line of C can change | A change to semantics, code generation or differentiation |
 | C snapshots | Byte-identical, which with the full suite is the proof | Byte-identical unless the issue says to regenerate them. Then the reviewed diff and measurements of source size, generation time and run time |
 | Tests | No new test, unless the refactor exposes a path that nothing exercised | A differential test against NumPy or an unrolled reference for what changes |
-| Random programs | The fixed ones of the default suite | Also the slow ones, with `uv run -m tests.fuzz.slice`. CI runs them on a pull request that touches `ir/`, `ad/`, `passes/`, `codegen/` or `tests/fuzz/` |
-| Review | The ordinary single review | A review for bugs and a big-picture review, beside the main one |
+| Random programs | The fixed ones of the default suite | Also the slow ones, with `uv run -m tests.fuzz.slice`. CI runs them on a pull request that touches `ir/`, `ad/`, `passes/`, `codegen/`, `function/` or `tests/fuzz/` |
+| Review | The ordinary single review | Beside the main one, a review for bugs and, unless the change is a small bug fix, a big-picture review |
 
 A refactor that changes a snapshot or what a test expects is high risk from then on. Calling
 every edit under `ir/`, `ad/` and `passes/` high risk made the label mean nothing: a rename got
-the reviews of a new pass, and the reviews of a new pass were no longer set apart.
+the review for bugs and the raised effort that a new pass gets.
 
 The slow random programs are in the list because the reviews miss what they find. The slow tests
 were left out of the runs of [#706](https://github.com/PREDICT-EPFL/scaly/pull/706), and one of

@@ -116,7 +116,7 @@ multiplication followed by an addition rounds twice. The recipe does not set
 the instruction, which AArch64 always does and x86 does from `x86-64-v3`. The
 same generated C can therefore differ in the last bits between compilers and
 between targets. Adding `-ffp-contract=off` to the command gives up the fused
-instruction and removes that difference.
+instruction and removes this one source of difference.
 
 ## Module layout
 
