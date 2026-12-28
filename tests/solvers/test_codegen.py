@@ -547,7 +547,7 @@ def test_solver_oracles_follow_the_module_recipe(monkeypatch: pytest.MonkeyPatch
   assert compiler is not None
   flags = prepare_library(library, compiler.command).flags
   for flag in (
-    "-O0",
+    "-O2",
     *module.recipe.cpu_flags,
     "-fno-math-errno",
     *no_gather_flags(compiler.command),
@@ -556,4 +556,5 @@ def test_solver_oracles_follow_the_module_recipe(monkeypatch: pytest.MonkeyPatch
     assert flag in flags
   write_module(solve.function, tmp_path, cpu="native", vector_width=4, vector_libm=vector_libm)
   manifest = json.loads((tmp_path / "recipe_solver_ipopt.build.json").read_text())
-  assert "-O0" in manifest["libraries"][0]["compile_flags"]
+  assert "-O0" not in manifest["libraries"][0]["compile_flags"]
+  assert "-O2" in manifest["libraries"][0]["compile_flags"]

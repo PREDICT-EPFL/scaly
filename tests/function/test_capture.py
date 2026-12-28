@@ -447,8 +447,8 @@ def test_cached_constant_not_captured_and_top_level_and_prints() -> None:
     @sc.function
     def bad_print(x: sc.Scalar64) -> sc.Scalar64:
       def branch() -> sc.Expr:
-        sc.print("unused={}", x)
-        return x + 1.0
+        sc.print("branch={}", x)
+        return sc.print("branch={}", x + 1.0)
 
       return sc.cond(x > 0, (branch, lambda: x))
 
