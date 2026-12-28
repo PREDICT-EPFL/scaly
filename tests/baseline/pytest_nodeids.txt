@@ -3928,6 +3928,10 @@ tests/ir/test_expr.py::test_constant_keys_compare_bytes_when_digests_collide[fir
 tests/ir/test_expr.py::test_constant_keys_compare_bytes_when_digests_collide[first1-second1]
 tests/ir/test_expr.py::test_constants_and_attributes_are_frozen_copies
 tests/ir/test_expr.py::test_debug_printing_uses_stable_topological_names
+tests/ir/test_expr.py::test_dense_gather_traces_without_mapping_coordinates
+tests/ir/test_expr.py::test_dense_promised_indices_are_checked_at_construction[-1]
+tests/ir/test_expr.py::test_dense_promised_indices_are_checked_at_construction[3]
+tests/ir/test_expr.py::test_dense_scatter_chain_traces_without_reading_prefix_support
 tests/ir/test_expr.py::test_differentiability_metadata_propagates_through_exprs
 tests/ir/test_expr.py::test_dot_sumsqr_and_norm_2
 tests/ir/test_expr.py::test_fill_accepts_constant_int64_extremes

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Annotated
+from unittest.mock import patch
 from scaly.ir.expr import _scatter_zero
 
 import numpy as np
@@ -11,6 +12,7 @@ from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 import scaly as sc
 from scaly.ir.expr import Expr, ExprOp, substitute
+from scaly.ir.support import compute_support, index_entries
 from scaly.ir.types import TensorType, frozen
 from scaly.passes.expr import cse_many
 
@@ -42,6 +44,46 @@ def test_scatter_sparse_values_into_nonzero_base() -> None:
 def test_axis_scatter_rejects_transposed_update_shape() -> None:
   with pytest.raises(ValueError, match="shape"):
     sc.index_add(sc.const(np.zeros((2, 4))), [0, 1, 3], sc.sym("wrong_updates", (3, 2)))
+
+
+def test_dense_gather_traces_without_mapping_coordinates() -> None:
+  x = sc.sym("x", (4, 1))
+  indices = np.arange(4)[::-1].reshape(2, 2)
+  with patch("scaly.ir.expr.index_entries", wraps=index_entries) as map_entries:
+    gathered = sc.gather(x, indices, axis=-2)
+    fun = ConcreteFunction._from_exprs("dense_gather", (x,), (gathered,), ("x",), ("y",))
+  map_entries.assert_not_called()
+
+  values = np.arange(4.0).reshape(x.shape)
+  np.testing.assert_array_equal(fun.numerical_call(values), values[indices])
+
+
+def test_dense_scatter_chain_traces_without_reading_prefix_support() -> None:
+  x = sc.sym("x", (4, 3))
+  with patch("scaly.ir.expr.compute_support", wraps=compute_support) as support:
+    result = sc.const(np.zeros(x.shape))
+    for i in range(4):
+      result = sc.index_set(result, 3 - i, x[i], axis=0)
+    result = sc.index_set(result, [3, 0, 3], x[:3], axis=0)
+    result = sc.index_add(result, [1, -1, 1], x[:3], axis=0)
+    fun = ConcreteFunction._from_exprs("dense_scatter_chain", (x,), (result,), ("x",), ("y",))
+  support.assert_not_called()
+
+  values = np.arange(12.0).reshape(x.shape)
+  expected = values[::-1].copy()
+  for index, row in zip([3, 0, 3], values[:3], strict=True):
+    expected[index] = row
+  np.add.at(expected, [1, 1], values[[0, 2]])
+  np.testing.assert_array_equal(fun.numerical_call(values), expected)
+
+
+@pytest.mark.parametrize("index", [-1, 3])
+def test_dense_promised_indices_are_checked_at_construction(index: int) -> None:
+  x = sc.sym("x", (3, 1))
+  with pytest.raises(IndexError, match=r"indices must be in \[0, 3\)"):
+    sc.gather(x, index, axis=0)
+  with pytest.raises(IndexError, match=r"indices must be in \[0, 3\)"):
+    sc.scatter(x, index, x[0], axis=0)
 
 
 def test_fill_accepts_constant_int64_extremes() -> None:
