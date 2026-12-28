@@ -2,7 +2,8 @@
 
 The maps of a transcribed problem run over ranges of stages that differ at the ends, and what is read from
 them is often laid out by kind before stage. Stores follow the order of the stages that read them, maps
-are cut where readers or arguments change stages, and maps over the same stages can join before `fuse`.
+are cut where readers or arguments change stages, and maps over the same stages can join before `fuse`,
+which computes the work they share once.
 """
 
 from __future__ import annotations
@@ -349,7 +350,7 @@ def _cut(
 def _join(
   roots: list[RangeNode], once: set[RangeNode], done: set[RangeNode], fresh: Callable[[], str], ids: Iterator[int]
 ) -> dict[RangeNode, RangeNode] | None:
-  """Run two maps over the same steps as one when they fill the same rows, or when one reads the other at its own step."""
+  """Run two maps over the same steps as one when they read the same slices or fill the same rows, or when one reads the other at its own step."""
   order = toposort(roots)
   maps = {next(iter(outs.values())).attrs["invocation"]: outs for outs in _maps(order, once)}
   reads, _ = _reads(order, roots)

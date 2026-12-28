@@ -374,7 +374,7 @@ def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr) -> _Compact:
 
   if not mapped_pieces:
     return _Compact(global_sparsity, Expr.const(np.zeros((nnz,), dtype=vmap_expr.type.dtype.numpy()), dtype=vmap_expr.type.dtype), coloring_width)
-  # One mapped call for every formal, so the stage's forward pass runs once.
+  # One mapped call for every formal whose tangent reads the stage, so its forward pass runs once. A constant tangent has none to share.
   packed = _pack_jvp_maps(callee, [mapped for mapped, _, _ in mapped_pieces if mapped.args], separate_results=True)
   pieces = [(gather(packed.get(mapped, mapped), indices), slots) for mapped, indices, slots in mapped_pieces]
   perm = np.concatenate([idx for _, idx in pieces])

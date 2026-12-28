@@ -479,10 +479,10 @@ dynamics over 0 to N - 1 and the bounds over 1 to N, while their second
 derivatives add up in the same entries of one Hessian.
 
 The `stages` step cuts such loops where another one starts or ends, and joins
-those that cover the same stages and fill the same entries. The stages that all
-of them share become one loop, which computes every term of a stage, adds them
-and writes the sum into the packed Hessian. The first and the last stage are
-written beside it. These stages then need no temporary array that grows with the
+those that cover the same stages and fill the same entries, or read the same
+slices. The stages that all of them share become one loop, which computes every
+term of a stage, adds them and writes the sum into the packed Hessian. The first
+and the last stage are written beside it. These stages then need no temporary array that grows with the
 horizon.
 
 Scaly keeps a loop whole, with an array for all of its stages, when the stages
