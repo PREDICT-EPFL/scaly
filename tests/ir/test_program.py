@@ -19,6 +19,7 @@ import pytest
 
 from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp, RangeKind
+from scaly.ir.range import RangeNode, RangeOp
 from scaly.ir.text import render_program_assembly
 from scaly.ir.program_spec import verify_program
 from scaly.ir.spec import VerifyError
@@ -221,6 +222,19 @@ def test_a_constant_table_is_copied_all_the_way_down() -> None:
   )
   with pytest.raises(TypeError):
     node.attrs["nested"]["rows"] = ()
+
+
+@pytest.mark.parametrize(("cls", "op"), [(ProgramNode, ProgramOp.BUFFER), (RangeNode, RangeOp.CONST)])
+def test_a_rebuilt_node_shares_its_tuple_attributes(cls, op) -> None:
+  def node(name: str, values) -> ProgramNode | RangeNode:
+    return cls(op, (), {"name": name, "values": values}, dtype=dtypes.int64)
+
+  first = node("a", [1, 2])
+  rebuilt = node("b", first.attrs["values"])
+
+  assert rebuilt.attrs["values"] is first.attrs["values"]
+  assert node("b", (1, 2)) is rebuilt
+  assert node("b", (True, 2)) is not rebuilt
 
 
 @pytest.mark.parametrize(("first", "second"), [(1, True), (1, 1.0), ((1, 0), (True, False)), ((0.0, 1.0), (-0.0, 1.0))])

@@ -22,8 +22,8 @@ import numpy as np
 
 from .layout import SparseLayout
 from .match import toposort as toposort
-from .program import SCALAR_OPS, ProgramOp, _attrs_key
-from .types import DType, as_dtype, dtypes, frozen
+from .program import SCALAR_OPS, ProgramOp, _attrs_key, _frozen_attrs
+from .types import DType, as_dtype, dtypes
 
 
 class RangeOp(StrEnum):
@@ -114,11 +114,12 @@ class RangeNode:
 
   def __new__(cls, op: RangeOp | ProgramOp, args: tuple[RangeNode, ...] = (), attrs: Mapping[str, Any] | None = None, *, dtype: DType) -> RangeNode:
     attrs = attrs or {}
-    key = (type(op), op, tuple(weakref.ref(a) for a in args), _attrs_key(attrs), dtype)
+    attrs_key = _attrs_key(attrs)
+    key = (type(op), op, tuple(weakref.ref(a) for a in args), attrs_key, dtype)
     if (cached := _CACHE.get(key)) is not None:
       return cached
     node = object.__new__(cls)
-    for name, value in (("op", op), ("args", tuple(args)), ("attrs", frozen(attrs)), ("dtype", dtype)):
+    for name, value in (("op", op), ("args", tuple(args)), ("attrs", _frozen_attrs(attrs, attrs_key)), ("dtype", dtype)):
       object.__setattr__(node, name, value)
     _CACHE[key] = node
     return node

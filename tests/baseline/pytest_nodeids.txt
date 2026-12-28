@@ -4098,6 +4098,8 @@ tests/ir/test_match.py::test_revisit_walks_into_replacements_in_the_program_dial
 tests/ir/test_match.py::test_shared_subgraph_is_rewritten_once_and_stays_shared
 tests/ir/test_program.py::test_a_constant_table_is_copied_all_the_way_down
 tests/ir/test_program.py::test_a_program_holds_only_procedures
+tests/ir/test_program.py::test_a_rebuilt_node_shares_its_tuple_attributes[ProgramNode-buffer]
+tests/ir/test_program.py::test_a_rebuilt_node_shares_its_tuple_attributes[RangeNode-const]
 tests/ir/test_program.py::test_break_if_requires_a_boolean_scalar[value0]
 tests/ir/test_program.py::test_break_if_requires_a_boolean_scalar[value1]
 tests/ir/test_program.py::test_break_if_requires_exactly_one_condition
