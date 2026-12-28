@@ -94,12 +94,9 @@ def _normalize_function(
     observe_work(_rewrite_work(symbol, "strip_stop_gradient", 0, results, strip_matcher))
     strip_matcher.seen.clear()
   for round_ in range(1, 5):
-    matcher = _CountingMatcher(SIMPLIFY_PATTERNS) if observe_work is not None else None
+    matcher = SIMPLIFY_PATTERNS if observe_work is None else _CountingMatcher(SIMPLIFY_PATTERNS)
     simplified = _simplify_many(outputs, matcher)
-    if observe_work is None:
-      normalized = _cse_many(simplified)
-    else:
-      assert matcher is not None
+    if observe_work is not None and isinstance(matcher, _CountingMatcher):
       observe_work(_rewrite_work(symbol, "simplify", round_, outputs, matcher))
       matcher.seen.clear()
       result_nodes = sum(len(topo((root,))) for root in simplified)
@@ -107,6 +104,8 @@ def _normalize_function(
         simplified,
         lambda visits, merges: observe_work(PassWork("normalize", symbol, "cse", round_, visits, result_nodes, visits, 0, 0, merges)),
       )
+    else:
+      normalized = _cse_many(simplified)
     if all(new is old for new, old in zip(normalized, outputs, strict=True)):
       break
     outputs = normalized

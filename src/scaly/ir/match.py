@@ -160,7 +160,7 @@ def _rewrite_many[Node: _HasOpArgs](
   memo: dict[Node, Node] | None = None,
   leaf: Callable[[Node], bool] | None = None,
 ) -> tuple[Node, ...]:
-  """Rewrite all roots in one walk, with one replacement budget for the batch."""
+  """Rewrite all roots with shared state, bounding the new replacements made for each root."""
   if memo is not None and roots and isinstance(roots[0], Expr):
     raise ValueError("caller memoization is only supported for Program nodes")
   matcher = patterns if isinstance(patterns, PatternMatcher) else PatternMatcher(patterns)
@@ -169,58 +169,66 @@ def _rewrite_many[Node: _HasOpArgs](
   lowerings: dict[Node, Lowering] = {}
   forward: dict[Node, Node] = {}
   steps = 0
-  stack = [(root, False) for root in reversed(roots)]
-  while stack:
-    node, ready = stack.pop()
-    if node in done:
-      continue
-    if memo is not None and node in memo:
-      done[node] = memo[node]
-      continue
-    if leaf is not None and node not in roots and leaf(node):
-      done[node] = node
-      continue
-    if not ready:
-      stack.append((node, True))
-      for arg in reversed(node.args):
-        if arg not in done:
-          stack.append((arg, False))
-      continue
-    if (target := forward.pop(node, None)) is not None:
-      if target not in done:
-        raise RuntimeError(f"rewrite replacement at {node.op} contains the node it replaces")
-      done[node] = done[target]
-      if isinstance(node, Expr):
-        lowerings[node] = lowerings[target]
-      if memo is not None:
-        memo[node] = done[node]
-      continue
-    args = tuple(done[a] for a in node.args)
-    cur = node if args == node.args else rebuild(node, args)
-    lowering = _combined_lowering(node.lowering, (lowerings[arg] for arg in node.args)) if isinstance(node, Expr) else "auto"
-    new = matcher.rewrite(cur)
-    while new is not None:
-      steps += 1
-      if steps > max_steps:
-        names = sorted({getattr(p.replacement, "__qualname__", repr(p.replacement)) for p in matcher.candidates(cur.op)})
-        raise RuntimeError(f"rewrite exceeded {max_steps} steps at {cur.op} with patterns {names}")
-      if isinstance(new, Expr) and lowering != "auto" and new.lowering != lowering:
-        # A replacement may be interned with a node from another result. Only the matched
-        # expression's own operands need an identity wrapper to keep their work shared.
-        reused = new.op not in (ExprOp.CONST, ExprOp.INPUT) and (new in cur.args or new in toposort(cur.args))
-        new = cast(Node, _apply_lowering(new, lowering, preserve_identity=reused))
-      if revisit:
-        forward[node] = new
-        stack.extend(((node, True), (new, False)))
-        break
-      cur = new
-      new = matcher.rewrite(cur) if fixpoint else None
-    else:
-      done[node] = cur
-      if isinstance(node, Expr):
-        lowerings[node] = lowering
-      if memo is not None:
-        memo[node] = cur
+  single = len(roots) == 1
+  for root in roots:
+    limit = steps + max_steps
+    stack = [(root, False)]
+    while stack:
+      node, ready = stack.pop()
+      if node in done:
+        continue
+      if memo is not None and node in memo:
+        done[node] = memo[node]
+        continue
+      if leaf is not None and node not in roots and leaf(node):
+        done[node] = node
+        continue
+      if not ready:
+        stack.append((node, True))
+        for arg in reversed(node.args):
+          if arg not in done:
+            stack.append((arg, False))
+        continue
+      if (target := forward.pop(node, None)) is not None:
+        if target not in done:
+          raise RuntimeError(f"rewrite replacement at {node.op} contains the node it replaces")
+        done[node] = done[target]
+        if isinstance(node, Expr):
+          lowerings[node] = lowerings[target]
+        if memo is not None:
+          memo[node] = done[node]
+        continue
+      args = tuple(done[a] for a in node.args)
+      cur = node if args == node.args else rebuild(node, args)
+      lowering = _combined_lowering(node.lowering, (lowerings[arg] for arg in node.args)) if isinstance(node, Expr) else "auto"
+      new = matcher.rewrite(cur)
+      while new is not None:
+        steps += 1
+        if steps > limit:
+          names = sorted({getattr(p.replacement, "__qualname__", repr(p.replacement)) for p in matcher.candidates(cur.op)})
+          raise RuntimeError(f"rewrite exceeded {max_steps} steps at {cur.op} with patterns {names}")
+        if isinstance(new, Expr) and lowering != "auto" and new.lowering != lowering:
+          # Across results an interned replacement may come from an unrelated output.
+          # Check the operands before wrapping it to preserve sharing.
+          # A replacement cannot occur below its own operands.
+          reused = new in lowerings and (
+            single or new.op not in (ExprOp.CONST, ExprOp.INPUT) and (new in cur.args or new in toposort(cur.args, done=new.args))
+          )
+          new = cast(Node, _apply_lowering(new, lowering, preserve_identity=reused))
+        if revisit:
+          forward[node] = new
+          stack.extend(((node, True), (new, False)))
+          break
+        cur = new
+        new = matcher.rewrite(cur) if fixpoint else None
+      else:
+        done[node] = cur
+        if isinstance(node, Expr):
+          lowerings[node] = lowering
+          if cur is not node:
+            lowerings.setdefault(cur, lowering)
+        if memo is not None:
+          memo[node] = cur
   if isinstance(matcher, _CountingMatcher):
     matcher.visits += len(done)
     matcher.rewrites += steps

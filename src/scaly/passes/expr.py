@@ -28,11 +28,11 @@ def simplify(expr: Expr) -> Expr:
   Also folds elementwise and matrix products with no possible nonzero terms, and sums,
   gathers, scatters, stacks and concatenations of known zeros.
   """
-  return _simplify_many((expr,))[0]
+  return _simplify_many((expr,), SIMPLIFY_PATTERNS)[0]
 
 
-def _simplify_many(outputs: tuple[Expr, ...], patterns: tuple[Pattern[Expr], ...] | PatternMatcher[Expr] | None = None) -> tuple[Expr, ...]:
-  return _rewrite_many(outputs, SIMPLIFY_PATTERNS if patterns is None else patterns, fixpoint=False, revisit=True, max_steps=100_000)
+def _simplify_many(outputs: tuple[Expr, ...], patterns: tuple[Pattern[Expr], ...] | PatternMatcher[Expr]) -> tuple[Expr, ...]:
+  return _rewrite_many(outputs, patterns, fixpoint=False, revisit=True, max_steps=100_000)
 
 
 def cse(expr: Expr) -> Expr:

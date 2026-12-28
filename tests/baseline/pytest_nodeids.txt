@@ -6113,6 +6113,7 @@ tests/passes/test_expr.py::test_simplify_keeps_hint_when_replacement_is_declared
 tests/passes/test_expr.py::test_simplify_keeps_hint_when_replacement_is_declared_input[opaque]
 tests/passes/test_expr.py::test_simplify_keeps_hint_when_replacement_is_declared_input[scalar]
 tests/passes/test_expr.py::test_simplify_preserves_conflicting_hint_precedence
+tests/passes/test_expr.py::test_simplify_preserves_work_shared_with_a_hinted_sibling
 tests/passes/test_expr.py::test_simplify_revisits_new_children_in_one_bounded_walk
 tests/passes/test_expr.py::test_simplify_rewrites_algebraic_identities_and_folds_constants
 tests/passes/test_expr.py::test_small_constant_scatter_still_folds

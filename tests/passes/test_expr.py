@@ -235,6 +235,18 @@ def test_simplify_preserves_conflicting_hint_precedence() -> None:
   assert annihilated.lowering == "block"
 
 
+def test_simplify_preserves_work_shared_with_a_hinted_sibling() -> None:
+  matrix = sc.sym("matrix", (3, 2))
+  x = sc.sym("x", 3)
+  plain = x @ matrix
+
+  simplified = sc.simplify(sc.stack([plain, (matrix.T @ x).block()]))
+
+  assert simplified.args[0] is plain
+  assert simplified.args[1].lowering == "block"
+  assert simplified.args[1].args == (plain,)
+
+
 @pytest.mark.parametrize("shape", [(2, 3, 4), (0, 3, 4)])
 @pytest.mark.parametrize("left", [False, True])
 def test_vector_folds(shape, left):
