@@ -207,8 +207,8 @@ eight rows, and a 4x4 product is one loop over its terms.
 In `a @ b.T` the columns of the result are not adjacent in `b`, so the lanes run
 over the rows of the result and a group takes eight columns, with a register for
 each. Such lanes read entries of `a` that are apart in memory. When at least 32
-outputs use them, which is four groups, they are first copied next to each other
-into a small array.
+columns of the result use them, which is four groups, they are first copied next
+to each other into a small array.
 
 When a value read in part must still be stored, its buffer holds only what is
 asked for. An elementwise value with several axes is stored over the smallest
