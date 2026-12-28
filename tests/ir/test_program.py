@@ -225,14 +225,17 @@ def test_a_constant_table_is_copied_all_the_way_down() -> None:
 
 
 @pytest.mark.parametrize(("cls", "op"), [(ProgramNode, ProgramOp.BUFFER), (RangeNode, RangeOp.CONST)])
-def test_a_rebuilt_node_shares_its_tuple_attributes(cls, op) -> None:
+def test_a_rebuilt_node_shares_its_tuple_attributes(cls, op, monkeypatch) -> None:
   def node(name: str, values) -> ProgramNode | RangeNode:
     return cls(op, (), {"name": name, "values": values}, dtype=dtypes.int64)
 
   first = node("a", [1, 2])
-  rebuilt = node("b", first.attrs["values"])
+  keyed = []
+  with monkeypatch.context() as patch:
+    patch.setattr(p, "_attr_key", lambda v: keyed.append(v) or v)
+    rebuilt = node("b", first.attrs["values"])
 
-  assert rebuilt.attrs["values"] is first.attrs["values"]
+  assert rebuilt.attrs["values"] is first.attrs["values"] and keyed == ["b"]  # its entries are not walked again
   assert node("b", (1, 2)) is rebuilt
   assert node("b", (True, 2)) is not rebuilt
 
