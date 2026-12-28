@@ -88,6 +88,7 @@ to benchmark files, so Scaly calls and the benchmark code's own annotations rema
 
 The default suite skips both `slow` and `nightly` tests. Mark extra deterministic cases
 `@pytest.mark.slow` and exhaustive sweeps or fresh random searches `@pytest.mark.nightly`.
+Cases in the dedicated nightly jobs also carry `nightly_fuzz` or `nightly_maros`.
 Use `uv run pytest -n=auto -m "not nightly"` for the Platforms selection and
 `uv run pytest -n=auto -m=` for the full suite. Use `-m nightly` to run only the nightly cases.
 
@@ -197,13 +198,16 @@ are cached per compiler. Release validation uses Nightly or Release artifacts, i
 
 ## Nightly and release checks
 
-The nightly builds wheels on all four platforms, then checks three groups. Its toolchain and
-Python groups run the full suite, including both `slow` and `nightly` tests.
+The nightly builds wheels on all four platforms. Its toolchain and Python matrices cover the
+default and slow tests and the nightly cases that benefit from several environments.
 
 - `toolchain / <image> <compiler>` runs the unit tests and benchmark smoke with each compiler
   and runner image.
 - `python / <version>` runs only the unit tests on linux-x86_64 for every Python version in the
   package classifiers.
+- `fuzz` draws fresh random programs once on linux-x86_64. Failures report the program seed.
+- `maros-meszaros` runs the exhaustive Maros–Mészáros cases once on linux-x86_64. The smaller
+  selection also runs in the toolchain and Python matrices.
 - `benchmarks / <platform>` runs the benchmark smoke with more CasADi implementations, and one
   sweep in two fresh processes, on each of the four platforms. The toolchain jobs run the
   closed-loop examples as part of pytest.

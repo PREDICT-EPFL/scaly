@@ -187,7 +187,9 @@ def test_primalc5_assembly_needs_no_index_table() -> None:
 
 @needs_cc
 @pytest.mark.parametrize("upper", [False, True], ids=["kkt", "upper"])
-@pytest.mark.parametrize("name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else pytest.mark.nightly) for name in PROBLEMS])
+@pytest.mark.parametrize(
+  "name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else (pytest.mark.nightly, pytest.mark.nightly_maros)) for name in PROBLEMS]
+)
 def test_assemblies_match_scipy_without_growing_the_source(name: str, upper: bool, monkeypatch: pytest.MonkeyPatch) -> None:
   fn, v, reference = _kkt(name, upper)
   with monkeypatch.context() as default:

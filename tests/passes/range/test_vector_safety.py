@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import scaly as sc
-from scaly.ir.program import ProgramOp, RangeKind, walk_program
+from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from scaly.passes.program.vector import lower_vectors
 from scaly.passes.range import lower_function
 from scaly.utils.names import NameScope
@@ -62,6 +62,33 @@ def test_mapped_scatter_uses_each_items_runtime_index(tmp_path, dialect):
   _run_raw(lower_function(mapped, vector_width=4), tmp_path, [x, i], [actual], dialect=dialect)
   expected = np.zeros_like(actual)
   np.put_along_axis(expected, i, x, axis=1)
+  np.testing.assert_array_equal(actual, expected)
+
+
+def test_a_deep_chain_of_locals_can_supply_a_lane_index(tmp_path):
+  from scaly.ir import program as p
+
+  dtype = sc.dtypes.float64
+  x, out = p.buffer("x", dtype, (4,)), p.buffer("out", dtype, (12,))
+  i = p.var("i")
+  value = p.load(p.view(x, (i,)))
+  body = []
+  for k in range(1200):
+    name = f"v{k}"
+    body.append(p.assign(name, value, declare=True))
+    value = p.var(name, dtype)
+  column = ProgramNode(ProgramOp.CAST, (value,), dtype=sc.dtypes.int64)
+  position = p.add(p.mul(i, p.const_int(3)), column)
+  body.append(p.store(p.view(out, (position,)), value))
+  loop = p.for_(p.range_("i", 0, 4), body)
+  loop = ProgramNode(loop.op, loop.args, {**loop.attrs, "vector_pending": 2, "registers": (), "register_lanes": 0}, dtype=loop.dtype)
+  program = lower_vectors(p.program([p.proc("kernel", [x, out], [loop])]))
+
+  values = np.array([1.0, 2.0, 2.0, 1.0])
+  actual = np.zeros((4, 3))
+  expected = np.zeros_like(actual)
+  expected[np.arange(4), values.astype(np.int64)] = values
+  _run_raw(program, tmp_path, [values], [actual])
   np.testing.assert_array_equal(actual, expected)
 
 

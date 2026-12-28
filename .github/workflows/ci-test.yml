@@ -4,11 +4,11 @@ on:
   workflow_call:
     inputs:
       suite:
-        description: ci, smoke, toolchain, python or benchmarks
+        description: ci, smoke, toolchain, python, pytest or benchmarks
         type: string
         default: ci
       pytest-tier:
-        description: default, platforms or nightly
+        description: default, platforms, nightly-matrix, nightly-fuzz or nightly-maros
         type: string
         default: default
       environments:

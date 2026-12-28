@@ -214,7 +214,7 @@ def test_a_map_is_cut_where_an_output_changes_from_one_map_to_another(budget, mo
     monkeypatch.setattr(ScheduleTarget, "copied_body_nodes", budget)
   z, sin, cos = _nine_stages()
   first, second = sc.vmap(sin, 9)(z), sc.vmap(cos, 5)(z[:5])
-  fn = _function("cut_output", [z], [sc.concat([(first[:8] * 2).ravel(), second.ravel(), (first[8:] * 3).ravel()])])
+  fn = _function(f"cut_output_{budget}", [z], [sc.concat([(first[:8] * 2).ravel(), second.ravel(), (first[8:] * 3).ravel()])])
   assert _maps_and_arrays(fn) == (([5, 8], []) if budget is None else ([5, 9], [(18,)]))
   data = np.linspace(-0.7, 0.8, 18).reshape(9, 2)
   rows = np.sin(data) * data

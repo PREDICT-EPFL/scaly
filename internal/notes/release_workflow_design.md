@@ -15,7 +15,8 @@ for 90 days, the organization's maximum. The native library cache hashes the bui
 licenses, together with the platform. Wrapper edits and version bumps reuse the native libraries.
 The tests install the plugin wheels rather than editable builds.
 
-The nightly calls the same build, then runs independent toolchain, Python and benchmark groups.
+The nightly calls the same build, then runs the toolchain and Python matrices, the benchmarks,
+and one job each for fresh fuzzing and exhaustive Maros–Mészáros cases.
 Its Python versions come from the package classifiers. Compile caches and Google Benchmark builds
 start cold. Native builds restore their cache except on Mondays or a manual `rebuild-native` run,
 which builds from source.
@@ -31,9 +32,9 @@ A release is started by hand on `main`, with the target `testpypi` or `pypi`:
    verification takes priority, followed by full nightly validation. It reuses the recorded files
    and skips the checks they already passed. With no usable record, it builds and runs the full
    nightly suite in the release run. A fresh run on Monday also rebuilds the native plugins.
-3. A full nightly records its commit, run attempt and immutable artifact IDs only after every
-   toolchain, Python and benchmark entry passes. An unchanged nightly that skips the suite writes
-   no record. Missing or expired artifacts disqualify a record.
+3. A full nightly records its commit, run attempt and immutable artifact IDs after every job
+   listed above passes. An unchanged nightly that skips the suite writes no record. Missing or
+   expired artifacts disqualify a record.
 4. It collects the selected packages' files without rebuilding. Unless those files already passed
    TestPyPI verification for this commit, it uploads them to TestPyPI, installs them in clean
    environments and solves with every backend. It records the verified artifact IDs and package

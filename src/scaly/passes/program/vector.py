@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
-from functools import cache
 from typing import Literal
 
 from ...ir import program as p
-from ...ir.match import Pattern, rewrite
+from ...ir.match import Pattern, rewrite, toposort
 from ...ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from ...ir.types import DType
 from ...utils.names import C_MATH, NameScope
@@ -181,19 +180,26 @@ def lower_vectors(prog: ProgramNode, reserved: Collection[str] = ()) -> ProgramN
       if not count or dtype is None:
         return p.for_(rng, inner)
       owners = {n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER and "values" not in n.attrs}
-      indices = {n.attrs["target"]: n.args[0] for n in nodes if n.op == ProgramOp.ASSIGN and n.dtype.is_integer and n.attrs.get("declare")}
+      definitions = {n.attrs["target"]: n.args[0] for n in nodes if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
       updated = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")}
       registers = stmt.attrs["registers"]
       axes = registers or (rng.attrs["name"],)
 
-      @cache
-      def stride(node: ProgramNode) -> int | None:
+      def dependencies(node: ProgramNode) -> tuple[ProgramNode, ...]:
         if node.op == ProgramOp.VAR:
           name = node.attrs["name"]
-          return 1 if name in axes else None if name in updated else stride(indices[name]) if name in indices else 0
+          if name in definitions and name not in axes and name not in updated:
+            return (definitions[name],)
+        if node.op == ProgramOp.VIEW and node.attrs["buffer"] in owners:
+          return ()
+        return node.args
+
+      def index_stride(node: ProgramNode, steps: tuple[int | None, ...]) -> int | None:
+        if node.op == ProgramOp.VAR:
+          name = node.attrs["name"]
+          return 1 if name in axes else None if name in updated else steps[0] if steps else 0
         if node.op == ProgramOp.VIEW and node.attrs["buffer"] in owners:
           return None
-        steps = tuple(map(stride, node.args))
         if all(s == 0 for s in steps):
           return 0
         if node.op in (ProgramOp.ADD, ProgramOp.SUB) and steps[0] is not None and steps[1] is not None:
@@ -207,6 +213,13 @@ def lower_vectors(prog: ProgramNode, reserved: Collection[str] = ()) -> ProgramN
             if a.op == ProgramOp.CONST_INT and step is not None:
               return int(a.attrs["value"]) * step
         return None
+
+      strides: dict[ProgramNode, int | None] = {}
+
+      def stride(node: ProgramNode) -> int | None:
+        for dep in toposort((node,), dependencies, strides):
+          strides[dep] = index_stride(dep, tuple(strides[arg] for arg in dependencies(dep)))
+        return strides[node]
 
       result, storage = lanes.build(
         rng,
