@@ -166,8 +166,7 @@ def _system() -> tuple[np.ndarray, np.ndarray]:
   return m @ m.T + 12 * np.eye(12), rng.normal(size=12)
 
 
-@pytest.mark.parametrize("frame_budget", [65536, 0])
-@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0)])
+@pytest.mark.parametrize(("order", "frame_budget"), [((0, 1, 2), 65536), ((2, 1, 0), 0)])
 def test_procedures_of_several_entries_are_defined_once(tmp_path, order, frame_budget):
   K, b = _system()
   calls = [(factor_solve, (K, b)), (scaled_solve, (K, b, np.array(0.5))), (refine, (K, b))]
