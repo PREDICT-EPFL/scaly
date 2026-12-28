@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import functools
 import itertools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any
 
@@ -161,12 +163,26 @@ def any_true(mask: sc.Expr) -> sc.Expr:
   return const_bool(False) if mask.size == 0 else (to_float(mask).max() > 0.5)
 
 
-_names = itertools.count()
+_names: contextvars.ContextVar[Iterator[int]] = contextvars.ContextVar("_names", default=itertools.count())
 
 
 def unique_name(stem: str) -> str:
-  """A Function name no other generated Function shares."""
-  return f"{stem}_{next(_names)}"
+  """A Function name no other Function of the same solver shares (see `fresh_names`)."""
+  return f"{stem}_{next(_names.get())}"
+
+
+@contextlib.contextmanager
+def fresh_names() -> Generator[None]:
+  """Number `unique_name`'s names from zero while the block runs.
+
+  A solver built in the block names its Functions the same in every process, whatever was built
+  before it, so the JIT's cache recognizes it.
+  """
+  token = _names.set(itertools.count())
+  try:
+    yield
+  finally:
+    _names.reset(token)
 
 
 @dataclass(frozen=True)

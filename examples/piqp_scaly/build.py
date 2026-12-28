@@ -27,7 +27,7 @@ from .setup import setup as setup_impl
 from .solver import params_fields
 from .solver import solve as solve_impl
 from .update import update as update_impl
-from .utils import F64, I32, INF, Layout, const_int, get_fields, set_fields
+from .utils import F64, I32, INF, Layout, const_int, fresh_names, get_fields, set_fields
 from .variables import Variables
 
 RAW_INPUTS = ("P", "c", "A", "b", "G", "h_l", "h_u", "x_l", "x_u")
@@ -97,6 +97,25 @@ def build_solver(
   exactly where setup's were, and ``OK`` otherwise. The C entry points are ``{name}_setup``,
   ``{name}_solve`` and ``{name}_update``.
   """
+  with fresh_names():
+    return _build_solver(P, A, G, h_l, h_u, x_l, x_u, settings=settings, backend=backend, update_parts=update_parts, name=name)
+
+
+def _build_solver(
+  P: Any,
+  A: Any,
+  G: Any,
+  h_l: Any,
+  h_u: Any,
+  x_l: Any,
+  x_u: Any,
+  *,
+  settings: Settings,
+  backend: Backend,
+  update_parts: tuple[str, ...],
+  name: str | None,
+) -> Solver:
+  """`build_solver`, its Functions named from zero."""
   name = name or f"piqp_{backend.name}"
   P = sparse.csr_array(P)
   n = P.shape[0]

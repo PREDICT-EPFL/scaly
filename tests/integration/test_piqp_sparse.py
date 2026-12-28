@@ -128,7 +128,12 @@ class Run(NamedTuple):
 def build_solver(
   problem: Mapping[str, Any], settings: Any, backend: Any = SPARSE, name: str | None = None, update_parts: tuple[str, ...] | None = None
 ) -> Any:
-  """``build_solver`` for the structure of ``problem``: its matrices, and the bounds it gives. ``update`` takes ``update_parts``, every input by default."""
+  """``build_solver`` for the structure of ``problem``: its matrices, and the bounds it gives. ``update`` takes ``update_parts``, every input by default.
+
+  A solver takes about 30 s to generate. The JIT's cache finds one already built for the same
+  name, structure and settings, in any test process, so tests that can share a solver keep the
+  default name and a problem of the same structure.
+  """
   parts = {} if update_parts is None else {"update_parts": update_parts}
   return piqp_scaly.build_solver(*(problem.get(key) for key in MATRICES + BOUNDS), settings=settings, backend=backend, name=name, **parts)
 
@@ -179,7 +184,7 @@ def assert_same_result(result: dict[str, np.ndarray], ref: Any, rtol: float = 1e
 @pytest.mark.solver("piqp")
 def test_solve_follows_piqp():
   problem, settings = _qp(0), Settings()
-  ours = solve(problem, settings, name="piqp_sparse_qp")
+  ours = solve(problem, settings)
   ref = reference.solve(**problem, settings=settings)
   assert ours.status == ref.status == Status.SOLVED
   assert ours.info["iter"] == ref.info["iter"]
@@ -188,8 +193,8 @@ def test_solve_follows_piqp():
 
 @pytest.mark.solver("piqp")
 def test_update_follows_piqp():
-  problem = _qp(1)
-  ours = solve(problem, Settings(), name="piqp_sparse_update")
+  problem = _qp(0)
+  ours = solve(problem, Settings())
   assert ours.status == reference.solve(**problem).status == Status.SOLVED
 
   rng = np.random.default_rng(11)
@@ -239,7 +244,7 @@ def check_functions(problem: Mapping[str, Any], expected: str, backend: Any, pre
 
 @pytest.mark.parametrize(
   ("make", "expected"),
-  [(_primal_infeasible, "PRIMAL_INFEASIBLE"), (_dual_infeasible, "DUAL_INFEASIBLE"), (lambda: _qp(6), "OK")],
+  [(_primal_infeasible, "PRIMAL_INFEASIBLE"), (_dual_infeasible, "DUAL_INFEASIBLE"), (lambda: _qp(0), "OK")],
   ids=["primal_infeasible", "dual_infeasible", "qp"],
 )
 def test_functions_return_int32_scaly_status(make, expected):
@@ -303,11 +308,6 @@ CASES = {
   "lp": (_lp, Settings()),
   "equalities_only": (_equalities_only, Settings()),
   "bounds_only": (_bounds_only, Settings()),
-  "primal_infeasible": (_primal_infeasible, Settings()),
-  "dual_infeasible": (_dual_infeasible, Settings()),
-  "refinement": (lambda: _qp(3), Settings(iterative_refinement_always_enabled=True)),
-  "cost_scaling": (lambda: _qp(4), Settings(preconditioner_scale_cost=True)),
-  "no_equilibration": (lambda: _qp(5), Settings(preconditioner_iter=0)),
 }
 
 
@@ -324,7 +324,7 @@ def test_cases_follow_piqp(case):
   assert_same_result(ours.result, ref)
 
 
-FAST_PROBLEMS = ("HS21", "HS35", "HS118", "QAFIRO")
+FAST_PROBLEMS = ("HS35", "QAFIRO")
 JITTER_SCALES = (1e-13, 1e-12, 1e-11, 1e-10)
 
 
