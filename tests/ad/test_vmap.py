@@ -71,6 +71,27 @@ def test_forward_mapped_outputs_preserve_structural_zero_seeds() -> None:
   np.testing.assert_allclose(derivative(x), (np.cos(active) + 0.5 / np.sqrt(active)).sum())
 
 
+def test_joint_mapped_jacobian_keeps_local_seed_width() -> None:
+  length = 128
+
+  @sc.function
+  def pair(x: sc.Scalar64):
+    return x.sin().block(), x.cos().block()
+
+  @sc.function
+  def scalar(xs: Annotated[sc.VectorXd, length]):
+    a, b = sc.vmap(pair, length)(xs)
+    return (a + b).sum()
+
+  jac = sc.jacobian(scalar)
+  xs = np.linspace(-0.9, 0.8, length)
+  np.testing.assert_allclose(np.asarray(jac(xs)).ravel(), np.cos(xs) - np.sin(xs))
+
+  helpers = [node for node in as_concrete(jac).nodes if is_map(node) and node.attrs["callee"] is not as_concrete(pair)]
+  assert len({invocation_key(node) for node in helpers}) == 1
+  assert max(node.size for node in helpers) <= length
+
+
 def test_grad_factory_over_vmap_matches_unrolled_and_finite_difference() -> None:
   from scaly.ad import finite_difference
   from scaly.ir.expr import topo
