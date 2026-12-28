@@ -75,6 +75,11 @@ def printed_once(x: sc.Vector1d):
   return sc.vmap(printed, 1)(x)
 
 
+@sc.function
+def add_squares(total: sc.Vector3d, x: sc.Vector3d):
+  return (total + x * x).block()
+
+
 def _update_of_a_copy(x: sc.Expr, i: sc.Expr) -> sc.Expr:
   """The copy that the update writes into is dropped later, because the root is read nowhere after it."""
   root = x.sqrt()
@@ -106,6 +111,11 @@ _REFUSED = {
     lambda x: sc.vmap(squares, 2)(x),
     (Annotated[sc.MatrixXd, (2, 3)],),
     "`sc.vmap` of `squares` (a `.block()` hint keeps `squares` as loops)",
+  ),
+  "blocked_sum": (
+    lambda x: sc.scan(add_squares, sc.const(np.zeros(3)), (x,), length=2)[0],
+    (Annotated[sc.MatrixXd, (2, 3)],),
+    "`sc.scan` of `add_squares` (a `.block()` hint keeps `add_squares` as loops)",
   ),
   "branches": (
     lambda x: sc.cond(x[0] > 0, (squares_sum, halved_sum), x),
