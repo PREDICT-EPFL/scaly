@@ -5225,6 +5225,7 @@ tests/passes/range/test_kernels.py::test_a_panel_reads_a_slice_of_a_larger_matri
 tests/passes/range/test_kernels.py::test_a_product_inside_a_norm_is_stored_unless_it_outgrows_its_operands[25-True]
 tests/passes/range/test_kernels.py::test_a_product_inside_a_norm_is_stored_unless_it_outgrows_its_operands[3-False]
 tests/passes/range/test_kernels.py::test_a_short_row_runs_in_lanes_before_a_longer_loop
+tests/passes/range/test_kernels.py::test_a_test_that_stops_early_does_not_compute_its_products_first
 tests/passes/range/test_kernels.py::test_a_tile_is_one_loop_with_its_sums_in_locals[32]
 tests/passes/range/test_kernels.py::test_a_tile_is_one_loop_with_its_sums_in_locals[513]
 tests/passes/range/test_kernels.py::test_a_tile_is_one_loop_with_its_sums_in_locals[5]

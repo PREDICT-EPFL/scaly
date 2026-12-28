@@ -346,19 +346,23 @@ products with a transposed operand, and products with few columns, up to 3.5 tim
   others at four lanes. Four sums per group for scalar sums was slower everywhere. A copy that pays off after 16 outputs measured the same as after 32.
 - **Known losses.** On two-lane Apple cores with operands beyond the L1 cache, a 64x512x64 product takes 1.44 times as long as with the interchange, and 1x512x64 takes 1.50. Panels sized
   for the cache are left to the author (Decision 14).
+- **Rows 4096 bytes apart.** On an AMD EPYC 9V74 (Zen 4), a product of 12x512 by 512x64 mapped over a batch takes 1.3 to 1.4 times as long as with groups of four rows, with GCC and Clang. Its rows of
+  512 doubles start 4096 bytes apart, so they share the same L1 sets. With 500 or 496 terms the same product takes 0.8 to 0.9 of the time, and so does the 512 case on Zen 5 and Intel.
+- **A test that stops early keeps its sums inside.** `max(...) <= limit` becomes a loop that stops at the first entry that fails. Storing its product first computes every entry, which made the dense PIQP solver
+  at horizon 3 1 to 3% slower.
 
-Timed on hosted machines with GCC 13.3 and Clang 20, time divided by that of the compiler before the rebuild. Every product takes less time, or the same within 1%:
+Timed on hosted machines with GCC 13.3 and Clang 20, time divided by that of the compiler before the rebuild. Every product takes less time, or the same within 2%:
 
 | Product | GCC, 4 lanes | Clang, 4 lanes | Clang, 8 lanes |
 |---|--:|--:|--:|
-| 32x64 by 64x32 | 0.35 to 0.44 | 0.40 to 0.79 | 0.55 |
-| 64x128 by 128x64 | 0.29 to 0.51 | 0.68 to 0.80 | 0.71 |
-| 32x128 by 128x4 | 0.58 to 0.60 | 0.65 to 0.74 | 0.65 |
-| 32x64 by (32x64)ᵀ | 0.71 | 0.69 to 0.74 | 0.92 to 0.94 |
-| 64x128 by (64x128)ᵀ | 0.66 to 0.67 | 0.64 to 0.68 | 0.91 to 0.92 |
-| 32x128 by (4x128)ᵀ | 1.00 to 1.01 | 1.00 to 1.01 | 0.69 |
+| 32x64 by 64x32 | 0.35 to 0.44 | 0.40 to 0.79 | 0.50 to 0.55 |
+| 64x128 by 128x64 | 0.29 to 0.51 | 0.65 to 0.80 | 0.66 to 0.71 |
+| 32x128 by 128x4 | 0.57 to 0.60 | 0.65 to 0.74 | 0.65 to 0.95 |
+| 32x64 by (32x64)ᵀ | 0.71 to 0.74 | 0.68 to 0.77 | 0.92 to 0.94 |
+| 64x128 by (64x128)ᵀ | 0.66 to 0.67 | 0.63 to 0.69 | 0.88 to 0.92 |
+| 32x128 by (4x128)ᵀ | 0.99 to 1.02 | 1.00 to 1.01 | 0.69 |
 
-Four lanes are an Intel Xeon 6975P-C and an AMD EPYC 9V74 (with Clang also an EPYC 7763), eight lanes the Xeon. Zen 5 and la015 were not timed. The last product has four columns, so one pass
+Four lanes are an Intel Xeon 6975P-C and an AMD EPYC 9V74 (with Clang also an EPYC 7763, with GCC also an EPYC 9V45, which is Zen 5), eight lanes that Xeon and a Xeon Platinum 8573C. la015 was not timed. The last product has four columns, so one pass
 computes all of it both before and after.
 
 ## Tried and dropped: decide which entries are stored in one place

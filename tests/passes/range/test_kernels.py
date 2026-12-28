@@ -247,6 +247,20 @@ def test_a_product_inside_a_norm_is_stored_unless_it_outgrows_its_operands(tmp_p
   np.testing.assert_allclose(actual, np.abs(A @ B).max(), rtol=1e-12)
 
 
+def test_a_test_that_stops_early_does_not_compute_its_products_first(tmp_path) -> None:
+  @sc.function
+  def below(A: Annotated[sc.MatrixXd, (24, 25)], B: Annotated[sc.MatrixXd, (25, 24)], limit: sc.Scalar64):
+    return sc.where((A @ B).abs().max() <= limit, 1.0, 0.0)
+
+  program = render_c_module(below, vector_width=4).program
+  assert (24 * 24,) not in [n.attrs["shape"] for n in _scratch(program)]
+  A, B = np.random.default_rng(741).normal(size=(24, 25)), np.random.default_rng(742).normal(size=(25, 24))
+  largest = np.abs(A @ B).max()
+  for limit, expected in ((largest * 1.01, 1.0), (largest * 0.99, 0.0)):
+    _run_raw(program, tmp_path, [A, B, np.array([limit])], [actual := np.empty(1)])
+    assert actual == expected
+
+
 def test_a_mask_beside_a_copied_operand_is_read_in_place(tmp_path) -> None:
   @sc.function(symbolic_only=True)
   def signed(X, W, mask):

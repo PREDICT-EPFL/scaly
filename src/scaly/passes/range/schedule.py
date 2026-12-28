@@ -320,7 +320,8 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     nodes = toposort((value,), scalar_args, done=() if loops else walked)
     walked.update(() if loops else nodes)
     sums = [a for a in nodes if a.op == RangeOp.REDUCE]
-    enclosing = [r for a in sums for r in a.args[2:] if isinstance(domain_of(r), Dense)]
+    # An "all" stops at the first entry that fails, so the sums inside it are computed as it goes.
+    enclosing = [r for a in sums if a.attrs["kind"] != "all" for r in a.args[2:] if isinstance(domain_of(r), Dense)]
     placed: dict[RangeNode, RangeNode] = {}
     for reduction in sums:
       axes = [r for r in (*loops, *enclosing) if r in ranges(reduction)]
