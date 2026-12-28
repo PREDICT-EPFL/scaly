@@ -7,10 +7,10 @@ from typing import Any
 
 import numpy as np
 
-from ...ir.expr import Expr, ExprOp, any_ as sc_any, isfinite, where
+from ...ir.expr import Expr, ExprOp, any_ as sc_any, gather, index_set, isfinite, where
 from ...passes.expr import simplify_cse_fixpoint
 from ..problem import Problem
-from .common import INF, const_bool
+from .common import INF, const_bool, index, zeros
 
 
 def _const_vector(expr: Expr) -> np.ndarray | None:
@@ -208,7 +208,7 @@ def check_bounds_runtime(
 ) -> tuple[Expr, Expr]:
   """Return ``(has_nan, has_crossed)`` booleans over variable and constraint bounds at run time.
 
-  A bound pair is crossed when both sides are finite (within ``inf_threshold``) and ``lo > hi``.
+  A bound pair is crossed when ``lo > hi``, or when a side is infinite in the direction that no value satisfies.
   """
   has_nan = const_bool(False)
   has_crossed = const_bool(False)
@@ -222,9 +222,7 @@ def check_bounds_runtime(
     nan_lo = ~isfinite(lo) & ~(lo < -inf_threshold) & ~(lo > inf_threshold)
     nan_hi = ~isfinite(hi) & ~(hi < -inf_threshold) & ~(hi > inf_threshold)
     has_nan = has_nan | sc_any(nan_lo) | sc_any(nan_hi)
-    fin_lo = isfinite(lo) & (lo > -inf_threshold)
-    fin_hi = isfinite(hi) & (hi < inf_threshold)
-    has_crossed = has_crossed | sc_any(fin_lo & fin_hi & (lo > hi))
+    has_crossed = has_crossed | sc_any((lo > hi) | (lo >= inf_threshold) | (hi <= -inf_threshold))
   return has_nan, has_crossed
 
 
@@ -241,3 +239,27 @@ def runtime_active_mask(bound: Expr, *, lower: bool, always_finite: np.ndarray, 
   active = (isfinite(bound) & (bound > -inf_threshold)) if lower else (isfinite(bound) & (bound < inf_threshold))
   safe = where(active, bound, 0.0)
   return safe, where(active, 1.0, 0.0)
+
+
+def bound_inputs(
+  cls: BoundClassification, x_lb: Expr, x_ub: Expr, g_lb: Expr, g_ub: Expr, *, inf_threshold: float = INF
+) -> dict[str, Expr | np.ndarray | None]:
+  """The bound arguments of ``qp_ipm``'s ``setup`` and ``update``: values, kept entries, and masks for sides that may be infinite at run time.
+
+  ``g_lb`` and ``g_ub`` hold the rows of ``cls.ineq_kept``. An argument with nothing to say is ``None``.
+  """
+  out: dict[str, Expr | np.ndarray | None] = {}
+  for name, bound, idx, always_finite, lower in (
+    ("h_l", g_lb, cls.g_l_idx, cls.g_l_always_finite, True),
+    ("h_u", g_ub, cls.g_u_idx, cls.g_u_always_finite, False),
+    ("x_l", x_lb, cls.x_l_idx, cls.x_l_always_finite, True),
+    ("x_u", x_ub, cls.x_u_idx, cls.x_u_always_finite, False),
+  ):
+    value = mask = None
+    if idx.size > 0:
+      safe, active = runtime_active_mask(gather(bound, index(idx)), lower=lower, always_finite=always_finite, inf_threshold=inf_threshold)
+      static = bool(always_finite.all())
+      value = bound if static else index_set(zeros(bound.size), index(idx), safe)
+      mask = None if static else active
+    out |= {name: value, f"{name}_idx": idx if idx.size > 0 else None, f"{name}_mask": mask}
+  return out

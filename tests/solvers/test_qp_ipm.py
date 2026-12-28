@@ -182,8 +182,9 @@ def test_qp_ipm_scaled_cost_and_parametric_bounds() -> None:
     return sc.ProblemSpec(minimize=(x[0] - 1.0) ** 2 + x[1] ** 2, eq=(x[1:2],), ineq=(sc.bounded(x[0:1], lo=2.0, hi=p),))
 
   sc_s = sc.solver(crossed, "qp_ipm", options={"linear_solver": "dense"})
-  sc_s(np.array(0.0))
-  assert sc_s.stats().status == sc.ScalySolveStatus.PRIMAL_INFEASIBLE
+  for p in (0.0, -inf):
+    sc_s(np.array(p))
+    assert sc_s.stats().status == sc.ScalySolveStatus.PRIMAL_INFEASIBLE
 
 
 def test_qp_ipm_statuses_runtime_limit_and_refused_derivatives() -> None:

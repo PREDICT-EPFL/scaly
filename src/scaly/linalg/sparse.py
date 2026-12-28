@@ -13,7 +13,7 @@ from ..function.annotated import AnyTensor, DenseTensor, Tup, tup, CSR
 from ..function.api import _custom_derivative, function
 from ..function.model import Function
 from ..function.sugar import broadcast, scan
-from ..ir.expr import Expr, gather, not_equal, pack, scatter, values, where
+from ..ir.expr import Expr, gather, maximum, not_equal, pack, scatter, values, where
 from ..ir.types import CanonicalPattern, TensorType, dtypes
 from . import symbolic
 from .dense import Index, Status, _eps, _like, _name, _status
@@ -170,6 +170,14 @@ def _store(
   return tup(scatter(LTx, p, gather(w, i) / pivot, combine="set"), scatter(w, i, _like(w, 0.0), combine="set"))
 
 
+def _eliminated(kind: str, LTx: Expr, d: Expr, w: Expr, j: Expr, A: Expr, a_tables: tuple[Expr, ...], l_tables: tuple[Expr, ...]) -> Expr:
+  """The work column holding column ``j`` of the matrix less the contributions of the columns before it."""
+  a_ptr, a_rows, a_source, _ = a_tables
+  r_ptr, n = l_tables[3], w.shape[0]
+  w = _ragged(_load, w, gather(a_ptr, j), gather(a_ptr, j + 1), n, broadcast(A), broadcast(a_rows), broadcast(a_source))
+  return _ragged(_update(kind), w, gather(r_ptr, j), gather(r_ptr, j + 1), n, broadcast(LTx), broadcast(d), _whole(l_tables))
+
+
 @cache
 def _column(kind: str) -> Function:
   """Column ``j``: the pivot ``d[j]``, or the diagonal of ``L`` for Cholesky, the entries of ``L`` below it, and the status."""
@@ -178,13 +186,11 @@ def _column(kind: str) -> Function:
   def column(
     LTx: DenseTensor, d: DenseTensor, w: DenseTensor, status: Status, j: Index, A: DenseTensor, a_tables: MatrixTables, l_tables: LowerTables
   ) -> Tup[DenseTensor, DenseTensor, DenseTensor, Status]:
-    a_ptr, a_rows, a_source, diagonal_source = a_tables
-    lt_start, lt_stop, lt_cols, r_ptr, _, _ = l_tables
+    lt_start, lt_stop, lt_cols, *_ = l_tables
     n = w.shape[0]
-    w = _ragged(_load, w, gather(a_ptr, j), gather(a_ptr, j + 1), n, broadcast(A), broadcast(a_rows), broadcast(a_source))
-    w = _ragged(_update(kind), w, gather(r_ptr, j), gather(r_ptr, j + 1), n, broadcast(LTx), broadcast(d), _whole(l_tables))
+    w = _eliminated(kind, LTx, d, w, j, A, a_tables, l_tables)
     pivot = gather(w, j)
-    diagonal = gather(A, gather(diagonal_source, j), mode="fill")
+    diagonal = gather(A, gather(a_tables[3], j), mode="fill")
     if kind == "ldl":
       usable, value = (pivot.abs() > _eps(pivot) * diagonal.abs()) & pivot.isfinite(), pivot
     else:
@@ -217,6 +223,48 @@ def _factor_parts(kind: str, A: Expr, tables: _Tables) -> tuple[Expr, Expr, Expr
     index=True,
   )
   return LTx, d, status
+
+
+@function("sparse_ldl_raised_column")
+def _raised_column(
+  LTx: DenseTensor,
+  d: DenseTensor,
+  w: DenseTensor,
+  shift: DenseTensor,
+  j: Index,
+  matrix: Tup[Annotated[DenseTensor, "A"], Annotated[DenseTensor, "floor"]],
+  a_tables: MatrixTables,
+  l_tables: LowerTables,
+) -> Tup[DenseTensor, DenseTensor, DenseTensor, DenseTensor]:
+  """Column ``j`` with its pivot raised to its magnitude, and to at least ``floor``. ``shift[j]`` is what that adds to the diagonal."""
+  A, floor = matrix
+  lt_start, lt_stop, lt_cols, *_ = l_tables
+  w = _eliminated("ldl", LTx, d, w, j, A, a_tables, l_tables)
+  pivot = gather(w, j)
+  raised = maximum(pivot.abs(), floor)
+  LTx, w = _ragged(_store, (LTx, w), gather(lt_start, j), gather(lt_stop, j), w.shape[0], broadcast(lt_cols), broadcast(raised))
+  return tup(LTx, scatter(d, j, raised, combine="set"), w, scatter(shift, j, raised - pivot, combine="set"))
+
+
+def positive_shift(A: Expr, floor: float, ordering: Ordering) -> Expr:
+  """The diagonal ``e >= 0`` that makes ``A + diag(e)`` positive definite, from an LDL^T whose small or negative pivots are raised as it runs.
+
+  ``e`` is zero when every pivot of ``A`` is at least ``floor``. Raising a pivot to its magnitude
+  rather than to ``floor`` keeps the later pivots bounded, since they are divided by it.
+  """
+  _sparse_matrix("positive_shift", A)
+  tables = _tables(_pattern(A), ordering)
+  analysis, stored = tables.analysis, values(A)
+  zeros = lambda size: _like(stored, np.zeros(size))  # noqa: E731
+  n = analysis.n
+  (_, _, _, shift), _ = scan(
+    _raised_column,
+    (zeros(analysis.nnz_l + n), zeros(n), zeros(n), zeros(n)),
+    (_whole((stored, _like(stored, floor))), _whole(tables.exprs(_A_TABLES)), _whole(tables.exprs(_L_TABLES))),
+    length=n,
+    index=True,
+  )
+  return gather(shift, Expr.const(np.asarray(analysis.iperm, dtype=np.int64), dtype=dtypes.int64))
 
 
 # The substitutions sweep the rows of a triangular matrix T stored row by row, Scaly's order, so

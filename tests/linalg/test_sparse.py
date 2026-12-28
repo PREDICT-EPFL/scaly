@@ -28,7 +28,7 @@ from scaly.ir.expr import ExprOp, topo
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
 from scaly.linalg import symbolic
-from scaly.linalg.sparse import _factorization, _triangle
+from scaly.linalg.sparse import _factorization, _triangle, positive_shift
 from scaly.linalg.symbolic import ORDERINGS, Ordering
 from scaly.passes.range import lower_function
 
@@ -459,6 +459,35 @@ def test_a_subnormal_pivot_scales_its_column_without_overflow() -> None:
   x, status = solve(sparse.csc_array(a), 1e-310 * np.ones(2))
   assert status == 0
   np.testing.assert_allclose(x, [1 / 3, 1 / 3], rtol=1e-12)
+
+
+def _modified_ldl_shift(a: np.ndarray, floor: float) -> np.ndarray:
+  """The amount added to each pivot ``d`` to make it ``max(|d|, floor)``, by dense right-looking elimination."""
+  schur, shift = a.copy(), np.zeros(a.shape[0])
+  for k in range(a.shape[0]):
+    pivot = max(abs(schur[k, k]), floor)
+    shift[k] = pivot - schur[k, k]
+    schur[k + 1 :, k + 1 :] -= np.outer(schur[k + 1 :, k], schur[k, k + 1 :]) / pivot
+  return shift
+
+
+@pytest.mark.parametrize("ordering", ["natural", "amd"])
+def test_positive_shift_makes_an_indefinite_matrix_positive_definite(ordering: Ordering) -> None:
+  """The shift is that of a dense elimination in the same order, and a matrix whose pivots are large enough gets none."""
+  a = np.where(_random(12, 0.3, 3), np.random.default_rng(4).normal(size=(12, 12)), 0.0)
+  full = _symmetric(a)
+  perm = linalg.permutation(_pattern(a)) if ordering == "amd" else np.arange(12)
+
+  @sc.function
+  def shift(K: Annotated[sc.AnyTensor, _sparse_type(a)]) -> Annotated[sc.VectorXd, 12]:
+    return positive_shift(K, 1e-3, ordering)
+
+  expected = np.zeros(12)
+  expected[perm] = _modified_ldl_shift(full[np.ix_(perm, perm)], 1e-3)
+  got = np.asarray(shift(sparse.csc_array(a)))
+  np.testing.assert_allclose(got, expected, rtol=1e-10, atol=1e-12)
+  assert np.linalg.eigvalsh(full)[0] < 0 < np.linalg.eigvalsh(full + np.diag(got))[0]
+  assert not np.any(np.asarray(shift(sparse.csc_array(a + 100 * np.eye(12)))))
 
 
 TRIANGULAR_CASES = [(lower, trans, unit) for lower in (True, False) for trans in (False, True) for unit in (False, True)]

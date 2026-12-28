@@ -25,7 +25,7 @@ from ...model import solver_signature
 from ...problem import Problem
 from ...qp import NotQuadratic, _decides_on, _prove_quadratic, _prove_variable_independent_bounds, _qp_data, _reaches_op
 from ...stats import SolverStats
-from ..bounds import check_bounds_runtime, classify_problem_bounds, runtime_active_mask
+from ..bounds import bound_inputs, check_bounds_runtime, classify_problem_bounds
 from ..common import F64, I32, INF, fresh_names, get_fields, index, make_solver_stats, zeros, zeros_for_spec
 from ..kkt.sparse import empty_sparse, rows_cols
 from .data import QPBackend, QPProblem, SolverVars
@@ -374,52 +374,16 @@ def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, An
 
     has_nan, has_crossed = check_bounds_runtime(x_lb_e, x_ub_e, g_lb_e if m_ineq > 0 else None, g_ub_e if m_ineq > 0 else None, inf_threshold=INF)
 
-    # Prepare safe bound values and optional runtime active masks for parametric bounds.
-    h_l_val = h_u_val = x_l_val = x_u_val = None
-    h_l_mask = h_u_mask = x_l_mask = x_u_mask = None
-    if m_ineq > 0 and cls.g_l_idx.size > 0:
-      sub_hl = gather(g_lb_e, index(cls.g_l_idx))
-      safe_hl, m_hl = runtime_active_mask(sub_hl, lower=True, always_finite=cls.g_l_always_finite, inf_threshold=INF)
-      h_l_val = index_set(zeros(m_ineq), index(cls.g_l_idx), safe_hl) if not cls.g_l_always_finite.all() else g_lb_e
-      h_l_mask = None if cls.g_l_always_finite.all() else m_hl
-    if m_ineq > 0 and cls.g_u_idx.size > 0:
-      sub_hu = gather(g_ub_e, index(cls.g_u_idx))
-      safe_hu, m_hu = runtime_active_mask(sub_hu, lower=False, always_finite=cls.g_u_always_finite, inf_threshold=INF)
-      h_u_val = index_set(zeros(m_ineq), index(cls.g_u_idx), safe_hu) if not cls.g_u_always_finite.all() else g_ub_e
-      h_u_mask = None if cls.g_u_always_finite.all() else m_hu
-    if cls.x_l_idx.size > 0:
-      sub_xl = gather(x_lb_e, index(cls.x_l_idx))
-      safe_xl, m_xl = runtime_active_mask(sub_xl, lower=True, always_finite=cls.x_l_always_finite, inf_threshold=INF)
-      x_l_val = index_set(zeros(n), index(cls.x_l_idx), safe_xl) if not cls.x_l_always_finite.all() else x_lb_e
-      x_l_mask = None if cls.x_l_always_finite.all() else m_xl
-    if cls.x_u_idx.size > 0:
-      sub_xu = gather(x_ub_e, index(cls.x_u_idx))
-      safe_xu, m_xu = runtime_active_mask(sub_xu, lower=False, always_finite=cls.x_u_always_finite, inf_threshold=INF)
-      x_u_val = index_set(zeros(n), index(cls.x_u_idx), safe_xu) if not cls.x_u_always_finite.all() else x_ub_e
-      x_u_mask = None if cls.x_u_always_finite.all() else m_xu
-
-    out: dict[str, Any] = {
+    return {
       "P": P_e,
       "c": c_e,
       "A": A_e if p_eq > 0 else None,
       "b": b_e if p_eq > 0 else None,
       "G": G_e if m_ineq > 0 else None,
-      "h_l": h_l_val,
-      "h_u": h_u_val,
-      "x_l": x_l_val,
-      "x_u": x_u_val,
-      "h_l_idx": cls.g_l_idx if h_l_val is not None else None,
-      "h_u_idx": cls.g_u_idx if h_u_val is not None else None,
-      "x_l_idx": cls.x_l_idx if x_l_val is not None else None,
-      "x_u_idx": cls.x_u_idx if x_u_val is not None else None,
-      "h_l_mask": h_l_mask,
-      "h_u_mask": h_u_mask,
-      "x_l_mask": x_l_mask,
-      "x_u_mask": x_u_mask,
+      **bound_inputs(cls, x_lb_e, x_ub_e, g_lb_e, g_ub_e),
       "bounds_crossed": has_crossed,
       "bounds_nan": has_nan,
     }
-    return out
 
   with fresh_names():
     # Build setup_fn directly over problem.params using ConcreteFunction.build so any Param spec works!
