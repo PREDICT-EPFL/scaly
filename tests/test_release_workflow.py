@@ -322,6 +322,7 @@ def test_a_stable_core_release_becomes_latest_and_publishes_its_documentation(re
 
 
 def test_a_plugin_only_release_leaves_latest_and_pages_alone(release, monkeypatch, tmp_path):
-  flags, pages, _ = plan(release, monkeypatch, tmp_path, dict.fromkeys(("scaly", *PLUGINS), "0.2.0"), tagged=("scaly", *(p for p in PLUGINS if p != "scaly-piqp")))
+  tagged = {"scaly", *PLUGINS} - {"scaly-piqp"}
+  flags, pages, _ = plan(release, monkeypatch, tmp_path, dict.fromkeys(("scaly", *PLUGINS), "0.2.0"), tagged=tagged)
   assert flags == {"scaly-piqp": ["--latest=false"]}
   assert pages == "false"

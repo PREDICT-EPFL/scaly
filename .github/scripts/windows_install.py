@@ -114,23 +114,14 @@ print(f"python {sys.version.split()[0]}: direct and nested PIQP/IPOPT and SQP so
 def main() -> None:
   with tempfile.TemporaryDirectory(prefix="scaly installed wheels ") as root:
     root = Path(root)
-    if sys.argv[1:] and sys.argv[1] != "--installed":
-      dist = Path(sys.argv[1]).resolve()
-      wheels = [next(dist.glob(f"{name}-*.whl")) for name in ("scaly", "scaly_ipopt", "scaly_piqp", "scaly_sqp", "scaly_fatrop")]
-      venv = root / "venv"
-      subprocess.run(["uv", "venv", "--python", sys.argv[2] if len(sys.argv) > 2 else "3.12", str(venv)], check=True)
-      python = venv / "Scripts" / "python.exe"
-      subprocess.run(["uv", "pip", "install", "--only-binary", ":all:", "--python", str(python), *map(str, wheels)], check=True)
-    else:
-      python = Path(sys.executable)
-      venv = Path(sys.prefix)
     system = os.environ["SystemRoot"]
     keep = ("SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP")
     env = {name: os.environ[name] for name in keep if name in os.environ}
-    env |= {"PATH": os.pathsep.join([str(venv / "Scripts"), f"{system}\\System32", system]), "SCALY_CACHE_DIR": str(root / "jit")}
+    env |= {"PATH": os.pathsep.join([str(Path(sys.prefix) / "Scripts"), f"{system}\\System32", system]), "SCALY_CACHE_DIR": str(root / "jit")}
     work = root / "work"
     work.mkdir()
-    subprocess.run([str(python), "-I", "-c", CHECK], cwd=work, env=env, check=True)
+    subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("solve_smoke.py").resolve())], cwd=work, env=env, check=True)
+    subprocess.run([sys.executable, "-I", "-c", CHECK], cwd=work, env=env, check=True)
 
 
 if __name__ == "__main__":

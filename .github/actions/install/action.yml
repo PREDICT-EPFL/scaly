@@ -4,18 +4,12 @@ runs:
   using: composite
   steps:
     # A slim image carries no Fortran runtime, so this proves the IPOPT wheel brings its own.
-    - name: Solve with every backend, plain and through zig cc
-      if: runner.os != 'Windows'
+    - name: Check clean wheel installations
       shell: bash
       run: |
         if [ "$RUNNER_OS" = Linux ]; then
           docker run --rm -v "$PWD:/work" -w /work "python:$(cat .python-version)-slim" sh -c \
-            'apt-get update -q && apt-get install -yq --no-install-recommends gcc libc6-dev && .github/scripts/install_check.sh python'
+            'apt-get update -q && apt-get install -yq --no-install-recommends gcc libc6-dev && python .github/scripts/install_check.py'
         else
-          .github/scripts/install_check.sh "$(uv python find)"
+          uv run --no-project .github/scripts/install_check.py
         fi
-
-    - name: Fresh install without the toolchain extra
-      if: runner.os == 'Windows'
-      shell: bash
-      run: uv run --no-project .github/scripts/windows_install.py dist "$(cat .python-version)"
