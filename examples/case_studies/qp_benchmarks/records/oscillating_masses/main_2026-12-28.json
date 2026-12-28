@@ -1,0 +1,1477 @@
+{
+ "problem": "oscillating_masses",
+ "label": "main_2026-12-28",
+ "date": "2026-12-28T14:54",
+ "source": {
+  "main": "2d492f25",
+  "main_subject": "Add a multistage PIQP backend whose problem-data blocks store only their entries, and name the multistage backends by their blocks (#690)",
+  "branch": "t3/piqp-benchmark-framework",
+  "changed": [],
+  "code": "2b2de9be4f71fe3d",
+  "benchmark": "69434c3e01dc3ab2",
+  "versions": {
+   "numpy": "2.4.6",
+   "scipy": "1.18.0"
+  }
+ },
+ "compiler": "aarch64-xilinx-linux-gcc.real (GCC) 13.3.0",
+ "flags": "-O3 -mcpu=cortex-a53 -fno-math-errno",
+ "board": "rpi0: Raspberry Pi Zero 2 W, Cortex-A53 at 1 GHz, core 3, performance governor",
+ "board_state": [
+  "governor=performance khz=1000000 temp=35.9'C throttled=0x0",
+  "governor=performance khz=1000000 temp=40.2'C throttled=0x0"
+ ],
+ "pc_load": 5.5,
+ "runs": 10,
+ "settings": {
+  "size_name": "T",
+  "eps": 1e-07,
+  "masses": 4,
+  "seed": 123,
+  "instance": 0,
+  "qocogen": "qocogen==0.1.9",
+  "piqp_cpp": "piqp-v0.7.0-8508170cf349c3dd"
+ },
+ "cases": [
+  {
+   "size": 8,
+   "solver": "piqp_scaly_sparse_data",
+   "n": 208,
+   "backend": "MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA",
+   "generate_s": 64.07,
+   "source_bytes": 1079082,
+   "workspace_bytes": 148096,
+   "data_bytes": 227484,
+   "inputs": "50203f707e81cac7",
+   "generated": "75c3998ada5980b5",
+   "compile_s": 31.523,
+   "compile_files_s": {
+    "osc_setup.c": 4.044,
+    "osc_solve.c": 27.479
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "034e97a701db23e0",
+    "bench_timed": "c1887fdaf497e266"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 5686.77,
+   "solve_us_runs": [
+    5673.59,
+    5696.04,
+    5682.97,
+    5654.95,
+    5751.82,
+    5786.25,
+    5688.8,
+    5684.74,
+    5831.82,
+    5584.43
+   ],
+   "setup_us": 1451.14,
+   "timed": {
+    "solve_us": 5806.49,
+    "factor_us": 3114.87,
+    "kkt_solve_us": 933.26,
+    "other_us": 1663.59,
+    "solve_us_runs": [
+     5831.88,
+     5682.6,
+     5824.27,
+     5640.68,
+     5839.48,
+     5893.18,
+     5622.66,
+     5788.7,
+     5892.76,
+     5599.17
+    ],
+    "factor_us_runs": [
+     3257.66,
+     3143.7,
+     3219.64,
+     2975.73,
+     3229.01,
+     3075.99,
+     3112.03,
+     3117.71,
+     3087.08,
+     3044.38
+    ],
+    "kkt_solve_us_runs": [
+     922.87,
+     902.29,
+     943.65,
+     901.56,
+     945.88,
+     1124.06,
+     895.31,
+     982.66,
+     947.5,
+     892.19
+    ],
+    "other_us_runs": [
+     1651.35,
+     1636.61,
+     1660.98,
+     1763.39,
+     1664.59,
+     1693.13,
+     1615.32,
+     1688.33,
+     1858.18,
+     1662.6
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  },
+  {
+   "size": 8,
+   "solver": "piqp_cpp",
+   "n": 208,
+   "inputs": "17fd57fe3eaf9512",
+   "generated": "388c92c483ef715a",
+   "compile_s": 0.493,
+   "compile_files_s": {
+    "osc_piqp.c": 0.113,
+    "osc_piqp_extern.c": 0.38
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "bbf9282619490511",
+    "bench_timed": "b9ac854057f0f4da"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 5648.31,
+   "solve_us_runs": [
+    5617.45,
+    5755.73,
+    5581.82,
+    5839.95,
+    5719.48,
+    5550.62,
+    5679.17,
+    5584.48,
+    5557.76,
+    5760.68
+   ],
+   "setup_us": 1740.6,
+   "timed": {
+    "solve_us": 5638.49,
+    "factor_us": 2004.69,
+    "kkt_solve_us": 2106.2,
+    "other_us": 1478.62,
+    "solve_us_runs": [
+     5660.62,
+     5748.28,
+     5707.4,
+     5721.77,
+     5671.82,
+     5468.39,
+     5616.35,
+     5593.8,
+     5595.94,
+     5594.06
+    ],
+    "factor_us_runs": [
+     2124.27,
+     2005.42,
+     1968.7,
+     2237.24,
+     2029.17,
+     1906.51,
+     2070.62,
+     1956.46,
+     2003.96,
+     1941.04
+    ],
+    "kkt_solve_us_runs": [
+     2106.41,
+     2269.48,
+     2254.84,
+     2023.59,
+     2214.11,
+     2047.45,
+     2021.46,
+     2064.11,
+     2154.17,
+     2105.99
+    ],
+    "other_us_runs": [
+     1429.94,
+     1473.38,
+     1483.86,
+     1460.94,
+     1428.54,
+     1514.43,
+     1524.27,
+     1573.23,
+     1437.81,
+     1547.03
+    ],
+    "factor_calls": null,
+    "kkt_solve_calls": null
+   },
+   "errors": []
+  },
+  {
+   "size": 8,
+   "solver": "qocogen",
+   "n": 208,
+   "generate_s": 9.71,
+   "source_bytes": 1111653,
+   "inputs": "a41d507950ab5507",
+   "generated": "c7850bb1756b439f",
+   "workspace_bytes": 95832,
+   "data_bytes": 95832,
+   "compile_s": 111.385,
+   "compile_files_s": {
+    "qoco_custom.c": 0.263,
+    "kkt.c": 1.696,
+    "cone.c": 1.01,
+    "utils.c": 6.42,
+    "ldl.c": 101.996
+   },
+   "defines": [
+    "EPS=1e-07"
+   ],
+   "binaries": {
+    "bench": "acf8bf7088e78834",
+    "bench_timed": "bd5987dc67e8ae6d"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 3378.8,
+   "solve_us_runs": [
+    3339.84,
+    3457.14,
+    3373.33,
+    3273.23,
+    3362.45,
+    3384.27,
+    3403.07,
+    3467.24,
+    3395.26,
+    3348.54
+   ],
+   "setup_us": 9.58,
+   "timed": {
+    "solve_us": 3342.11,
+    "factor_us": 586.12,
+    "kkt_solve_us": 1469.35,
+    "other_us": 1256.74,
+    "solve_us_runs": [
+     3383.7,
+     3507.76,
+     3415.57,
+     3294.58,
+     3372.5,
+     3286.77,
+     3315.42,
+     3368.8,
+     3296.61,
+     3297.86
+    ],
+    "factor_us_runs": [
+     586.56,
+     761.2,
+     589.48,
+     571.67,
+     519.63,
+     541.82,
+     657.4,
+     585.68,
+     647.87,
+     554.43
+    ],
+    "kkt_solve_us_runs": [
+     1460.99,
+     1506.77,
+     1593.8,
+     1443.7,
+     1584.84,
+     1419.43,
+     1477.71,
+     1453.38,
+     1459.17,
+     1497.97
+    ],
+    "other_us_runs": [
+     1336.15,
+     1239.79,
+     1232.29,
+     1279.21,
+     1268.03,
+     1325.52,
+     1180.31,
+     1329.74,
+     1189.57,
+     1245.46
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  },
+  {
+   "size": 20,
+   "solver": "piqp_scaly_sparse_data",
+   "n": 496,
+   "backend": "MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA",
+   "generate_s": 68.61,
+   "source_bytes": 1178792,
+   "workspace_bytes": 415104,
+   "data_bytes": 608348,
+   "inputs": "77b4a94e77cbd0a7",
+   "generated": "22bf63a021331a72",
+   "compile_s": 36.063,
+   "compile_files_s": {
+    "osc_setup.c": 6.13,
+    "osc_solve.c": 29.933
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "d9db3c9d949bacdd",
+    "bench_timed": "5d02c404938eae06"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 15543.56,
+   "solve_us_runs": [
+    15535.31,
+    15636.77,
+    15532.92,
+    15408.33,
+    15591.67,
+    15551.82,
+    15501.04,
+    15592.14,
+    15522.81,
+    15581.15
+   ],
+   "setup_us": 3523.41,
+   "timed": {
+    "solve_us": 15540.24,
+    "factor_us": 8471.61,
+    "kkt_solve_us": 2701.66,
+    "other_us": 4391.59,
+    "solve_us_runs": [
+     15622.34,
+     15556.25,
+     15524.32,
+     15486.51,
+     15564.38,
+     15499.06,
+     15440.99,
+     15556.15,
+     15684.84,
+     15475.94
+    ],
+    "factor_us_runs": [
+     8400.99,
+     8455.47,
+     8442.19,
+     8484.27,
+     8503.28,
+     8458.96,
+     8374.22,
+     8491.46,
+     8591.09,
+     8510.0
+    ],
+    "kkt_solve_us_runs": [
+     2784.06,
+     2600.83,
+     2609.17,
+     2565.62,
+     2777.4,
+     2734.48,
+     2700.05,
+     2703.28,
+     2677.29,
+     2710.57
+    ],
+    "other_us_runs": [
+     4437.29,
+     4499.95,
+     4472.96,
+     4436.62,
+     4283.7,
+     4305.62,
+     4366.72,
+     4361.41,
+     4416.46,
+     4255.37
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  },
+  {
+   "size": 20,
+   "solver": "piqp_cpp",
+   "n": 496,
+   "inputs": "3ae20c3e14ad362e",
+   "generated": "f23842f49406e7d1",
+   "compile_s": 0.829,
+   "compile_files_s": {
+    "osc_piqp.c": 0.102,
+    "osc_piqp_extern.c": 0.727
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "3f954d925df51f1a",
+    "bench_timed": "2d5214eed3221621"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 17127.63,
+   "solve_us_runs": [
+    17224.27,
+    17096.88,
+    17220.0,
+    17075.42,
+    17122.45,
+    17069.69,
+    17333.7,
+    17078.65,
+    17132.81,
+    17685.0
+   ],
+   "setup_us": 4258.67,
+   "timed": {
+    "solve_us": 17164.76,
+    "factor_us": 6786.07,
+    "kkt_solve_us": 6158.28,
+    "other_us": 4305.73,
+    "solve_us_runs": [
+     17286.51,
+     17146.56,
+     17044.79,
+     17172.08,
+     17322.66,
+     17094.38,
+     17157.45,
+     17015.26,
+     17283.75,
+     17510.42
+    ],
+    "factor_us_runs": [
+     6827.24,
+     6754.74,
+     6789.48,
+     6758.07,
+     6808.85,
+     6789.17,
+     6736.35,
+     6716.25,
+     6782.97,
+     6808.18
+    ],
+    "kkt_solve_us_runs": [
+     6109.32,
+     6081.56,
+     5983.54,
+     6307.4,
+     6198.23,
+     6210.26,
+     6294.74,
+     5997.81,
+     6172.76,
+     6143.8
+    ],
+    "other_us_runs": [
+     4349.95,
+     4310.26,
+     4271.77,
+     4106.61,
+     4315.58,
+     4094.95,
+     4126.36,
+     4301.2,
+     4328.02,
+     4558.44
+    ],
+    "factor_calls": null,
+    "kkt_solve_calls": null
+   },
+   "errors": []
+  },
+  {
+   "size": 20,
+   "solver": "qocogen",
+   "n": 496,
+   "generate_s": 77.64,
+   "source_bytes": 2825154,
+   "inputs": "05dd7fd43a7e02e4",
+   "generated": "5730ae223bc69bc7",
+   "workspace_bytes": 234648,
+   "data_bytes": 234648,
+   "compile_s": 430.465,
+   "compile_files_s": {
+    "qoco_custom.c": 0.734,
+    "kkt.c": 6.744,
+    "cone.c": 3.329,
+    "utils.c": 19.612,
+    "ldl.c": 400.046
+   },
+   "defines": [
+    "EPS=1e-07"
+   ],
+   "binaries": {
+    "bench": "260b863073a95793",
+    "bench_timed": "acf143ea2df73267"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 13185.7,
+   "solve_us_runs": [
+    13471.98,
+    13139.9,
+    13149.58,
+    13116.72,
+    13382.14,
+    13179.9,
+    13172.19,
+    13195.89,
+    13390.94,
+    13191.51
+   ],
+   "setup_us": 40.27,
+   "timed": {
+    "solve_us": 13264.79,
+    "factor_us": 4347.58,
+    "kkt_solve_us": 5162.52,
+    "other_us": 3759.95,
+    "solve_us_runs": [
+     13414.69,
+     13483.96,
+     13262.86,
+     13287.66,
+     13307.45,
+     13266.72,
+     13113.91,
+     13016.77,
+     13246.98,
+     13090.68
+    ],
+    "factor_us_runs": [
+     4332.92,
+     4244.48,
+     4362.24,
+     4241.25,
+     4367.92,
+     4321.25,
+     4301.15,
+     4390.52,
+     4395.78,
+     4374.69
+    ],
+    "kkt_solve_us_runs": [
+     5160.05,
+     5381.67,
+     5175.31,
+     5210.05,
+     5165.0,
+     5244.48,
+     5066.09,
+     4912.97,
+     5077.97,
+     4992.34
+    ],
+    "other_us_runs": [
+     3921.72,
+     3857.81,
+     3725.31,
+     3836.36,
+     3774.53,
+     3700.99,
+     3746.67,
+     3713.28,
+     3773.23,
+     3723.65
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  },
+  {
+   "size": 32,
+   "solver": "piqp_scaly_sparse_data",
+   "n": 784,
+   "backend": "MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA",
+   "generate_s": 69.29,
+   "source_bytes": 1205379,
+   "workspace_bytes": 677760,
+   "data_bytes": 984860,
+   "inputs": "1e898b70faaea6de",
+   "generated": "a3ba69d78e1101c6",
+   "compile_s": 36.013,
+   "compile_files_s": {
+    "osc_setup.c": 6.812,
+    "osc_solve.c": 29.201
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "6865b851125665f8",
+    "bench_timed": "df00b38cce735303"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 25782.94,
+   "solve_us_runs": [
+    25772.13,
+    25882.55,
+    25793.75,
+    25716.77,
+    25759.74,
+    26064.9,
+    25740.78,
+    25798.02,
+    25844.12,
+    25647.08
+   ],
+   "setup_us": 5669.32,
+   "timed": {
+    "solve_us": 25726.56,
+    "factor_us": 13683.8,
+    "kkt_solve_us": 4824.09,
+    "other_us": 7207.03,
+    "solve_us_runs": [
+     25813.75,
+     25852.08,
+     25635.1,
+     25719.06,
+     25702.97,
+     25734.06,
+     25823.54,
+     25699.74,
+     25603.12,
+     25759.9
+    ],
+    "factor_us_runs": [
+     13748.91,
+     13718.12,
+     13664.32,
+     13701.35,
+     13658.33,
+     13719.11,
+     13617.34,
+     13715.89,
+     13666.25,
+     13653.65
+    ],
+    "kkt_solve_us_runs": [
+     4865.21,
+     4852.66,
+     4756.35,
+     4819.01,
+     4882.66,
+     4737.92,
+     4924.53,
+     4829.17,
+     4772.66,
+     4799.17
+    ],
+    "other_us_runs": [
+     7199.63,
+     7281.3,
+     7214.43,
+     7198.7,
+     7161.98,
+     7277.03,
+     7281.67,
+     7154.68,
+     7164.21,
+     7307.08
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  },
+  {
+   "size": 32,
+   "solver": "piqp_cpp",
+   "n": 784,
+   "inputs": "61d03a1cffd355d2",
+   "generated": "b131fa3e6c8e1585",
+   "compile_s": 0.513,
+   "compile_files_s": {
+    "osc_piqp.c": 0.103,
+    "osc_piqp_extern.c": 0.41
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "4182b7c0631a8caf",
+    "bench_timed": "cbb87fb6a5c7ddcb"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 30673.65,
+   "solve_us_runs": [
+    30767.34,
+    30923.85,
+    33900.62,
+    30672.5,
+    30650.78,
+    30645.68,
+    30674.79,
+    30583.12,
+    31134.9,
+    30340.57
+   ],
+   "setup_us": 6816.51,
+   "timed": {
+    "solve_us": 30789.27,
+    "factor_us": 11254.71,
+    "kkt_solve_us": 11800.13,
+    "other_us": 7753.18,
+    "solve_us_runs": [
+     30823.49,
+     30834.79,
+     30786.93,
+     30975.47,
+     30697.97,
+     31087.71,
+     30568.75,
+     30789.79,
+     30788.75,
+     30657.4
+    ],
+    "factor_us_runs": [
+     11297.86,
+     11161.51,
+     11290.94,
+     11219.95,
+     11281.46,
+     11240.83,
+     11268.59,
+     11365.0,
+     11192.03,
+     11067.4
+    ],
+    "kkt_solve_us_runs": [
+     11647.4,
+     11900.26,
+     11840.26,
+     11743.85,
+     11796.09,
+     11991.04,
+     11679.38,
+     11754.38,
+     11863.39,
+     11804.17
+    ],
+    "other_us_runs": [
+     7878.23,
+     7773.02,
+     7655.73,
+     8011.67,
+     7620.42,
+     7855.84,
+     7620.78,
+     7670.41,
+     7733.33,
+     7785.83
+    ],
+    "factor_calls": null,
+    "kkt_solve_calls": null
+   },
+   "errors": []
+  },
+  {
+   "size": 32,
+   "solver": "qocogen",
+   "n": 784,
+   "generate_s": 186.03,
+   "source_bytes": 4529894,
+   "inputs": "478a49befba27654",
+   "generated": "ca344e132f3967ed",
+   "workspace_bytes": 373464,
+   "data_bytes": 373464,
+   "compile_s": 766.409,
+   "compile_files_s": {
+    "qoco_custom.c": 1.506,
+    "kkt.c": 14.847,
+    "cone.c": 7.155,
+    "utils.c": 32.92,
+    "ldl.c": 709.981
+   },
+   "defines": [
+    "EPS=1e-07"
+   ],
+   "binaries": {
+    "bench": "b8fb1771cc361952",
+    "bench_timed": "777dafac80640c05"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 25384.79,
+   "solve_us_runs": [
+    25352.5,
+    25377.76,
+    25318.38,
+    25281.82,
+    25410.78,
+    28073.02,
+    25457.13,
+    25630.57,
+    25268.75,
+    25391.82
+   ],
+   "setup_us": 64.92,
+   "timed": {
+    "solve_us": 25601.1,
+    "factor_us": 7230.23,
+    "kkt_solve_us": 11266.53,
+    "other_us": 7108.28,
+    "solve_us_runs": [
+     25486.51,
+     25743.07,
+     25619.69,
+     25729.01,
+     25582.5,
+     25394.79,
+     25515.68,
+     25520.05,
+     25632.24,
+     25707.08
+    ],
+    "factor_us_runs": [
+     7231.15,
+     7111.82,
+     7229.32,
+     7315.42,
+     7237.76,
+     7256.09,
+     7102.45,
+     7155.89,
+     7113.8,
+     7249.58
+    ],
+    "kkt_solve_us_runs": [
+     11141.77,
+     11578.07,
+     11273.49,
+     11329.27,
+     11241.77,
+     11259.58,
+     11224.17,
+     11195.73,
+     11384.06,
+     11427.66
+    ],
+    "other_us_runs": [
+     7113.59,
+     7053.18,
+     7116.88,
+     7084.32,
+     7102.97,
+     6879.12,
+     7189.06,
+     7168.43,
+     7134.38,
+     7029.84
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  },
+  {
+   "size": 44,
+   "solver": "piqp_scaly_sparse_data",
+   "n": 1072,
+   "backend": "MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA",
+   "generate_s": 67.04,
+   "source_bytes": 1221841,
+   "workspace_bytes": 930368,
+   "data_bytes": 1351324,
+   "inputs": "a8df10b46b062c61",
+   "generated": "1c790b089e720d7f",
+   "compile_s": 34.76,
+   "compile_files_s": {
+    "osc_setup.c": 8.033,
+    "osc_solve.c": 26.727
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "7c1f54ddb628da68",
+    "bench_timed": "0c4c98d4f352e773"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 36595.99,
+   "solve_us_runs": [
+    36577.6,
+    36473.44,
+    36698.91,
+    36726.3,
+    36443.39,
+    36908.7,
+    36614.38,
+    36648.49,
+    36522.66,
+    36527.55
+   ],
+   "setup_us": 7912.99,
+   "timed": {
+    "solve_us": 36605.0,
+    "factor_us": 18931.15,
+    "kkt_solve_us": 7497.44,
+    "other_us": 10150.39,
+    "solve_us_runs": [
+     36595.16,
+     36679.74,
+     36465.89,
+     40971.25,
+     36633.91,
+     36296.04,
+     36710.52,
+     36452.45,
+     36614.84,
+     36536.51
+    ],
+    "factor_us_runs": [
+     18912.81,
+     18940.21,
+     18916.98,
+     19947.24,
+     18937.08,
+     18908.18,
+     18953.91,
+     18925.21,
+     18956.98,
+     18910.62
+    ],
+    "kkt_solve_us_runs": [
+     7486.77,
+     7577.4,
+     7401.67,
+     9826.51,
+     7681.2,
+     7397.92,
+     7506.15,
+     7490.57,
+     7504.32,
+     7482.6
+    ],
+    "other_us_runs": [
+     10195.58,
+     10162.13,
+     10147.24,
+     11197.5,
+     10015.63,
+     9989.94,
+     10250.46,
+     10036.67,
+     10153.54,
+     10143.29
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  },
+  {
+   "size": 44,
+   "solver": "piqp_cpp",
+   "n": 1072,
+   "inputs": "d21f3beecc983b38",
+   "generated": "0a7efb698a18e65e",
+   "compile_s": 0.551,
+   "compile_files_s": {
+    "osc_piqp.c": 0.106,
+    "osc_piqp_extern.c": 0.445
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "7a42553a6cc779e5",
+    "bench_timed": "80ebfe52f197b34c"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 45317.24,
+   "solve_us_runs": [
+    45146.51,
+    45456.82,
+    45014.84,
+    45472.24,
+    45305.94,
+    45328.54,
+    45198.59,
+    45190.0,
+    45445.57,
+    45388.39
+   ],
+   "setup_us": 9507.97,
+   "timed": {
+    "solve_us": 45198.6,
+    "factor_us": 15680.34,
+    "kkt_solve_us": 17916.28,
+    "other_us": 11591.82,
+    "solve_us_runs": [
+     45174.69,
+     45334.17,
+     45225.83,
+     45248.7,
+     45190.05,
+     45361.25,
+     45207.14,
+     45033.33,
+     45175.57,
+     45104.38
+    ],
+    "factor_us_runs": [
+     15543.75,
+     15780.62,
+     15791.04,
+     15695.57,
+     15665.89,
+     15822.97,
+     15694.79,
+     15559.84,
+     15601.04,
+     15633.39
+    ],
+    "kkt_solve_us_runs": [
+     18061.15,
+     17878.18,
+     17861.93,
+     17853.59,
+     17867.03,
+     17971.04,
+     18014.79,
+     17800.68,
+     17963.75,
+     17954.38
+    ],
+    "other_us_runs": [
+     11569.79,
+     11675.37,
+     11572.86,
+     11699.54,
+     11657.13,
+     11567.24,
+     11497.56,
+     11672.81,
+     11610.78,
+     11516.61
+    ],
+    "factor_calls": null,
+    "kkt_solve_calls": null
+   },
+   "errors": []
+  },
+  {
+   "size": 44,
+   "solver": "qocogen",
+   "n": 1072,
+   "generate_s": 366.01,
+   "source_bytes": 6241329,
+   "inputs": "1ae1e509451aa52d",
+   "generated": "ddefa593d2f11a61",
+   "workspace_bytes": 512280,
+   "data_bytes": 512280,
+   "compile_s": 905.881,
+   "compile_files_s": {
+    "qoco_custom.c": 2.304,
+    "kkt.c": 27.31,
+    "cone.c": 10.708,
+    "utils.c": 48.979,
+    "ldl.c": 816.58
+   },
+   "defines": [
+    "EPS=1e-07"
+   ],
+   "binaries": {
+    "bench": "04d8e830e7d9a909",
+    "bench_timed": "98f138725e631386"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 37606.01,
+   "solve_us_runs": [
+    37683.02,
+    37614.06,
+    37579.17,
+    37607.29,
+    37718.8,
+    37551.46,
+    37689.32,
+    37591.56,
+    37597.66,
+    37604.74
+   ],
+   "setup_us": 90.91,
+   "timed": {
+    "solve_us": 37281.46,
+    "factor_us": 10276.69,
+    "kkt_solve_us": 17178.6,
+    "other_us": 9814.37,
+    "solve_us_runs": [
+     37377.76,
+     37235.21,
+     37341.93,
+     37308.75,
+     37484.27,
+     37254.17,
+     37377.03,
+     37214.64,
+     37168.59,
+     37228.85
+    ],
+    "factor_us_runs": [
+     10288.44,
+     10200.62,
+     10191.51,
+     10317.34,
+     10413.33,
+     10313.85,
+     10264.95,
+     10364.17,
+     10181.88,
+     10249.79
+    ],
+    "kkt_solve_us_runs": [
+     17229.12,
+     17062.87,
+     17261.93,
+     17165.68,
+     17377.13,
+     17180.78,
+     17322.66,
+     17032.03,
+     17176.41,
+     17169.84
+    ],
+    "other_us_runs": [
+     9860.2,
+     9971.72,
+     9888.49,
+     9825.73,
+     9693.81,
+     9759.54,
+     9789.42,
+     9818.44,
+     9810.3,
+     9809.22
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  },
+  {
+   "size": 56,
+   "solver": "piqp_scaly_sparse_data",
+   "n": 1360,
+   "backend": "MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA",
+   "generate_s": 42.96,
+   "source_bytes": 1267006,
+   "workspace_bytes": 1183168,
+   "data_bytes": 1717980,
+   "inputs": "0977a8227b059127",
+   "generated": "6dfcc472b0e29254",
+   "compile_s": 35.924,
+   "compile_files_s": {
+    "osc_setup.c": 10.156,
+    "osc_solve.c": 25.768
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "7a9681649a31fa19",
+    "bench_timed": "7d78aa45671027cc"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 47982.32,
+   "solve_us_runs": [
+    47827.29,
+    47994.32,
+    47770.62,
+    47975.36,
+    48106.61,
+    48103.39,
+    47989.27,
+    48039.74,
+    47969.38,
+    47841.82
+   ],
+   "setup_us": 10009.14,
+   "timed": {
+    "solve_us": 47927.94,
+    "factor_us": 24322.24,
+    "kkt_solve_us": 10606.02,
+    "other_us": 13000.21,
+    "solve_us_runs": [
+     47966.51,
+     47851.51,
+     47969.53,
+     47938.18,
+     48030.52,
+     48054.64,
+     47795.26,
+     47845.83,
+     47917.71,
+     47884.43
+    ],
+    "factor_us_runs": [
+     24348.12,
+     24307.34,
+     24345.37,
+     24337.13,
+     24366.3,
+     24391.51,
+     24238.49,
+     24267.71,
+     24287.34,
+     24292.4
+    ],
+    "kkt_solve_us_runs": [
+     10751.51,
+     10453.39,
+     10594.69,
+     10731.72,
+     10615.16,
+     10745.62,
+     10546.35,
+     10588.12,
+     10596.88,
+     10697.03
+    ],
+    "other_us_runs": [
+     12866.88,
+     13090.78,
+     13029.47,
+     12869.33,
+     13049.06,
+     12917.51,
+     13010.42,
+     12990.0,
+     13033.49,
+     12895.0
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  },
+  {
+   "size": 56,
+   "solver": "piqp_cpp",
+   "n": 1360,
+   "inputs": "b57be890b64024c8",
+   "generated": "f960ee09d34c7668",
+   "compile_s": 0.626,
+   "compile_files_s": {
+    "osc_piqp.c": 0.095,
+    "osc_piqp_extern.c": 0.531
+   },
+   "defines": [
+    "NDEBUG"
+   ],
+   "binaries": {
+    "bench": "f1ec6737a046f6d0",
+    "bench_timed": "20e81722989baa33"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 58723.67,
+   "solve_us_runs": [
+    59053.49,
+    58636.72,
+    58694.84,
+    58581.93,
+    58752.5,
+    58645.31,
+    58872.34,
+    58969.17,
+    58794.17,
+    58585.78
+   ],
+   "setup_us": 12239.48,
+   "timed": {
+    "solve_us": 58859.01,
+    "factor_us": 20275.08,
+    "kkt_solve_us": 23669.87,
+    "other_us": 14911.64,
+    "solve_us_runs": [
+     58936.35,
+     58708.85,
+     58832.24,
+     59490.57,
+     58805.62,
+     58717.55,
+     58821.93,
+     58885.78,
+     58982.97,
+     61500.0
+    ],
+    "factor_us_runs": [
+     20251.2,
+     20299.69,
+     20285.0,
+     20531.35,
+     20158.91,
+     20120.21,
+     20389.01,
+     20265.16,
+     20258.23,
+     21748.54
+    ],
+    "kkt_solve_us_runs": [
+     23587.5,
+     23587.5,
+     23652.5,
+     24119.95,
+     23771.25,
+     23587.24,
+     23651.88,
+     23687.24,
+     23796.2,
+     24187.34
+    ],
+    "other_us_runs": [
+     15097.65,
+     14821.66,
+     14894.74,
+     14839.27,
+     14875.46,
+     15010.1,
+     14781.04,
+     14933.38,
+     14928.54,
+     15564.12
+    ],
+    "factor_calls": null,
+    "kkt_solve_calls": null
+   },
+   "errors": []
+  },
+  {
+   "size": 56,
+   "solver": "qocogen",
+   "n": 1360,
+   "generate_s": 572.33,
+   "source_bytes": 7999744,
+   "inputs": "ba1bf6965e7e4c46",
+   "generated": "b0016e1ae67f9fad",
+   "workspace_bytes": 651096,
+   "data_bytes": 651096,
+   "compile_s": 1288.826,
+   "compile_files_s": {
+    "qoco_custom.c": 3.345,
+    "kkt.c": 39.278,
+    "cone.c": 16.563,
+    "utils.c": 67.914,
+    "ldl.c": 1161.726
+   },
+   "defines": [
+    "EPS=1e-07"
+   ],
+   "binaries": {
+    "bench": "0d9328b1fd1d4b6b",
+    "bench_timed": "f0492127f918e57b"
+   },
+   "solved": true,
+   "iterations": 5,
+   "solve_us": 48481.35,
+   "solve_us_runs": [
+    48623.44,
+    48491.67,
+    48459.43,
+    48852.03,
+    48483.59,
+    48419.48,
+    48535.78,
+    48345.0,
+    48479.11,
+    48404.32
+   ],
+   "setup_us": 117.26,
+   "timed": {
+    "solve_us": 48569.5,
+    "factor_us": 13194.69,
+    "kkt_solve_us": 22527.53,
+    "other_us": 12826.2,
+    "solve_us_runs": [
+     48672.4,
+     48535.99,
+     48706.82,
+     48543.39,
+     48650.26,
+     48596.04,
+     48549.17,
+     48494.95,
+     48483.8,
+     48589.84
+    ],
+    "factor_us_runs": [
+     13209.43,
+     13398.23,
+     13179.95,
+     13297.14,
+     13284.22,
+     13150.99,
+     13166.77,
+     13378.59,
+     13131.04,
+     13128.39
+    ],
+    "kkt_solve_us_runs": [
+     22463.54,
+     22384.48,
+     22560.83,
+     22439.84,
+     22450.42,
+     22599.06,
+     22494.22,
+     22570.21,
+     22626.51,
+     22679.27
+    ],
+    "other_us_runs": [
+     12999.43,
+     12753.28,
+     12966.04,
+     12806.41,
+     12915.62,
+     12845.99,
+     12888.18,
+     12546.15,
+     12726.25,
+     12782.18
+    ],
+    "factor_calls": 6,
+    "kkt_solve_calls": 11
+   },
+   "errors": []
+  }
+ ]
+}
