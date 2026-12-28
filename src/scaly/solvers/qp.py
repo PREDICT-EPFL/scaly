@@ -7,13 +7,12 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from ..ad.derivatives import jacobian
 from ..ad.sparse import sparse_jacobian
 from ..ad.sparsity import _depends_on, _jac_mask
 from ..function.annotated import Dual, MatrixXd, Tup, VectorXd
 from ..function.concrete import ConcreteFunction
 from ..ir.expr import Expr, ExprOp, is_map, callees_of, concat, substitute, to_dense, topo, values as stored_values
-from ..ir.types import SparsityPattern
+from ..ir.types import SparsityPattern, stored_indices, stored_slots
 from ..passes.expr import simplify_cse_fixpoint
 from .model import SolverDescriptor, SolverFunction, descriptor_function, solver_options, solver_signature
 from .problem import Problem, ProblemSpec, bounded, problem
@@ -27,17 +26,17 @@ class NotQuadratic(ValueError):
   """A problem rejected because a QP oracle depends nonlinearly on its variables."""
 
 
-def _qp_matrix_sparsity(mat: Expr, params: Sequence[Expr], probe: np.ndarray, *, triu: bool = False) -> SparsityPattern:
+def _qp_matrix_sparsity(mat: Expr, params: Sequence[Expr], probe: np.ndarray | None, *, triu: bool = False) -> SparsityPattern:
   """Return the structural matrix pattern in compressed sparse column order."""
   nrow, ncol = mat.shape
-  vec = mat.ravel()
-  keep = np.asarray(probe, dtype=np.float64).reshape(-1) != 0.0
-  # A condition on a parameter can zero an entry at the probe that another value makes nonzero.
-  if _decides_on((mat,), params):
-    keep[:] = True
-  for param in params:
-    keep |= np.asarray(_jac_mask(vec, param, {}).sum(axis=1)).reshape(-1) != 0
-  rows, cols = np.divmod(np.flatnonzero(keep), ncol)
+  flat = stored_indices(mat.type)
+  if probe is not None:
+    vec = stored_values(mat).ravel()
+    keep = probe.reshape(-1) != 0.0
+    for param in params:
+      keep[_jac_mask(vec, param, {}).row] = True
+    flat = flat[keep]
+  rows, cols = np.divmod(flat, ncol)
   if triu:
     upper = rows <= cols
     rows, cols = rows[upper], cols[upper]
@@ -50,7 +49,11 @@ def _qp_matrix_sparsity(mat: Expr, params: Sequence[Expr], probe: np.ndarray, *,
 def _gathered(mat: Expr, sparsity: SparsityPattern) -> Expr:
   """Return compact matrix values in the pattern's compressed sparse column order."""
   flat = np.asarray(sparsity.rows, dtype=np.int64) * mat.shape[1] + np.asarray(sparsity.cols, dtype=np.int64)
-  return mat.ravel().gather(flat)
+  slots = stored_slots(mat.type, flat)
+  # PIQP needs a dummy entry when the whole matrix is zero.
+  if sparsity.nnz == 1 and slots[0] == -1:
+    return Expr.const(np.zeros(1), dtype=mat.type.dtype)
+  return stored_values(mat).ravel().gather(slots)
 
 
 def _reaches_op(exprs: Sequence[Expr], op: ExprOp) -> bool:
@@ -135,7 +138,7 @@ def _prove_quadratic(problem: Problem[Any, Any]) -> None:
     raise NotQuadratic(f"{problem.name}: cost is not quadratic in the variables")
 
   def prove_affine(expr: Expr, label: str) -> None:
-    derivative = simplify_cse_fixpoint(jacobian(expr, x))
+    derivative = simplify_cse_fixpoint(stored_values(sparse_jacobian(expr, x)))
     if _jac_mask(derivative, x, {}).nnz:
       raise NotQuadratic(f"{problem.name}: {label} is not affine in the variables")
 
@@ -162,14 +165,17 @@ def _concat_vectors(exprs: tuple[Expr, ...]) -> Expr:
   return vectors[0] if len(vectors) == 1 else concat(vectors)
 
 
-def _qp_data(problem: Problem[Any, Any]) -> tuple[Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr]:
+def _qp_data(problem: Problem[Any, Any], *, sparse: bool) -> tuple[Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr]:
   nlp = problem._nlp
   x = nlp.x
   n = x.size
   zero = Expr.const(np.zeros(x.shape))
   replacements = {x: zero}
 
-  P = simplify_cse_fixpoint(substitute(to_dense(nlp.cost_hessian), replacements))
+  def matrix(expr: Expr) -> Expr:
+    return simplify_cse_fixpoint(substitute(expr if sparse else to_dense(expr), replacements))
+
+  P = matrix(nlp.cost_hessian)
   c = simplify_cse_fixpoint(substitute(nlp.grad.outputs[0], replacements))
 
   h = nlp.h
@@ -177,7 +183,7 @@ def _qp_data(problem: Problem[Any, Any]) -> tuple[Expr, Expr, Expr, Expr, Expr, 
     A = Expr.const(np.zeros((0, n)))
     b = Expr.const(np.zeros(0))
   else:
-    A = simplify_cse_fixpoint(substitute(to_dense(sparse_jacobian(h, x)), replacements))
+    A = matrix(sparse_jacobian(h, x))
     b = simplify_cse_fixpoint(-substitute(h, replacements))
 
   g = nlp.g_ineq
@@ -186,7 +192,7 @@ def _qp_data(problem: Problem[Any, Any]) -> tuple[Expr, Expr, Expr, Expr, Expr, 
     g_lb = Expr.const(np.zeros(0))
     g_ub = Expr.const(np.zeros(0))
   else:
-    G_mat = simplify_cse_fixpoint(substitute(to_dense(sparse_jacobian(g, x)), replacements))
+    G_mat = matrix(sparse_jacobian(g, x))
     g_lb = Expr.const(np.zeros(g.shape))
     g_ub = Expr.const(np.zeros(g.shape))
 
@@ -231,27 +237,30 @@ def build_qp[V: Dual[Any, Any], P: Dual[Any, Any]](
   if _decides_on(proof_targets, problem._var_symbols):
     raise NotQuadratic(f"{problem.name}: a condition or nonsmooth operation depends on the variables")
   _prove_quadratic(problem)
-  P, c, A, b, G_mat, g_lb, g_ub, x_lb, x_ub = _qp_data(problem)
+  sparse = bool(compile_options.get("sparse", False))
+  P, c, A, b, G_mat, g_lb, g_ub, x_lb, x_ub = _qp_data(problem, sparse=sparse)
   n, n_eq, n_ineq = P.shape[0], A.shape[0], G_mat.shape[0]
 
   params = problem._param_symbols
 
   P_sp = A_sp = G_sp = None
-  if compile_options.get("sparse", False):
-    matrices = (P, A, G_mat)
-    probe = ConcreteFunction._from_exprs(
-      f"{name}_pattern_probe",
-      params,
-      tuple(matrix.ravel() for matrix in matrices),
-      problem.params.names,
-      ("P", "A", "G"),
-    )
-    rng = np.random.default_rng(0)
-    sample = probe.input_spec.unflatten(tuple(rng.standard_normal(param.shape) for param in params))
-    values = probe(*sample)
-    P_sp = _qp_matrix_sparsity(P, params, values[0], triu=True)
-    A_sp = _qp_matrix_sparsity(A, params, values[1]) if n_eq else None
-    G_sp = _qp_matrix_sparsity(G_mat, params, values[2]) if n_ineq else None
+  if sparse:
+    # A branch can turn on a stored coefficient whose sampled value and derivative are zero.
+    outputs = {
+      label: stored_values(mat).ravel()
+      for label, mat in zip(("P", "A", "G"), (P, A, G_mat), strict=True)
+      if mat.size and not _decides_on((mat,), params)
+    }
+    sampled: dict[str, np.ndarray] = {}
+    if outputs:
+      probe = ConcreteFunction._from_exprs(f"{name}_pattern_probe", params, tuple(outputs.values()), problem.params.names, tuple(outputs))
+      rng = np.random.default_rng(0)
+      sample = probe.input_spec.unflatten(tuple(rng.standard_normal(param.shape) for param in params))
+      values = probe(*sample)
+      sampled = dict(zip(outputs, (values,) if len(outputs) == 1 else values, strict=True))
+    P_sp = _qp_matrix_sparsity(P, params, sampled.get("P"), triu=True)
+    A_sp = _qp_matrix_sparsity(A, params, sampled.get("A")) if n_eq else None
+    G_sp = _qp_matrix_sparsity(G_mat, params, sampled.get("G")) if n_ineq else None
 
   oracle_outputs: list[Expr] = [_gathered(P, P_sp) if P_sp is not None else P.ravel(), c]
   oracle_names = ["P", "c"]

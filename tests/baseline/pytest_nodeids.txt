@@ -64,7 +64,8 @@ plugins/scaly-piqp/tests/test_qp_piqp.py::test_unknown_option_fails_before_c_gen
 plugins/scaly-piqp/tests/test_qp_piqp.py::test_valid_settings_still_render_and_solve[False]
 plugins/scaly-piqp/tests/test_qp_piqp.py::test_valid_settings_still_render_and_solve[True]
 plugins/scaly-piqp/tests/test_qp_sparse.py::test_sparse_qp_bakes_exactly_the_upper_triangle
-plugins/scaly-piqp/tests/test_qp_sparse.py::test_sparse_qp_matches_dense_over_parameter_sweep
+plugins/scaly-piqp/tests/test_qp_sparse.py::test_sparse_qp_matches_dense_over_parameter_sweep[False]
+plugins/scaly-piqp/tests/test_qp_sparse.py::test_sparse_qp_matches_dense_over_parameter_sweep[True]
 plugins/scaly-piqp/tests/test_qp_sparse.py::test_sparse_qp_patterns_exclude_structural_zeros
 plugins/scaly-piqp/tests/test_qp_sparse.py::test_sparse_qp_structurally_zero_P_keeps_valid_csc_handle
 plugins/scaly-piqp/tests/test_qp_stats.py::test_qp_dual_infeasible_returns_unit_direction
