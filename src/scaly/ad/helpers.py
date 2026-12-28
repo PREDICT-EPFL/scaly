@@ -19,6 +19,7 @@ class HelperKey:
   one cotangent shaped like its output) and the seed count of a seed-major ``(nseed, *shape)`` seed
   otherwise. ``constants`` holds, per active input, the dtype and bytes of a seed baked into the
   body, or ``None`` for a seed passed at run time. ``members`` are the helpers a pack concatenates.
+  ``separate_results`` keeps each member's selected result as its own output of the shared helper.
   ``n_carry`` distinguishes a loop body's carry partition from an ordinary call.
   ``broadcasts`` identifies a loop adjoint's shared-parameter accumulators.
   ``index`` distinguishes its step-number formal from an ordinary int64 input.
@@ -40,6 +41,7 @@ class HelperKey:
   conditional: bool = False
   broadcasts: tuple[int, ...] = ()
   index: bool = False
+  separate_results: bool = False
 
   @classmethod
   def of(cls, callee: ConcreteFunction, role: Role, outputs: tuple[int, ...], active: tuple[int, ...], **fields: Any) -> HelperKey:
@@ -63,4 +65,5 @@ def helper_name(callee: ConcreteFunction, key: HelperKey) -> str:
   fields += (key.n_carry,) if key.n_carry is not None else ()
   fields += (key.broadcasts,) if key.broadcasts else ()
   fields += (key.index,) if key.index else ()
+  fields += ("separate_results",) if key.separate_results else ()
   return f"{callee.name}_{stem}_{hashlib.sha1(repr(fields).encode()).hexdigest()[:10]}"

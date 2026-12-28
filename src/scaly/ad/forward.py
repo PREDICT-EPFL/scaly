@@ -115,15 +115,7 @@ def _forward_graph(
       continue
     mapped = is_map(result)
     expr = forward_call(result) if result.op == ExprOp.CALL or mapped else result
-    args = (
-      ()
-      if expr.op == ExprOp.STOP_GRADIENT
-      else expr.args[:1]
-      if expr.op == ExprOp.PRINT
-      else read_args(expr)
-      if expr.op in (ExprOp.CALL, ExprOp.COND) or mapped
-      else expr.args
-    )
+    args = read_args(expr)
     graph[result.id] = (expr, args)
     pending.extend(args)
     if mapped and len(expr.attrs["callee"].results) > 1:
