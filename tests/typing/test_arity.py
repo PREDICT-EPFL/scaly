@@ -437,6 +437,10 @@ if TYPE_CHECKING:
   def cond_sparse(x: sc.SparseTensor, y: sc.SparseTensor) -> sc.SparseTensor:
     return x + y
 
+  @sc.function(bare=True)
+  def cond_wide(a, b, c, d, e, f, g, h, i) -> sc.Expr:
+    return a + i
+
   sparse_x = sc.sparsify(sc.sym("sparse_x", (3, 3)))
   cond_x = sc.sym("cond_x")
   concrete_square = square.instantiate()
@@ -446,10 +450,12 @@ if TYPE_CHECKING:
   assert_type(sc.cond(False, (cond_add, cond_add), cond_x, cond_x), sc.Expr)
   assert_type(sc.cond(False, (cond_add, cond_add), cond_x, 1.0), sc.Expr)
   assert_type(sc.cond(False, (cond_sparse, cond_sparse), sparse_x, sparse_x), sc.Expr)
+  assert_type(sc.cond(False, (cond_wide, cond_wide), *((cond_x,) * 9)), sc.Expr)
   sc.cond(selector=False, branches=(square, square))  # ty: ignore[no-matching-overload]
   sc.cond(False, (concrete_square, concrete_square))  # ty: ignore[no-matching-overload]
   sc.cond(False, (cond_add, cond_add), cond_x)  # ty: ignore[no-matching-overload]
   sc.cond(False, (square, square), carry, carry)  # ty: ignore[no-matching-overload]
+  sc.cond(False, (square, square), carry, carry, carry, carry, carry, carry, carry, carry, carry)  # ty: ignore[invalid-argument-type]
   sc.cond(False, (cond_sparse, cond_sparse), sparse_x, sparse_x, sparse_x)  # ty: ignore[no-matching-overload]
 
 if TYPE_CHECKING:
