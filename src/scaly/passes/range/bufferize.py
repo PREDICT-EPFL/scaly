@@ -486,7 +486,8 @@ class _Bufferize:
     lanes = LANE_GROUPS if r.attrs["axis_type"] == AxisType.VECTOR else ()
     ends = [0, *(size // group * group for group in lanes)]
     groups = [(p.const_int(first), p.const_int(last), group) for first, last, group in zip(ends, ends[1:], lanes)]
-    for first, last, count in (*groups, (p.const_int(ends[-1]), split, width), (split, stop, 1)):
+    tail = 1 if dynamic else max(1, size % width)
+    for first, last, count in (*groups, (p.const_int(ends[-1]), split, width), (split, stop, tail)):
       if first is last:
         continue
       columns = partial(self.columns, node, first, last, count, count in lanes)

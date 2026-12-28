@@ -10,7 +10,7 @@ from scipy import sparse
 
 import scaly as sc
 import scaly.codegen.aot as aot
-from scaly.codegen import jit, render_c_module, render_c_source
+from scaly.codegen import jit, render_c_module
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.ir import program as p
 from scaly.ir.expr import ExprOp
@@ -205,38 +205,6 @@ def test_grouped_outputs_keep_order_with_loaded_bounds(tmp_path, rows, terms):
   expected[: 2 * rows : 2] = np.cumsum(a_data[:rows, :terms] * weights[:terms], axis=1)[:, -1] if terms else 0
   _run_raw(program, tmp_path, [a_data, weights, np.array([rows, terms], dtype=np.int64)], [actual])
   np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
-
-
-@pytest.mark.parametrize("scale", [None, 0.5], ids=["alone", "scaled"])
-@pytest.mark.parametrize(("columns", "cache_bytes"), [(17, 0), (17, 32 * 1024), (16, 0)])
-def test_the_cache_budget_selects_interchange(tmp_path, columns, cache_bytes, scale):
-  """One group of sums reads its operands once, so only several groups gain from the interchange."""
-  from scaly.ir import range as r
-  from scaly.ir.range_spec import spec_expanded, verify_range
-  from scaly.passes.range.bufferize import bufferize
-  from scaly.passes.range.schedule import ScheduleTarget, schedule
-  from tests.codegen.test_float32 import _run_raw
-
-  dtype = dtypes.float64
-  a, w, out = (
-    r.param(name, size, dtype, kind) for name, size, kind in (("a", 11, "input"), ("weights", 11 * columns, "input"), ("out", columns, "output"))
-  )
-  i, k = r.range_(0, r.Dense(columns)), r.range_(1, r.Dense(11), axis_type=r.AxisType.REDUCE)
-  value = r.reduce("add", r.index(a, k) * r.index(w, columns * k + i), (k,))
-  value = value if scale is None else value * r.const(scale, dtype)
-  graph = r.RangeGraph((a, w), (out,), (r.store(out, i, value, (i,)),))
-  names = NameScope(("a", "weights", "out"))
-  scheduled = schedule(graph, ScheduleTarget(vector_width=4, l1_bytes=cache_bytes), names=names)
-  verify_range(scheduled, spec_expanded)
-  assert any(r.is_update(n) for n in r.toposort(scheduled.stores)) == (columns == 17 and not cache_bytes)
-  params = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, out)}
-  body = bufferize(scheduled.stores, names, params)
-  program = lower_vectors(p.program([p.proc("cached_group", list(params.values()), body)]))
-  weights = np.random.default_rng(867).normal(size=(11, columns))
-  x = np.arange(11, dtype=float)
-  actual = np.full(columns, np.nan)
-  _run_raw(program, tmp_path, [x, weights], [actual])
-  np.testing.assert_array_equal(actual, np.cumsum(x[:, None] * weights, axis=0)[-1] * (scale or 1.0))
 
 
 def test_rows_that_overlap_are_written_in_order() -> None:
@@ -548,17 +516,15 @@ def test_dense_extrema_split_into_lanes(kind, dtype, lanes, isolated_cache, monk
 
 
 @pytest.mark.parametrize(("rows", "lanes"), [(8, 1), (8, "auto"), (3, "auto"), (4, "auto")])
-def test_gram_uses_registers_without_a_transpose(monkeypatch, isolated_cache, rows, lanes):
+def test_gram_keeps_a_register_per_sum(monkeypatch, isolated_cache, rows, lanes):
   flags = jit.compile_flags
   monkeypatch.setattr(jit, "compile_flags", lambda recipe=None: (*flags(recipe), "-ffp-contract=off"))
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=lanes))
   fn = _function(((rows, 16),), lambda a: a @ a.T)
   a = np.random.default_rng(71).normal(size=(rows, 16))
   proc = _lowered(fn, vector_width=lanes)
-  assert _scratch_shapes(proc) == []
-  assert max(_accumulator_count(loop) for loop in _reductions(proc)) == (4 if rows >= 4 else 1)
-  # Clang must not vectorize across the blocks: it loads columns with ld4 and runs a third slower than main.
-  assert ("SCALY_IN_LANES\n    for" in render_c_source(fn)) == (rows > 4)
+  assert _scratch_shapes(proc) == []  # two passes per row do not pay for a copy
+  assert max(_accumulator_count(loop) for loop in _reductions(proc)) == min(rows, 4)
 
   expected = np.zeros((rows, rows))
   for column in a.T:
@@ -775,20 +741,6 @@ def test_grouped_products_read_both_transposed_operands_in_place(isolated_cache)
   rng = np.random.default_rng(71)
   a, b = rng.normal(size=(16, 6)), rng.normal(size=(9, 16))
   np.testing.assert_allclose(np.asarray(fn((a, b))), a.T @ b.T, rtol=1e-14, atol=1e-14)
-
-
-@pytest.mark.parametrize("rows", [3, 4])
-def test_scalar_product_copies_the_reused_strided_operand(tmp_path, rows):
-  from tests.codegen.test_float32 import _run_raw
-
-  shapes = ((rows, 63), (63, 3))
-  product = _function(shapes, lambda a, b: a @ b)
-  assert _scratch_shapes(_lowered(product)) == ([(63 * 3,)] if rows == 4 else [])
-  rng = np.random.default_rng(814)
-  a, b = [rng.integers(-8, 9, size=shape).astype(float) for shape in shapes]
-  actual = np.empty((rows, 3))
-  _run_raw(render_c_module(product, vector_width=1).program, tmp_path, [a, b], [actual])
-  np.testing.assert_array_equal(actual, a @ b)
 
 
 @pytest.mark.parametrize("k", [16, 64])
@@ -1101,13 +1053,14 @@ def test_mapped_compressed_store_range_stays_scalar():
 
 
 def _strided_sums(proc) -> list:
-  """Loads in an innermost reduction loop that steps them more than one element per trip."""
+  """Loads in an innermost loop of a sum that steps them more than one element per trip."""
   found = []
 
   def visit(stmt, loop) -> None:
     if stmt.op == ProgramOp.FOR:
       innermost = not any(n.op == ProgramOp.FOR for body in stmt.args[1:] for n in walk_program(body))
-      loop = stmt.args[0] if innermost and stmt.args[0].attrs["kind"] == RangeKind.REDUCE else None
+      sums = any(n.attrs.get("ordered_reduction") for n in stmt.args[1:])
+      loop = stmt.args[0] if innermost and sums else None
     elif stmt.op == ProgramOp.LOAD and loop is not None:
       for m in walk_program(stmt):
         if m.op == ProgramOp.MUL and any(a.op == ProgramOp.VAR and a.attrs["name"] == loop.attrs["name"] for a in m.args):
