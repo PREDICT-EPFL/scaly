@@ -525,7 +525,12 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
   def run(roots: Sequence[RangeNode], active: bool) -> list[RangeNode]:
     order = toposort(roots)
     stores = [n for n in order if n.op == RangeOp.STORE]
-    reductions = [n for n in order if n.op == RangeOp.REDUCE]
+    reducers: dict[RangeNode, list[RangeNode]] = {}
+    for n in order:
+      if n.op == RangeOp.REDUCE:
+        for r in n.args[2:]:
+          if r.attrs["axis_type"] == AxisType.REDUCE:
+            reducers.setdefault(r, []).append(n)
     selected: set[RangeNode] = set()
     frozen = {r for n in order if is_update(n) or n.op == RangeOp.SPARSE_CONTRACT for r in toposort(n.args) if r.op == RangeOp.RANGE}
     conflicts: dict[RangeNode, set[RangeNode]] = {}
@@ -574,25 +579,27 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         return len(n.args) == 3 and (isinstance(domain_of(r), (Compressed, Carried)) or not ranges(n) and (length(domain_of(r)) or 0) >= 2 * width)
 
       # Sums that share a loop run in lanes together or not at all.
-      loops = dict.fromkeys(r for n in reductions for r in n.args[2:] if r.attrs["axis_type"] == AxisType.REDUCE)
-      selected |= {r for r in loops if all(splits(n, r) for n in reductions if r in n.args[2:])}
+      selected |= {r for r, sums in reducers.items() if all(splits(n, r) for n in sums)}
     offsets: dict[RangeNode, RangeNode] = {}
-    for n in (r for r in reductions if r.attrs.get("promoted")):
-      for r in n.args[2:]:
-        if r not in selected or not isinstance(domain_of(r), Carried) or not r.args:
+    for r, sums in reducers.items():
+      # A loaded origin belongs to the reduction that reads it. Other binders may have a different scope.
+      if len(sums) != 1 or r not in selected or not isinstance(domain_of(r), Carried) or not r.args:
+        continue
+      (n,) = sums
+      if not n.attrs.get("promoted"):
+        continue
+      for read in local(n.args[1]):
+        if read.op != RangeOp.INDEX:
           continue
-        for read in local(n.args[1]):
-          if read.op != RangeOp.INDEX:
-            continue
-          position = read.args[1]
-          while position.op == ProgramOp.CAST and position.dtype == position.args[0].dtype:
-            position = position.args[0]
-          terms, offset = linear(position)
-          if terms.get(r) == 1 and not any(r in ranges(t) for t in terms if t is not r):
-            origin = simplify(combine({t: c for t, c in terms.items() if t is not r}, offset))
-            if origin.op == RangeOp.INDEX:
-              offsets[r] = origin
-              break
+        position = read.args[1]
+        while position.op == ProgramOp.CAST and position.dtype == position.args[0].dtype:
+          position = position.args[0]
+        terms, offset = linear(position)
+        if terms.get(r) == 1 and not any(r in ranges(t) for t in terms if t is not r):
+          origin = simplify(combine({t: c for t, c in terms.items() if t is not r}, offset))
+          if origin.op == RangeOp.INDEX:
+            offsets[r] = origin
+            break
     rewritten: dict[RangeNode, RangeNode] = {}
     for node in toposort(roots, lambda n: (*n.args, offsets[n]) if n in offsets else n.args):
       attrs = node.attrs
