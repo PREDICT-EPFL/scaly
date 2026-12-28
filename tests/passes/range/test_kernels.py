@@ -244,3 +244,26 @@ def test_a_product_inside_a_norm_is_stored_unless_it_outgrows_its_operands(tmp_p
   actual = np.empty(1)
   _run_raw(program, tmp_path, [A, B], [actual])
   np.testing.assert_allclose(actual, np.abs(A @ B).max(), rtol=1e-12)
+
+
+def test_a_mask_beside_a_copied_operand_is_read_in_place(tmp_path) -> None:
+  @sc.function(symbolic_only=True)
+  def signed(X, W, mask):
+    terms = X[:, :, None] * W[None]
+    return sc.where(mask[None, :, None], terms, -terms).sum(1)
+
+  @sc.function
+  def mapped(
+    X: Annotated[sc.DenseTensor, sc.TensorType((9, 3, 17))],
+    W: Annotated[sc.MatrixXd, (17, 33)],
+    mask: Annotated[sc.DenseTensor, sc.TensorType((9, 17), "bool")],
+  ):
+    return sc.vmap(signed, 9)(X, sc.broadcast(W), mask)
+
+  program = render_c_module(mapped, vector_width=4).program
+  assert {n.dtype.name for n in _scratch(program)} == {"float64"}
+  rng = np.random.default_rng(741)
+  X, W, mask = rng.normal(size=(9, 3, 17)), rng.normal(size=(17, 33)), rng.random((9, 17)) < 0.5
+  actual = np.empty((9, 3, 33))
+  _run_raw(program, tmp_path, [X, W, mask], [actual])
+  np.testing.assert_allclose(actual, np.where(mask[:, None], X, -X) @ W, rtol=1e-12, atol=1e-12)

@@ -414,7 +414,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
         lanes = [r for r in loops if r.attrs["axis_type"] == AxisType.VECTOR and r in ranges(at)]
         steps = [input_strides.get(read.args[0], 0), *(stride(at, r) or 0 for r in (*lanes, *([k] if lanes else [])))]
         outputs = math.prod(_steps(r) for r in itertools.takewhile(lambda r: r not in ranges(at), reversed(loops)))
-        if k in ranges(at) and any(abs(step) > 1 for step in steps) and outputs >= COPY_PASSES * GROUP_REGISTERS:
+        if read.dtype.is_floating and k in ranges(at) and any(abs(step) > 1 for step in steps) and outputs >= COPY_PASSES * GROUP_REGISTERS:
           staged[read] = RangeNode(read.op, read.args, {**read.attrs, "stage_read": k.attrs["id"]}, dtype=read.dtype)
     return RangeNode(n.op, (dest, position, replace_ranges(body, staged), *loops), n.attrs, dtype=n.dtype) if staged else n
 
