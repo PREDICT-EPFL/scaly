@@ -133,7 +133,7 @@ def render_cpp_header(fun: ConcreteFunction, backends: tuple[str, ...], layout: 
     f"#define {symbol}_FRAME_BYTES {frame_bytes}",
     "",
     *ALIGNAS,
-    *buffer_structs(fun, layout, ModuleTypes((fun,))),
+    *buffer_structs(fun, layout, ModuleTypes(several=False)),
     "",
     BUFFER_TEMPLATE,
     *(["", COLUMN_MAJOR_BUFFER_TEMPLATE] if column_major else []),

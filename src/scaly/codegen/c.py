@@ -263,7 +263,7 @@ def _staging_allocation(size: int) -> list[str]:
 
 
 def entry_types(prog: ProgramNode, *funs: ConcreteFunction, casadi: bool) -> list[str]:
-  types = ModuleTypes(funs)
+  types = ModuleTypes(several=len(funs) > 1)
   entries = list(zip(funs, entry_procs(prog), strict=True))
   return [
     "#include <stdbool.h>",

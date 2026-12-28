@@ -622,8 +622,8 @@ def test_external_functions_take_the_double_workspace_member():
 
   float_host = sc.Function.build(float_host_body, (leaf("x", 3, "float32"),), outputs=Annotated[sc.AnyTensor, "total"], name="float32_extern_host")
 
-  with pytest.raises(LoweringError, match="scaly_ext_pair.*double workspace"):
-    lower_function(float_host)
+  assert "double f64[8];" in render_c_module(float_host).header
+  assert float_host(x.astype(np.float32)) == np.float32(x.sum() + 0.75)
 
   narrow = sc.extern(external.library, "scaly_ext_narrow", inputs=(leaf("x", 3, "float32"),), outputs=Annotated[sc.Vector3d, "y"])
 

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind, vector_captures, walk_program
+from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind, entry_procs, vector_captures, walk_program
 from .spec import Rule, Spec, VerifyError
 from .types import DType, DeviceSpec
 from ..utils.names import ENTRY_PARAMETERS, c_ident
@@ -53,7 +53,7 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
           pc = node.attrs["param_count"]
           for param in node.args[:pc]:
             _declare_name(param.attrs["name"], declared)
-          if root.op == ProgramOp.PROGRAM and node is root.args[-1]:
+          if root.op == ProgramOp.PROGRAM and node in entry_procs(root):
             # The native entry calls the main procedure as a kernel that declares its parameters, but
             # the CasADi entry inlines its body under the entry's own parameters.
             declared.update(ENTRY_PARAMETERS)

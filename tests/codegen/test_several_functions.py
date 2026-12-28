@@ -47,6 +47,12 @@ def _run(tmp_path: Path, main: str, *, header: str, compiler: tuple[str, ...] | 
   return [float(x) for x in ran.stdout.split()]
 
 
+def _kernel(module: CModule, name: str) -> str:
+  found = re.search(rf"^static [^\n]*void {name}\(.*?^}}", module.body, re.M | re.S)
+  assert found
+  return found[0]
+
+
 def _definitions(module: CModule) -> list[str]:
   return re.findall(r"^static (?:inline |__attribute__\(\(noinline\)\) )void (\w+)\(", module.body, re.M)
 
@@ -77,7 +83,7 @@ def test_the_struct_one_function_returns_goes_into_the_next_without_a_cast(tmp_p
 
 def test_buffers_of_one_format_share_a_type_whatever_their_names(tmp_path):
   @sc.function
-  def scale_gradient(g: sc.Vector3d) -> Annotated[sc.Vector3d, "scaled"]:
+  def scale_gradient(g: Annotated[sc.DenseTensor, sc.TensorType((3,), diff=False)]) -> Annotated[sc.Vector3d, "scaled"]:
     return 2.0 * g
 
   @sc.function
@@ -167,32 +173,39 @@ def _system() -> tuple[np.ndarray, np.ndarray]:
 
 
 @pytest.mark.parametrize(("order", "frame_budget"), [((0, 1, 2), 65536), ((2, 1, 0), 0)])
-def test_procedures_of_several_entries_are_defined_once(tmp_path, order, frame_budget):
+def test_each_entry_is_its_own_export_and_shares_procedures(tmp_path, order, frame_budget):
   K, b = _system()
   calls = [(factor_solve, (K, b)), (scaled_solve, (K, b, np.array(0.5))), (refine, (K, b))]
   module = render_c_module([calls[i][0] for i in order], name="linear", vector_width=1, frame_budget=frame_budget)
   names = _definitions(module)
   assert len(names) == len(set(names))
-  assert len([name for name in names if name.startswith("solve_pos_12x12")]) == 1
-  # ``refine`` calls the entry ``factor_solve``, which is defined once for both.
-  assert len([name for name in names if "factor_solve" in name]) == 1
+  (shared,) = (name for name in names if name.startswith("solve_pos_12x12"))
+  assert all(f"  {shared}(" in _kernel(module, f"{name}_raw") for name in ("factor_solve", "scaled_solve"))
   assert module.workspace_size == max(module.workspace_sizes.values())
-  for name, size in module.workspace_sizes.items():
-    assert f"#define {name}_WORKSPACE_BYTES {size}\n" in module.header
+  for fun, _ in calls:
+    alone = render_c_module(fun, vector_width=1, frame_budget=frame_budget)
+    # ``refine`` calls the copy of ``factor_solve`` that is written for its callers.
+    kernel = _kernel(module, f"{fun.name}_raw").replace("factor_solve_2_raw", "factor_solve_raw")
+    assert kernel == _kernel(alone, f"SCALY_KERNEL_{fun.name}").replace(f"SCALY_KERNEL_{fun.name}", f"{fun.name}_raw")
+    assert module.workspace_sizes[fun.name] == alone.workspace_size
+    for macro in ("WORKSPACE_BYTES", "FRAME_BYTES"):
+      line = re.search(rf"#define {fun.name}_{macro} \d+\n", alone.header)
+      assert line and line[0] in module.header
   _through_pointers(tmp_path, module, calls)
 
 
-def test_a_small_entry_is_written_for_its_callers_as_when_they_are_exported_alone():
+def test_an_entry_too_long_to_write_out_is_defined_once():
   @sc.function
-  def stage(x: sc.Vector4d) -> Annotated[sc.Vector4d, "xnext"]:
-    return sc.const(np.arange(16.0).reshape(4, 4)) @ x + x.sin()
+  def stage(x: Annotated[sc.VectorXd, 4096]) -> Annotated[sc.VectorXd, "xnext"]:
+    return x + 0.1 * x.sin()
 
   @sc.function
-  def rollout(x: sc.Vector4d) -> Annotated[sc.Vector4d, "y"]:
+  def rollout(x: Annotated[sc.VectorXd, 4096]) -> Annotated[sc.VectorXd, "y"]:
     return stage(stage(x))
 
-  alone, together = (re.search(r"void stage_raw\(.*?\n}", render_c_module(funs, name="m").body, re.S) for funs in ([rollout], [stage, rollout]))
-  assert alone and together and alone[0] == together[0]
+  for funs in ([stage, rollout], [rollout, stage]):
+    module = render_c_module(funs, name="m")
+    assert sorted(_definitions(module)) == ["rollout_raw", "stage_raw"]
 
 
 def test_an_entry_whose_residuals_another_entry_reads(tmp_path):
@@ -243,8 +256,24 @@ def test_the_module_needs_a_name_and_distinct_symbols():
     render_c_module([solve, solve], name="qp")
   with pytest.raises(ValueError, match="'update_cost' and 'update' both declare 'update_cost_scale_t'"):
     render_c_module([update_cost, update], name="qp")
-  with pytest.raises(ValueError, match="'solve_raw' clashes with another declaration"):
+  with pytest.raises(ValueError, match="'solve' and 'solve_raw' both declare 'solve_raw'"):
     render_c_module([solve, solve_raw], name="qp")
+
+
+def test_names_that_meet_only_in_one_module_are_refused():
+  scale = sc.Tup.of(Annotated[sc.Vector2d, "q"], name="scale", c_struct=True)
+  cost_scale = sc.Tup.of(Annotated[sc.Vector2d, "r"], name="cost_scale", c_struct=True)
+  first = sc.Function.build(lambda s: s[0], (scale,), Annotated[sc.Vector2d, "y"], name="update_cost")
+  second = sc.Function.build(lambda s: s[0], (cost_scale,), Annotated[sc.Vector2d, "y"], name="update")
+  with pytest.raises(ValueError, match="both declare 'update_cost_scale_t'"):
+    render_c_module([first, second], name="qp")
+  for name in ("solve_SZ_ARG", "other_raw"):
+    other = sc.Function.build(lambda x: 2.0 * x, (Annotated[sc.Vector3d, name],), Annotated[sc.Vector3d, "y"], name="other")
+    with pytest.raises(ValueError, match=f"'other' uses '{name}', which its module declares"):
+      render_c_module([solve, other], name="qp")
+  # ``plain`` has no grouped wrapper for this name to meet.
+  plain = sc.Function.build(lambda x: 2.0 * x, (sc.Vector3d,), Annotated[sc.Vector3d, "y"], name="plain")
+  render_c_module([plain, sc.Function.build(lambda x: x + 1.0, (sc.Vector3d,), Annotated[sc.Vector3d, "y"], name="plain_grouped")], name="qp")
 
 
 def test_several_functions_have_the_c_interface_only(tmp_path):

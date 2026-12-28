@@ -639,8 +639,8 @@ def test_macros_a_header_does_not_define_leave_names_alone() -> None:
   assert buffer_idents(as_concrete(fun)) == (["casadi_real_SZ_IW"], ["casadi_real_N_SOLVERS"])
 
 
-@pytest.mark.parametrize("symbol,clash", [("f_SZ_ARG", True), ("f_x_COLUMN_MAJOR", False)])
-def test_external_symbol_spelling_a_header_macro_is_a_user_error(symbol, clash) -> None:
+@pytest.mark.parametrize("symbol,clash", [("f_SZ_ARG", True), ("f_x_t", True), ("f_x_COLUMN_MAJOR", False)])
+def test_external_symbol_spelling_a_header_name_is_a_user_error(symbol, clash) -> None:
   source = f"void {symbol}(const double* a, double* b, double* w) {{ (void)w; *b = 2 * *a; }}"
   library = sc.CLibrary(f"macro_extern_{symbol}", sources={f"macro_extern_{symbol}.c": source})
   twice = sc.extern(library, symbol, inputs=(Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.Scalar64, "y"])
@@ -650,7 +650,7 @@ def test_external_symbol_spelling_a_header_macro_is_a_user_error(symbol, clash) 
     return twice(x)
 
   if clash:
-    with pytest.raises(ValueError, match=f"external C symbol '{symbol}' clashes with a macro"):
+    with pytest.raises(ValueError, match=f"external C symbol '{symbol}' clashes with a name of the generated header"):
       render_c_module(fun)
   else:
     assert fun(np.array(1.5)) == 3.0

@@ -288,19 +288,29 @@ target per function:
 uv run scaly_codegen model:predict model:correct --name kalman -o generated/
 ```
 
-Each function has its own workspace type and `<function>_WORKSPACE_BYTES`, and
-`module.workspace_sizes` lists the bytes by function. A shared procedure is
-generated one way for all its callers, so these sizes, and the last digits of a
-result, can differ from those of separate exports. A workspace keeps nothing
-between calls. Where memory is scarce, functions that never run at the same
-time can use one `union { predict_workspace_t predict; correct_workspace_t
-correct; }`.
+Each function has its own workspace type and `<function>_WORKSPACE_BYTES`, the
+same as in a separate export, and `module.workspace_sizes` lists the bytes by
+function. A workspace keeps nothing between calls. Where memory is scarce,
+functions that never run at the same time can share one:
 
-Two functions with the same name, or whose names lead to the same C
-identifier, raise `ValueError`. A module of several functions has only the C
-interface. `casadi=True`, `lang="cpp"` and functions that call a solver plugin
-are refused and need a module of their own. A C++ program can include the C
-header.
+```c
+union {
+    predict_workspace_t predict;
+    correct_workspace_t correct;
+} workspace;
+```
+
+When one exported function calls another and the called one is small, the
+module holds two versions of it: the one a C program calls, and one written out
+for the caller. The caller would contain the second version in a separate
+export too.
+
+Two functions whose names lead to the same C identifier raise `ValueError`. For
+example, `update_cost` with an input `scale` and `update` with an input
+`cost_scale` would both declare `update_cost_scale_t`. A module of several
+functions has only the C interface. `casadi=True`, `lang="cpp"` and functions
+that call a solver plugin are refused and need a module of their own. A C++
+program can include the C header.
 
 ### The pointer entry
 

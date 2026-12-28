@@ -24,6 +24,8 @@ from scaly.codegen.abi import (
   buffer_structs,
   c_api_signature,
   c_ident,
+  check_module_names,
+  declared_idents,
   grouped_wrapper,
   header_macros_of,
   pointer_signature,
@@ -201,6 +203,8 @@ def _lower(
   casadi: bool = False,
 ) -> _RenderCtx:
   """Lower ``funs`` once and record the packed scratch capacity in bytes."""
+  if len(funs) > 1:
+    check_module_names(funs)
   backends = tuple(dict.fromkeys(backend for fun in funs for backend in solver_backends_used(fun)))
   macros = {macro for fun in funs for macro in header_macros_of(fun, casadi=casadi)}
   reserved = (
@@ -216,7 +220,8 @@ def _lower(
   prepared: tuple[ConcreteFunction, ...]
   if backends:
     if len(funs) > 1:
-      raise ValueError(f"a module of several Functions cannot call a solver plugin ({', '.join(backends)}); export that Function on its own")
+      host = next(fun for fun in funs if solver_backends_used(fun))
+      raise ValueError(f"a module of several Functions cannot call a solver plugin, as {host.name!r} does; export that Function on its own")
     host, libraries = (timer or PassTimer()).run("solver_oracles", prepare_solver_calls, funs[0], recipe)
     prepared = (host,)
   else:
@@ -233,8 +238,9 @@ def _lower(
     vector_width=recipe.vector_width,
     frame_budget=recipe.frame_budget,
   )
-  if clash := macros & {name for _, name in prog.attrs["function_symbols"]}:
-    raise ValueError(f"external C symbol {min(clash)!r} clashes with a macro of the generated header; give it a distinct name")
+  declared = macros.union(*(declared_idents(fun, several=len(funs) > 1) for fun in funs))
+  if clash := declared & {fn.name for fn in prog.attrs.get("externs", ())}:
+    raise ValueError(f"external C symbol {min(clash)!r} clashes with a name of the generated header; give it a distinct name")
   return _RenderCtx(funs, prog, backends, max(map(_workspace_bytes, entry_procs(prog))), recipe, libraries)
 
 
@@ -330,7 +336,7 @@ def _render_header(funs: tuple[ConcreteFunction, ...], backends: tuple[str, ...]
     "",
     *ALIGNAS,
   ]
-  types = ModuleTypes(funs)
+  types = ModuleTypes(several=len(funs) > 1)
   for fun, proc, layout, frame_bytes in zip(funs, entries, layouts, frames, strict=True):
     lines += _header_entry(fun, layout, types, _workspace_bytes(proc), frame_bytes, casadi=casadi)
   return "\n".join(lines) + "\n"
@@ -560,8 +566,8 @@ def render_c_module(
 
   A sequence of Functions becomes one module with every Function as a public entry. ``name`` is the stem
   of its file names, by default the name of the Function when there is one. Procedures that the entries
-  share are defined once, and buffers or structs of one format are one C type under each Function's own
-  names. Such a module has only the C interface: ``lang="cpp"``, ``casadi=True`` and calls to solver
+  share are defined once. Buffers of one shape, dtype and layout are one C type under each Function's own
+  names, and so are structs of one name with the same fields. Such a module has only the C interface: ``lang="cpp"``, ``casadi=True`` and calls to solver
   plugins raise ``ValueError``.
   """
   funs = tuple(map(as_concrete, fun if isinstance(fun, Sequence) else (fun,)))

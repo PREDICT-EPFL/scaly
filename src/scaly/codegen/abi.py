@@ -7,8 +7,8 @@ from collections.abc import Hashable, Iterator, Sequence
 from ..function.spec import _Spec, _Tuple
 from ..function.concrete import ConcreteFunction
 from ..function.model import Function, as_concrete
-from ..ir.layout import DenseLayout, SparseLayout
-from ..ir.types import DType, dtypes
+from ..ir.layout import DenseLayout, Layout, SparseLayout
+from ..ir.types import DType, TensorType, dtypes
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT, WorkspaceLayout
 from ..solvers.graph import solver_stats_symbols
 from ..utils.names import c_ident as c_ident, header_macros, NameScope
@@ -28,9 +28,6 @@ ALIGNAS = [
   "#endif",
   "#endif",
 ]
-
-SPARSE_TABLES = ("shape", "rows", "cols", "csr_row_ptr", "csr_col_ind", "csc_col_ptr", "csc_row_ind")
-"""The suffixes of the index tables a header can declare for a sparse leaf."""
 
 # The status codes every generated entry returns (docs/how_it_works/generated_interface.md).
 ABI_STATUS = {
@@ -115,17 +112,9 @@ class ModuleTypes:
   A buffer's format is its shape, dtype and layout, and a struct's is its name and fields.
   """
 
-  def __init__(self, funs: Sequence[ConcreteFunction]) -> None:
-    self.names = NameScope(header=True)
-    self._several = len(funs) > 1
+  def __init__(self, *, several: bool) -> None:
+    self._several = several
     self._first: dict[Hashable, str] = {}
-    owners: dict[str, ConcreteFunction] = {}
-    for fun in funs:
-      for name in sorted(_declared_idents(fun)):
-        if name in owners:
-          raise ValueError(f"Functions {owners[name].name!r} and {fun.name!r} both declare {name!r} in one header; rename one of them")
-        owners[name] = fun
-    self.names.occupied.update(owners)
 
   def typedef(self, name: str, format_: Hashable, *struct: str) -> list[str]:
     """Define ``name`` as ``struct``, or as another name of the first type of its format."""
@@ -133,18 +122,54 @@ class ModuleTypes:
     return [*struct[:-1], f"{struct[-1]} {name};"] if first == name else [f"typedef {first} {name};"]
 
 
-def _declared_idents(fun: ConcreteFunction) -> set[str]:
-  """What the C header of ``fun`` declares, apart from its grouped structs, which take names that are left."""
+def _buffer_format(type_: TensorType, layout: Layout | None) -> Hashable:
+  return type_.shape, type_.dtype, layout
+
+
+def _structs(spec: _Spec) -> Iterator[_Tuple]:
+  """The tuples of ``spec`` that are C structs, at any depth."""
+  if isinstance(spec, _Tuple):
+    if spec.struct is not None:
+      yield spec
+    for part in spec.parts:
+      yield from _structs(part)
+
+
+def declared_idents(fun: ConcreteFunction, *, several: bool) -> set[str]:
+  """What the C header declares or defines for ``fun``, and its kernel in the source of ``several`` Functions."""
   symbol = c_ident(fun.name)
   inputs, outputs = buffer_idents(fun)
   leaves = zip((*inputs, *outputs), (*fun.input_spec.layouts, *fun.output_spec.layouts), strict=True)
+  structs = {f"{symbol}_{c_ident(spec.struct or '')}_t" for side in (fun.input_spec, fun.output_spec) for spec in _structs(side)}
   return {
     symbol,
-    *(f"{symbol}_{suffix}" for suffix in ("abi", "call", "grouped", "workspace_t")),
+    *(f"{symbol}_{suffix}" for suffix in ("abi", "call", "workspace_t")),
+    *((f"{symbol}_grouped", *structs) if structs else ()),
+    *((f"{symbol}_raw",) if several else ()),
     *(f"{symbol}_{ident}_t" for ident in (*inputs, *outputs)),
     *(name for name in header_macros_of(fun) if name.startswith(f"{symbol}_")),
-    *(f"{symbol}_{ident}_{table}" for ident, layout in leaves if isinstance(layout, SparseLayout) for table in SPARSE_TABLES),
+    *(
+      f"{symbol}_{ident}_{table}"
+      for ident, layout in leaves
+      if isinstance(layout, SparseLayout)
+      for table in ("shape", *(name for name, values in sparse_layout_tables(layout) if values))
+    ),
   }
+
+
+def check_module_names(funs: Sequence[ConcreteFunction]) -> None:
+  """Refuse Functions whose declarations or kernels clash in one header and source, or that name a buffer or field like one of its macros or kernels."""
+  owners: dict[str, ConcreteFunction] = {}
+  for fun in funs:
+    for name in sorted(declared_idents(fun, several=True)):
+      if (owner := owners.setdefault(name, fun)) is not fun:
+        raise ValueError(f"Functions {owner.name!r} and {fun.name!r} both declare {name!r} in one module; rename one of them")
+  taken = {name for fun in funs for name in (*header_macros_of(fun), f"{c_ident(fun.name)}_raw")}
+  for fun in funs:
+    sides = fun.input_spec, fun.output_spec
+    local = {*sum(buffer_idents(fun), []), *(c_ident(name) for side in sides for spec in _structs(side) for name in (spec.parameter, *spec.fields))}
+    if clash := taken & local:
+      raise ValueError(f"function {fun.name!r} uses {min(clash)!r}, which its module declares; rename that input, output or field")
 
 
 def grouped_wrapper(fun: ConcreteFunction, module_types: ModuleTypes) -> list[str]:
@@ -173,7 +198,7 @@ def grouped_wrapper(fun: ConcreteFunction, module_types: ModuleTypes) -> list[st
     # Paths are relative to the member, in ABI order. Anonymous tuples splice into the enclosing level.
     if not isinstance(spec, _Tuple):
       ident = next(ids)
-      return spec.names[0], f"{symbol}_{ident}_t", ["data"], (spec.types, spec.layouts)
+      return spec.names[0], f"{symbol}_{ident}_t", ["data"], _buffer_format(spec.types[0], spec.layouts[0])
     assert spec.struct is not None
     scope = types.child()
     fields, paths, keys = [], [], []
@@ -184,12 +209,12 @@ def grouped_wrapper(fun: ConcreteFunction, module_types: ModuleTypes) -> list[st
       fields.append(f"  {type_name} {field};")
       paths.extend(f"{field}.{suffix}" for suffix in suffixes)
       keys.append((field, format_))
-    key = spec.struct, tuple(keys)
+    format_ = spec.struct, tuple(keys)
+    key = format_, spec.types
     if key not in records:
-      records[key] = name = module_types.names.allocate(f"{symbol}_{spec.struct}_t")
-      types.occupied.add(name)
-      definitions.extend(["", *module_types.typedef(name, key, "typedef struct {", *fields, "}")])
-    return spec.parameter, records[key], paths, key
+      records[key] = name = types.allocate(f"{symbol}_{spec.struct}_t")
+      definitions.extend(["", *module_types.typedef(name, format_, "typedef struct {", *fields, "}")])
+    return spec.parameter, records[key], paths, format_
 
   # Allocate every typedef before a parameter can shadow one later in the signature.
   ids = iter((*in_ids, *out_ids))
@@ -269,7 +294,7 @@ def buffer_structs(fun: ConcreteFunction, layout: WorkspaceLayout, types: Module
       )
       for line in types.typedef(
         f"{symbol}_{ident}_t",
-        ((type_,), (order,)),
+        _buffer_format(type_, order),
         f"typedef struct {{ SCALY_ALIGNAS(16) {leaf_c_type(type_.dtype)} data[{max(1, type_.storage_size)}]; }}",
       )
     ),

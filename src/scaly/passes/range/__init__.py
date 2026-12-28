@@ -27,7 +27,7 @@ from ...ir.range import RangeGraph, RangeNode
 from ...ir.support import Support
 from ...ir.range_spec import spec_expanded, verify_range
 from ...utils.names import NameScope
-from .functions import ExprObserver, LoweringError, _WorkObserver, _function_names, _normalize_function, main_proc, workspace_dtype
+from .functions import ExprObserver, LoweringError, _WorkObserver, _function_names, _normalize_function, main_proc
 from ..program import PassTimer, ProgramObserver, optimize_program
 from ..program.vector import lower_vectors
 from .bufferize import bufferize
@@ -57,7 +57,6 @@ def lower_function(
   """Lower ``fun`` into a verified ``PROGRAM``: every lowered callee ``PROC``, then ``fun``'s main ``PROC`` last.
 
   Several functions share one program, whose ``entries`` attribute names their procedures in the order given.
-  An entry that another one calls is defined before it, like any callee.
   ``observe_range`` sees the stores after each Range IR pass, under the pass's name.
   ``vector_width`` guides scheduling and ``frame_budget`` caps stack storage.
   ``timer`` records the time of each pass and verification over every function lowered.
@@ -65,7 +64,8 @@ def lower_function(
   timer = timer or PassTimer()
   timed = timer.run
   target = ScheduleTarget(vector_width=vector_width)
-  entries, names, symbols, called, residuals = _function_names(tuple(map(as_concrete, fun if isinstance(fun, Sequence) else (fun,))), reserved_names)
+  given = tuple(map(as_concrete, fun if isinstance(fun, Sequence) else (fun,)))
+  entries, names, symbols, residuals = _function_names(given, reserved_names)
   work_names = None if observe_work is None else NameScope(symbols.values())
   procs = []
   lowered: set[str] = set()
@@ -127,7 +127,7 @@ def lower_function(
       graphs=nested,
       normalize=normalize,
     )
-    graph = replace(graph, auto_scalarize=original in called)
+    graph = replace(graph, auto_scalarize=original not in entries)
     local = partial(scope.allocate, "s")
     for name, run in (
       ("rangeify", lambda g: g),
@@ -225,8 +225,8 @@ def lower_function(
     prog.args,
     {
       **prog.attrs,
-      "function_symbols": tuple(symbols.items()),
-      "workspace_dtype": workspace_dtype(*entries),
+      # Not the called copy of an entry, which can then merge with it where the two are equal.
+      "function_symbols": tuple((fn, symbol) for fn, symbol in symbols.items() if fn in entries or fn not in given),
       **({"externs": externs} if externs else {}),
       **({"entries": tuple(symbols[entry] for entry in entries)} if len(entries) > 1 else {}),
     },
@@ -237,4 +237,4 @@ def lower_function(
   return optimize_program(prog, observe, reciprocal=reciprocal, frame_budget=frame_budget, scheduled=scheduled, timer=timer)
 
 
-__all__ = ["LoweringError", "ScheduleTarget", "lower_function", "main_proc", "workspace_dtype"]
+__all__ = ["LoweringError", "ScheduleTarget", "lower_function", "main_proc"]
