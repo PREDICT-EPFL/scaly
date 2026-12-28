@@ -90,10 +90,9 @@ class ScheduleTarget:
     return 2 if self.vector_width == "auto" else self.vector_width
 
 
-GROUP_WIDTH = 4  # neighbouring outputs computed together, and the most lanes one register of a group holds
-LANE_GROUPS = (4 * GROUP_WIDTH, 2 * GROUP_WIDTH, GROUP_WIDTH)
-GROUP_SIZE = LANE_GROUPS[0]  # A register waits for its last addition, so narrow groups take several rows to keep other registers busy meanwhile.
-COPY_PASSES = 4  # Copying an operand for one register costs about as much as three passes save.
+GROUP_WIDTH = 4  # the fewest neighbouring sums that fill a register, whatever the target
+GROUP_REGISTERS = 8  # A register waits for its last addition, so a group keeps others busy meanwhile.
+COPY_PASSES = 4  # the passes over its terms, one per group, that pay for copying an operand
 
 
 def _steps(r: RangeNode) -> int:
@@ -396,20 +395,10 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       and _independent(n, loops[-2])
       and not any(loops[-2] in ranges(limit) for r in (row, *(n.args[2] for n in grouped)) for limit in r.args)
     )
-    swapped = [*loops[:-2], row, loops[-2]] if rows and vectors else []
-    if any(copied(read, n.args[2], swapped, {}) for n in grouped for read in _reads(n.args[1])):
-      loops, rows = swapped, False  # The lanes go outside, so that all rows read one copy.
     return RangeNode(n.op, (dest, position, value, *loops), {**n.attrs, "reduction_schedule": "rows" if rows else "registers"}, dtype=n.dtype)
 
-  def copied(read: RangeNode, k: RangeNode, loops: Sequence[RangeNode], input_strides: dict[RangeNode, int]) -> bool:
-    """Whether lanes read an operand whose entries are apart, in enough passes over the terms ``k`` to pay for a copy without gaps."""
-    at = read.args[1]
-    lanes = [r for r in loops if r.attrs["axis_type"] == AxisType.VECTOR and r in ranges(at)]
-    gaps = [input_strides.get(read.args[0], 0), *(stride(at, r) or 0 for r in (*lanes, *([k] if lanes else [])))]
-    passes = itertools.takewhile(lambda r: r not in ranges(at), reversed(loops))
-    return k in ranges(at) and any(abs(gap) > 1 for gap in gaps) and math.prod(map(_steps, passes)) >= COPY_PASSES * GROUP_WIDTH
-
   def stage_reads(n: RangeNode, input_strides: dict[RangeNode, int]) -> RangeNode:
+    """Copy an operand whose entries are apart into an array without gaps, where lanes read it in enough passes over the terms of a sum."""
     dest, position, body, *loops = n.args
     if target.width == 1 or not loops:
       return n
@@ -421,7 +410,11 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       if not isinstance(domain_of(k), Dense) or length(domain_of(k)) == 1 or k.attrs["axis_type"] == AxisType.VECTOR:
         continue
       for read in _reads(value.args[1]):
-        if copied(read, k, loops, input_strides):
+        at = read.args[1]
+        lanes = [r for r in loops if r.attrs["axis_type"] == AxisType.VECTOR and r in ranges(at)]
+        steps = [input_strides.get(read.args[0], 0), *(stride(at, r) or 0 for r in (*lanes, *([k] if lanes else [])))]
+        outputs = math.prod(_steps(r) for r in itertools.takewhile(lambda r: r not in ranges(at), reversed(loops)))
+        if k in ranges(at) and any(abs(step) > 1 for step in steps) and outputs >= COPY_PASSES * GROUP_REGISTERS:
           staged[read] = RangeNode(read.op, read.args, {**read.attrs, "stage_read": k.attrs["id"]}, dtype=read.dtype)
     return RangeNode(n.op, (dest, position, replace_ranges(body, staged), *loops), n.attrs, dtype=n.dtype) if staged else n
 

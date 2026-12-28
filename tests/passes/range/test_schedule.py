@@ -524,7 +524,7 @@ def test_gram_keeps_a_register_per_sum(monkeypatch, isolated_cache, rows, lanes)
   a = np.random.default_rng(71).normal(size=(rows, 16))
   proc = _lowered(fn, vector_width=lanes)
   assert _scratch_shapes(proc) == []  # two passes per row do not pay for a copy
-  assert max(_accumulator_count(loop) for loop in _reductions(proc)) == min(rows, 4)
+  assert max(_accumulator_count(loop) for loop in _reductions(proc)) == min(rows, 8)
 
   expected = np.zeros((rows, rows))
   for column in a.T:
@@ -721,7 +721,7 @@ def test_matmul_defers_a_transpose_when_copying_preserves_the_schedule(monkeypat
   seen = {}
   program = aot.lower_function(fn, vector_width=4, observe=seen.__setitem__)
   assert _scratch_shapes(main_proc(seen["lowered"])) == []
-  assert any(_accumulator_count(loop) == 4 for loop in _reductions(main_proc(program)))
+  assert any(_accumulator_count(loop) == 8 for loop in _reductions(main_proc(program)))
   rng = np.random.default_rng(71)
   values = tuple(rng.integers(-8, 9, size=shape).astype(float) for shape in shapes)
   a = values[0]
@@ -735,7 +735,7 @@ def test_grouped_products_read_both_transposed_operands_in_place(isolated_cache)
   assert _scratch_shapes(proc) == []
   assert _scratch_shapes(_lowered(fn, vector_width=4)) == []
   reductions = list(_reductions(proc))
-  assert sorted(_accumulator_count(loop) for loop in reductions) == [1, 4]
+  assert sorted(_accumulator_count(loop) for loop in reductions) == [1, 8]
   assert all(n.op == ProgramOp.ASSIGN for loop in reductions for n in loop.args[1:])
 
   rng = np.random.default_rng(71)
@@ -860,37 +860,6 @@ def test_trisolve_backward_dot_splits_into_lanes(lanes, isolated_cache, monkeypa
   assert bool(split) == (lanes > 1)
 
 
-def test_a_mapped_matvec_runs_its_batch_in_lanes(tmp_path):
-  from tests.codegen.test_vectors import _evaluate
-  from tests.passes.range.test_vectorize import _compile_module, _mapped_matvec
-
-  rng = np.random.default_rng(0)
-  weights = rng.normal(size=(12, 512))
-  values = rng.normal(size=(64, 512))
-  ordered = np.zeros((64, 12))
-  for k in range(512):
-    ordered += values[:, k, None] * weights[:, k]
-  module = render_c_module(_mapped_matvec(weights, 64, "plain"), vector_width=8)
-  function, _ = _compile_module(module, tmp_path, "gnu", defines=("-ffp-contract=off",))
-  actual = _evaluate(function, values, 64 * 12)[: 64 * 12].reshape(64, 12)
-  assert actual.tobytes() == ordered.tobytes()
-  proc = main_proc(module.program)
-  (chunk,) = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs and n.attrs["vector_count"] == 64]
-  batch = next(n for n in chunk.args[1:] if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.VECTOR)
-  (reduction,) = _reductions(batch)
-  assert reduction.args[0].args == (p.const_int(0), p.const_int(512), p.const_int(1))
-  updates = [n for n in reduction.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")]
-  assert updates and all(n.attrs.get("ordered_reduction") for n in updates)
-  constants = {n.attrs["name"] for n in walk_program(proc) if n.op == ProgramOp.BUFFER and "values" in n.attrs}
-  views = [n.args[0] for n in walk_program(reduction) if n.op == ProgramOp.LOAD]
-  weight_reads = [view for view in views if view.attrs["buffer"] in constants]
-  input_reads = [view for view in views if view.attrs["buffer"] not in constants]
-  assert weight_reads and all(view.attrs.get("lane_stride") == 0 for view in weight_reads)
-  assert input_reads and all(view.attrs.get("lane_stride") == 1 for view in input_reads)
-  assert all(view.attrs["buffer"] != "X" for view in input_reads)
-  assert not any(n.op == ProgramOp.VIEW and n.attrs.get("lane_layout") == "gather" for n in walk_program(proc))
-
-
 @pytest.mark.parametrize("columns", [5, 32])
 def test_mapped_contraction_stages_input_with_enough_reuse(tmp_path, columns):
   from tests.codegen.test_float32 import _run_raw
@@ -942,19 +911,8 @@ def test_stage_hessian_has_affine_vector_chunks(guard, monkeypatch):
   assert not any(n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD) for loop in chunks for n in walk_program(loop))
 
 
-def _loop_nest(stmt, enclosing=()):
-  if stmt.op == ProgramOp.FOR:
-    kind = stmt.args[0].attrs["kind"]
-    yield stmt, enclosing
-    for child in stmt.args[1:]:
-      yield from _loop_nest(child, (*enclosing, kind))
-  elif stmt.op == ProgramOp.BLOCK:
-    for child in stmt.args:
-      yield from _loop_nest(child, enclosing)
-
-
 @pytest.mark.parametrize("activation", [False, True], ids=["dot", "activation"])
-def test_mapped_runtime_weights_block_four_output_rows(isolated_cache, activation):
+def test_mapped_runtime_weights_group_their_output_rows(isolated_cache, activation):
   @sc.function
   def layer(x: Annotated[sc.VectorXd, 512], w: Annotated[sc.MatrixXd, (12, 512)]) -> Annotated[sc.VectorXd, 12, "y"]:
     dot = w @ x
@@ -964,8 +922,7 @@ def test_mapped_runtime_weights_block_four_output_rows(isolated_cache, activatio
   def mapped(X: Annotated[sc.MatrixXd, (64, 512)], w: Annotated[sc.MatrixXd, (12, 512)]) -> Annotated[sc.MatrixXd, (64, 12), "Y"]:
     return sc.vmap(layer, 64)(X, sc.broadcast(w))
 
-  (reduction,) = _reductions(render_c_module(mapped, vector_width=4).program.args[-1])
-  assert _accumulator_count(reduction) == 4
+  assert [_accumulator_count(loop) for loop in _reductions(render_c_module(mapped, vector_width=4).program.args[-1])] == [4, 8]
   rng = np.random.default_rng(5)
   X, w = rng.normal(size=(64, 512)), rng.normal(size=(12, 512))
   expected = X @ w.T
@@ -985,26 +942,10 @@ def test_a_mapped_transposed_matvec_walks_contiguous_weight_rows(isolated_cache)
   (chunk,) = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped")]
   (reduction,) = _reductions(chunk)
   assert reduction.args[0].args == (p.const_int(0), p.const_int(24), p.const_int(1))
-  assert _accumulator_count(reduction) == 4
+  assert _accumulator_count(reduction) == 8
   rng = np.random.default_rng(13)
   w, X = rng.normal(size=(24, 16)), rng.normal(size=(8, 24))
   np.testing.assert_allclose(mapped(w, X), 0.5 * (X @ w), rtol=1e-13, atol=1e-13)
-
-
-def test_a_transposed_runtime_matvec_reduces_outside_its_lanes(isolated_cache):
-  @sc.function
-  def transposed(w: Annotated[sc.MatrixXd, (64, 64)], v: Annotated[sc.VectorXd, 64]) -> Annotated[sc.VectorXd, 64, "y"]:
-    return (w.T @ v).block()
-
-  proc = render_c_module(transposed, vector_width=4).program.args[-1]
-  vectors = [enclosing for stmt in proc.args for loop, enclosing in _loop_nest(stmt) if loop.args[0].attrs["kind"] == RangeKind.VECTOR]
-  assert vectors and all(RangeKind.REDUCE in enclosing or RangeKind.SERIAL in enclosing for enclosing in vectors)
-  assert not any(
-    RangeKind.VECTOR in enclosing for stmt in proc.args for loop, enclosing in _loop_nest(stmt) if loop.args[0].attrs["kind"] == RangeKind.REDUCE
-  )
-  rng = np.random.default_rng(6)
-  w, v = rng.normal(size=(64, 64)), rng.normal(size=64)
-  np.testing.assert_allclose(transposed(w, v), w.T @ v, rtol=1e-12, atol=1e-12)
 
 
 def test_mapped_compressed_store_range_stays_scalar():

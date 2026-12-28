@@ -14,7 +14,7 @@ from collections import ChainMap, Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import groupby
+from itertools import groupby, pairwise
 
 import numpy as np
 
@@ -52,7 +52,7 @@ from ..program._common import rebuild_program
 from ..program.scheduling import ScalarNameAllocator, remove_trivial_loops, schedule_values
 from .demand import always, choice, test_of
 from .scalarize import enters_loop
-from .schedule import GROUP_SIZE, GROUP_WIDTH, LANE_GROUPS, reduction_groups
+from .schedule import GROUP_REGISTERS, GROUP_WIDTH, reduction_groups
 from .symbolic import (
   WORK_LIMIT,
   ScalarReads,
@@ -479,24 +479,28 @@ class _Bufferize:
     domain = domain_of(r)
     size = length(domain)  # a loop that runs in lanes has no other bound, so the wide groups end where it says
     assert size is not None
-    dynamic = isinstance(domain, Carried) and bool(r.args)
-    stop = self.lower(r.args[0], scopes) if dynamic else p.const_int(size)
-    width = GROUP_WIDTH
-    split = p.mul(p.div(stop, p.const_int(width)), p.const_int(width)) if dynamic else p.const_int(size // width * width)
-    lanes = LANE_GROUPS if r.attrs["axis_type"] == AxisType.VECTOR else ()
-    ends = [0, *(size // group * group for group in lanes)]
-    groups = [(p.const_int(first), p.const_int(last), group) for first, last, group in zip(ends, ends[1:], lanes)]
-    tail = 1 if dynamic else max(1, size % width)
-    for first, last, count in (*groups, (p.const_int(ends[-1]), split, width), (split, stop, tail)):
-      if first is last:
-        continue
-      columns = partial(self.columns, node, first, last, count, count in lanes)
+    vector = r.attrs["axis_type"] == AxisType.VECTOR
+    register, steps = 2, [GROUP_REGISTERS]  # C compilers pair up scalar sums
+    if vector:
+      register = 8 if r.attrs["vector_width"] == 8 else GROUP_WIDTH
+      # Rows fill a group that has registers left. Without them, all the registers left over run together.
+      steps = [*(n * register for n in ((GROUP_REGISTERS, 1) if axis is None else (GROUP_REGISTERS, 4, 2, 1))), GROUP_WIDTH]
+    if isinstance(domain, Carried) and r.args:
+      stop, width = self.lower(r.args[0], scopes), p.const_int(GROUP_WIDTH)  # the outputs left over run one by one
+      split = p.mul(p.div(stop, width), width)
+      groups = [(p.const_int(0), split, GROUP_WIDTH), (split, stop, 1)]
+    else:
+      ends = [*(size // step * step for step in steps), size]
+      groups = [(p.const_int(0), p.const_int(ends[0]), steps[0])] if ends[0] else []
+      groups += [(p.const_int(first), p.const_int(last), last - first) for first, last in pairwise(ends) if first < last]
+    for first, last, count in groups:
+      columns = partial(self.columns, node, first, last, count, min(register, count) if vector and count >= GROUP_WIDTH else 0)
       if axis is None:
         columns([{}], scopes)
         continue
       rows = length(domain_of(axis))
       assert rows is not None
-      together = GROUP_SIZE // count
+      together = GROUP_REGISTERS * min(register, count) // count
       whole = rows // together * together
       for start, end, n in ((0, whole, together), (whole, rows, rows - whole)):
         if start < end:
@@ -514,17 +518,17 @@ class _Bufferize:
     first: ProgramNode,
     last: ProgramNode,
     count: int,
-    lanes: bool,
+    register: int,
     rows: list[dict[RangeNode, ProgramNode]],
     scopes: list[_Scope],
   ) -> None:
-    """Compute ``count`` neighbouring outputs at a time from ``first`` to ``last``, for all of ``rows`` together."""
-    if not lanes:
+    """Compute ``count`` neighbouring outputs at a time from ``first`` to ``last``, for all of ``rows`` together, in registers of ``register`` lanes if any."""
+    if not register:
       self.steps(first, last, count, scopes, lambda at, inner: self.group(node, rows, [_strided_index(at, j) for j in range(count)], inner))
       return
-    # A lone register would run twice where registers have two lanes, so without a known wider target the group takes two.
-    wide = len(rows) * count > GROUP_WIDTH or node.args[-1].attrs["vector_width"] not in ("auto", 2)
-    width = GROUP_WIDTH if wide else GROUP_WIDTH // 2
+    # Registers of four lanes run twice where the target has two. Without a known target, that matters for a lone one.
+    target = node.args[-1].attrs["vector_width"]
+    width = 2 if target == 2 or target == "auto" and len(rows) * count <= GROUP_WIDTH else register
     names = [self.names.allocate("i") for _ in range(count // width)]
     inner = _Scope(scopes[-1].bound, [], scopes[-1].lowered.new_child())
     self.group(node, rows, [p.var(name) for name in names], [*scopes, inner])

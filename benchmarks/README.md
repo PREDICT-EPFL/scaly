@@ -35,6 +35,7 @@ compared.
 | [`npmpc`](problems/npmpc) | MPC of a Furuta pendulum with a neural-process model. `npmpc_decoder` is the same problem over the decoder width | horizon | `hess`, `jac` |
 | [`unbumpercars`](problems/unbumpercars) | A safety filter that keeps cars apart, with a neural model in its pairwise constraints | number of cars | `hess` |
 | [`cholesky`](problems/cholesky.py) | `sc.linalg.cholesky` of a symmetric positive definite matrix, checked against NumPy | matrix size | `factor` |
+| [`product`](problems/product.py) | Dense products `A @ B` and `A @ B.T`, checked against NumPy. The narrow ones multiply 32x128 by four columns, the others `n`x`2n` by `n` columns | columns of the result | `plain`, `transposed`, `narrow`, `narrow_transposed` |
 | [`oscillating_masses`](problems/oscillating_masses.py) | The PIQP solver generated with Scaly, on an oscillating-masses MPC problem, with its sparse, dense and multistage backends, checked against PIQP. `setup` runs before timing and the timed call is `solve` | horizon | `solve` |
 | [`tinympc_safety_filter`](problems/tinympc_safety_filter.py) | The [TinyMPC safety filter](../examples/tinympc/README.md#safety-filter) generated with Scaly, timed on a cold solve, a warm solve away from the box and a warm solve on it, each checked against the NumPy reference | horizon | `solve` |
 

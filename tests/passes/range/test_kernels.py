@@ -68,7 +68,7 @@ def test_a_tile_keeps_a_register_per_row(tmp_path, lanes) -> None:
   """C compilers disagree on how to merge scalar sums, and GCC 13 transposes the operand, so the C states the registers."""
   module = render_c_module(_tile(32), vector_width=lanes)
   (helper,) = [n for n in walk_program(module.program) if "vector_helper" in n.attrs]
-  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 4
+  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == (8 if lanes == 2 else 4)
   assert [loop for loop in _loops(module.program) if loop[0] == RangeKind.REDUCE] == [(RangeKind.REDUCE, 32, 1)]
   assert not _scratch(module.program)
   rng = np.random.default_rng(74)
@@ -142,7 +142,7 @@ def test_a_short_row_runs_in_lanes_before_a_longer_loop() -> None:
   (helper,) = [n for n in walk_program(render_c_module(product, vector_width=4).program) if "vector_helper" in n.attrs]
   loads = {(n.args[0].attrs["buffer"], n.args[0].attrs["lane_stride"]) for n in walk_program(helper) if n.op == ProgramOp.LOAD}
   assert loads == {("A", 0), ("B", 1)}
-  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 4
+  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 8
 
 
 @pytest.mark.parametrize(("lanes", "registers"), [(2, 2), (4, 1), (8, 1), ("auto", 2)])
@@ -239,7 +239,7 @@ def test_a_product_inside_a_norm_is_stored_unless_it_outgrows_its_operands(tmp_p
 
   program = render_c_module(norm, vector_width=4).program
   assert ((24 * 24,) in [n.attrs["shape"] for n in _scratch(program)]) == stored
-  assert {len(_sums(loop)) for loop in _passes(program, terms)} == ({4} if stored else {1})
+  assert {len(_sums(loop)) for loop in _passes(program, terms)} == ({8} if stored else {1})
   A, B = np.random.default_rng(741).normal(size=(24, terms)), np.random.default_rng(742).normal(size=(terms, 24))
   actual = np.empty(1)
   _run_raw(program, tmp_path, [A, B], [actual])
