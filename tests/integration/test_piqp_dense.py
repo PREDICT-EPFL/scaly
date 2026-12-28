@@ -31,7 +31,7 @@ def _dense(problem):
 @pytest.mark.solver("piqp")
 def test_update_follows_piqp():
   problem = _dense(_qp(1))
-  ours = solve(problem, Settings(), DENSE, name="piqp_dense_update")
+  ours = solve(problem, Settings(), DENSE)
   assert ours.status == reference.solve_dense(**problem).status == Status.SOLVED
 
   # A dense matrix may change anywhere, here also where it was zero.
@@ -64,8 +64,8 @@ def test_reads_the_upper_triangle_of_P():
   """PIQP reads ``P``'s upper triangle, so whatever lies below it changes nothing."""
   problem = _dense(_qp(7))
   lower = problem | {"P": np.triu(problem["P"]) + np.tril(np.ones_like(problem["P"]), -1)}
-  ours = solve(problem, Settings(), DENSE, name="piqp_dense_triangle")
-  other = solve(lower, Settings(), DENSE, name="piqp_dense_triangle")
+  ours = solve(problem, Settings(), DENSE)
+  other = solve(lower, Settings(), DENSE)
   assert ours.status == other.status == Status.SOLVED
   np.testing.assert_array_equal(other.result["x"], ours.result["x"])
 
