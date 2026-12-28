@@ -16,7 +16,7 @@ import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from types import EllipsisType
 from typing import TYPE_CHECKING, Any, Generator, Generic, Iterable, Iterator, Literal, Mapping, Protocol, Sequence, overload
 
@@ -56,9 +56,9 @@ if TYPE_CHECKING:
 
 type ExprLike = Expr | ArrayLike
 """An operand: an ``Expr``, or a NumPy or Python value that becomes a constant."""
-type _IndexItem = int | np.integer | slice | EllipsisType | None
+type _IndexItem = int | np.integer | slice | EllipsisType | None | np.ndarray
 type Index = _IndexItem | tuple[_IndexItem, ...]
-"""A static index for ``Expr.__getitem__``: integers, slices, ``...`` and ``None``."""
+"""A static index for ``Expr.__getitem__``: integers, slices, ``...``, ``None``, or a 1D integer/boolean NumPy array."""
 
 
 class ExprOp(StrEnum):
@@ -673,7 +673,14 @@ class Expr(Generic[_Storage]):
     if pattern is not None:
       return pack(Expr.const(value, dtype=dtype, lowering=lowering), pattern)
     if dtype is None:
-      dtype = value.dtype.name if isinstance(value, np.ndarray | np.generic) else dtypes.bool_ if isinstance(value, bool) else dtypes.float64
+      if isinstance(value, np.ndarray | np.generic):
+        dtype = value.dtype.name
+      elif isinstance(value, bool):
+        dtype = dtypes.bool_
+      elif isinstance(value, IntEnum):
+        dtype = dtypes.int32
+      else:
+        dtype = dtypes.float64
     dtype_eff = as_dtype(dtype)
     arr = _asarray(value, dtype=dtype_eff)
     return Expr(ExprOp.CONST, type=TensorType(tuple(arr.shape), dtype=dtype_eff, diff=False), value=arr, lowering=lowering)
@@ -833,7 +840,11 @@ class Expr(Generic[_Storage]):
     return self.transpose()
 
   def __getitem__(self, index: Index) -> Expr:
-    """Select with integers, slices and steps. ``...`` fills remaining axes and ``None`` inserts a singleton axis."""
+    """Select with integers, slices, steps, and 1D integer or boolean NumPy arrays. ``...`` fills remaining axes and ``None`` inserts a singleton axis."""
+    if isinstance(index, np.ndarray) and index.ndim > 0:
+      return _array_getitem(self, (index,))
+    if isinstance(index, tuple) and any(isinstance(item, np.ndarray) and item.ndim > 0 for item in index):
+      return _array_getitem(self, index)
     index = _normalize_index(index, self.shape)
     shape = tuple(np.broadcast_to(np.empty(()), self.shape)[index].shape)
     if any(item is None for item in index):
@@ -1161,8 +1172,8 @@ def _weak_kind(x: ExprLike) -> int:
 
 def _coerce(x: ExprLike, like: Expr | None) -> Expr:
   """``x`` as an operand beside ``like``. A Python value is weak and takes ``like``'s dtype; an
-  ``Expr`` or a NumPy value is strong and keeps its own, which ``elementwise_dtype`` then checks."""
-  if isinstance(x, Expr | np.ndarray | np.generic) or like is None:
+  ``Expr``, ``IntEnum`` or NumPy value is strong and keeps its own, which ``elementwise_dtype`` then checks."""
+  if isinstance(x, Expr | np.ndarray | np.generic | IntEnum) or like is None:
     return as_expr(x)
   dtype = like.type.dtype
   if _weak_kind(x) > _WEAK_KINDS[dtype.numpy().kind]:
@@ -1171,8 +1182,8 @@ def _coerce(x: ExprLike, like: Expr | None) -> Expr:
 
 
 def _operands(*xs: ExprLike) -> tuple[Expr, ...]:
-  """Coerce every operand beside the first ``Expr`` among them, or else the first NumPy value."""
-  strong = [x for x in xs if isinstance(x, Expr | np.ndarray | np.generic)]
+  """Coerce every operand beside the first ``Expr`` among them, or else the first strong value."""
+  strong = [x for x in xs if isinstance(x, Expr | np.ndarray | np.generic | IntEnum)]
   like = next((x for x in strong if isinstance(x, Expr)), as_expr(strong[0]) if strong else None)
   return tuple(_coerce(x, like) for x in xs)
 
@@ -1532,6 +1543,52 @@ def maximum(x: ExprLike, y: ExprLike) -> Expr:
   return binary(ExprOp.MAXIMUM, *_operands(x, y))
 
 
+def _array_getitem(expr: Expr, items: tuple[Any, ...]) -> Expr:
+  """Select along one axis with a 1D integer or boolean NumPy array, combined with ordinary slices."""
+  ellipses = [i for i, item in enumerate(items) if item is Ellipsis]
+  if len(ellipses) > 1:
+    raise IndexError("indexing accepts only one ellipsis")
+  consumed = sum(item is not None and item is not Ellipsis for item in items)
+  if ellipses:
+    pos = ellipses[0]
+    fill = len(expr.shape) - consumed
+    if fill < 0:
+      raise IndexError(f"too many indices for shape {expr.shape}")
+    items = items[:pos] + (slice(None),) * fill + items[pos + 1 :]
+    consumed += fill
+  if consumed > len(expr.shape):
+    raise IndexError(f"too many indices for shape {expr.shape}")
+  items = items + (slice(None),) * (len(expr.shape) - consumed)
+
+  array_positions = [i for i, item in enumerate(items) if isinstance(item, np.ndarray) and item.ndim > 0]
+  if len(array_positions) != 1:
+    raise TypeError("array indexing supports one 1D integer or boolean array index at a time")
+  arr_pos = array_positions[0]
+  arr = items[arr_pos]
+  assert isinstance(arr, np.ndarray)
+  if arr.ndim != 1:
+    raise TypeError(f"array index must be 1D, got shape {arr.shape}")
+
+  src_axis = sum(item is not None for item in items[:arr_pos])
+  axis_size = expr.shape[src_axis]
+  if arr.dtype == np.bool_:
+    if arr.shape != (axis_size,):
+      raise IndexError(f"boolean index has length {arr.shape[0]}, expected {axis_size}")
+    idx = np.flatnonzero(arr).astype(np.int64)
+  elif np.issubdtype(arr.dtype, np.integer):
+    idx = np.asarray(arr, dtype=np.int64)
+    idx = np.where(idx < 0, idx + axis_size, idx)
+    if idx.size and (idx.min() < 0 or idx.max() >= axis_size):
+      raise IndexError(f"index out of bounds for axis {src_axis} with size {axis_size}")
+  else:
+    raise TypeError(f"unsupported index component {arr!r}")
+
+  regular = items[:arr_pos] + (slice(None),) + items[arr_pos + 1 :]
+  sliced = expr[regular]
+  gather_axis = sum(not isinstance(item, int | np.integer) or isinstance(item, bool | np.bool_) for item in regular[:arr_pos])
+  return gather(sliced, Expr.const(idx, dtype=dtypes.int64), axis=gather_axis)
+
+
 def _normalize_index(index: Index, shape: tuple[int, ...]) -> tuple[int | slice | None, ...]:
   if not isinstance(index, tuple):
     index = (index,)
@@ -1864,8 +1921,33 @@ def _arg_extreme(x: ExprLike, kind: str, axis: int | None, keepdims: bool) -> Ex
 
 
 def norm_inf(x: ExprLike) -> Expr:
-  """Maximum absolute value over every entry, propagating NaN. Empty inputs raise ``ValueError``."""
-  return max(as_expr(x).abs())
+  """Maximum absolute value over every entry, propagating NaN. Returns zero for empty inputs."""
+  x = as_expr(x)
+  if x.size == 0:
+    return Expr.const(0.0, dtype=x.type.dtype, lowering=x.lowering)
+  return max(x.abs())
+
+
+def zeros(shape: int | tuple[int, ...], *, dtype: DType | str = dtypes.float64, lowering: Lowering = "auto") -> Expr:
+  """Return a constant tensor of zeros with the given shape and dtype."""
+  dtype_eff = as_dtype(dtype)
+  return Expr.const(np.zeros(as_shape(shape), dtype=dtype_eff.numpy()), dtype=dtype_eff, lowering=lowering)
+
+
+def eye(n: int, m: int | None = None, k: int = 0, *, dtype: DType | str = dtypes.float64, lowering: Lowering = "auto") -> Expr:
+  """Return a 2D constant identity matrix with ones on diagonal ``k`` and zeros elsewhere."""
+  dtype_eff = as_dtype(dtype)
+  return Expr.const(np.eye(n, m, k, dtype=dtype_eff.numpy()), dtype=dtype_eff, lowering=lowering)
+
+
+def clip(x: ExprLike, lo: ExprLike | None = None, hi: ExprLike | None = None) -> Expr:
+  """Clamp ``x`` elementwise to ``[lo, hi]``. Either bound may be ``None``."""
+  out = as_expr(x)
+  if lo is not None:
+    out = maximum(out, lo)
+  if hi is not None:
+    out = minimum(out, hi)
+  return out
 
 
 def norm_1(x: ExprLike) -> Expr:

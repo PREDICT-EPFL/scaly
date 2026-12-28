@@ -190,7 +190,8 @@ def test_public_exports_are_canonical() -> None:
   assert sc.factory.Fwd is Fwd
   assert sc.factory.Adj is Adj
   assert sc.factory.__all__ == ["Jac", "Grad", "Hess", "SpJac", "SpHess", "Fwd", "Adj", "DerivSpec"]
-  assert sc.linalg.__all__ == ["cholesky", "ldl", "lu_factor", "permutation", "solve", "solve_triangular"]
+  assert sc.linalg.__all__ == ["Factorization", "analyze", "cholesky", "ldl", "lu_factor", "permutation", "solve", "solve_triangular"]
+  assert sc.linalg.analyze is __import__("scaly.linalg.analyze", fromlist=["analyze"]).analyze
   assert sc.linalg.ldl is ldl and sc.linalg.lu_factor is lu_factor
   assert sc.linalg.solve is solve and sc.linalg.cholesky is cholesky and sc.linalg.solve_triangular is solve_triangular
   assert sc.linalg.permutation is permutation

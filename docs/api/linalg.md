@@ -15,3 +15,7 @@ the derivatives with examples.
 ::: scaly.linalg.solve_triangular
 
 ::: scaly.linalg.permutation
+
+::: scaly.linalg.analyze
+
+::: scaly.linalg.Factorization

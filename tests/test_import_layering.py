@@ -89,6 +89,7 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.solvers.registry": 5,
   "scaly.solvers.model": 5,
   "scaly.linalg": 5,
+  "scaly.linalg.analyze": 5,
   "scaly.linalg.dense": 5,
   "scaly.linalg.entry": 5,
   "scaly.linalg.sparse": 5,

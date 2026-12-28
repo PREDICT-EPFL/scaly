@@ -124,6 +124,12 @@ from a `Function`.
     options:
       show_source: false
 
+::: scaly.ir.expr.zeros
+
+::: scaly.ir.expr.eye
+
+::: scaly.ir.expr.clip
+
 ::: scaly.ir.expr.matmul
     options:
       show_source: false
