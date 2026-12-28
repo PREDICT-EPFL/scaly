@@ -739,7 +739,7 @@ class Expr(Generic[_Storage]):
 
   def _rebuild(self, args: tuple[Expr, ...], lowering: Lowering) -> Expr:
     rebuilt = Expr(self.op, args, self.type, self.name, self.value, self.attrs, lowering)
-    if self.op == ExprOp.PRINT and rebuilt is not self and (trace := _PRINT_TRACE.get()) is not None and (origins := trace.get(self)):
+    if self.op == ExprOp.PRINT and (trace := _PRINT_TRACE.get()) and (origins := trace.get(self)):
       trace.setdefault(rebuilt, set()).update(origins)
     return rebuilt
 

@@ -561,4 +561,5 @@ def test_solver_oracles_follow_the_module_recipe(monkeypatch: pytest.MonkeyPatch
   assert "-O2" in manifest["libraries"][0]["compile_flags"]
 
   _, builds, _ = jit._render_and_key(as_concrete(solve.function), compiler)
-  assert "-O0" in builds[0].flags
+  optimization_flags = [flag for flag in builds[0].flags if flag.startswith("-O")]
+  assert optimization_flags[-1] == "-O0"
