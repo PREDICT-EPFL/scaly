@@ -33,10 +33,10 @@ names in the tables, and all four run without it. The record `main_2026-12-28` h
 in total and by region, and what else differs between the two records. When each record has one mode
 of piqp_scaly, it compares the two modes. A run of a new version takes about 5 minutes on a quiet PC.
 
-The scripts need Git, CMake, the `aarch64-linux-gnu-` GCC with its C++ compiler and binutils, and an
-SSH host named `rpi0` whose user can run `sudo` without a password. The first run builds PIQP C++
-for the board. The first QOCOGEN solvers take from 2 minutes of CPU time at T = 8 to 31 minutes at
-T = 56.
+The scripts run on Linux. They need Git, CMake, the `aarch64-linux-gnu-` GCC with its C++ compiler
+and binutils, and an SSH host named `rpi0` whose user can run `sudo` without a password. The first
+run builds PIQP C++ for the board. The first QOCOGEN solvers take from 2 minutes of CPU time at T =
+8 to 31 minutes at T = 56.
 
 Generated solvers are kept in `~/scaly-qp-benchmarks/<problem>/<solver>/`, or under
 `SCALY_QP_BENCHMARKS` when it is set: piqp_scaly's in `<label>/T<T>/`, the others in `T<T>-<hash>/`,

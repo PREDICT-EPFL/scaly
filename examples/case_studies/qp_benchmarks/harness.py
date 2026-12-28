@@ -27,6 +27,7 @@ import shlex
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 from collections.abc import Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +50,7 @@ CROSS = "aarch64-linux-gnu-"
 CPU_FLAGS = ["-mcpu=cortex-a53", "-fno-math-errno"]
 CFLAGS = ["-O3", *CPU_FLAGS]
 RUNS = 10
+LINUX_ONLY = "the benchmark runs on Linux"
 
 
 @dataclass(frozen=True, eq=False)
@@ -77,7 +79,8 @@ class Build:
 @contextmanager
 def lock() -> Generator[None]:
   """One benchmark at a time on this computer, as they share the solvers under ``WORK``."""
-  import fcntl  # not on Windows, where the tests import this module
+  assert sys.platform != "win32", LINUX_ONLY
+  import fcntl  # here and not above, as the tests import this module on Windows too
 
   WORK.mkdir(parents=True, exist_ok=True)
   with (WORK / "lock").open("w") as f:
@@ -220,6 +223,7 @@ def compiler() -> str:
 
 def _compile(command: Sequence[str | Path], log: Path) -> float:
   """Run the compiler and return its CPU time."""
+  assert sys.platform != "win32", LINUX_ONLY
   with log.open("w") as f:
     process = subprocess.Popen([str(c) for c in command], stdout=f, stderr=f)
     _, status, usage = os.wait4(process.pid, 0)
@@ -448,6 +452,7 @@ def record_path(problem: str, label: str) -> Path:
 
 
 def new_record(problem: str, label: str, settings: dict[str, Any]) -> dict[str, Any]:
+  assert sys.platform != "win32", LINUX_ONLY
   return {
     "problem": problem,
     "label": label,
