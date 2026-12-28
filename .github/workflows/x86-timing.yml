@@ -17,13 +17,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        machine: [1, 2]
         setting:
           - {name: gcc-4-lanes, cc: gcc, avx512: "0"}
           - {name: clang-4-lanes, cc: clang, avx512: "0"}
-        include:
-          - {machine: 1, setting: {name: clang-8-lanes, cc: clang, avx512: ""}}
-          - {machine: 2, setting: {name: clang-8-lanes, cc: clang, avx512: ""}}
     env:
       SCALY_AVX512: ${{ matrix.setting.avx512 }}
     steps:
@@ -43,8 +40,18 @@ jobs:
         with: {path: previous, ref: baf3bb05d8bd3470fb137ced16b320de9b0e35f5}
       - uses: actions/checkout@v7
         with: {path: final, ref: 093322feca66416fe1865fc1ce0c620cad748f5d}
+      - name: Put back one condition of the last version at a time
+        run: |
+          cp -r final all; cp -r final blocked
+          python3 - <<'PY'
+          from pathlib import Path
+          def put(arm, old, new):
+            f = Path(arm, "src/scaly/passes/range/schedule.py"); s = f.read_text(); assert s.count(old) == 1; f.write_text(s.replace(old, new))
+          put("all", "for a in sums for r in a.args[2:]", 'for a in sums if a.attrs["kind"] != "all" for r in a.args[2:]')
+          put("blocked", "      if axes[-1] not in loops:", "      row = axes[-1]\n      blocked = target.width > 1 and row in loops[-1:] and reads_neighbours(reduction, row) and not reads_neighbours(value, row)\n      if blocked or row not in loops:")
+          PY
       - name: Give the last versions the solver sources of the others, whose names the programs import
-        run: for v in previous final; do rm -r $v/examples; cp -r old/examples $v/examples; done
+        run: for v in previous final all blocked; do rm -r $v/examples; cp -r old/examples $v/examples; done
 
       - uses: astral-sh/setup-uv@v10.2.0
         with:
@@ -67,7 +74,7 @@ jobs:
         run: |
           sudo apt-get update -q && (sudo apt-get install -yq clang-20 || sudo apt-get install -yq clang-19) >/dev/null
           mkdir bin && ln -s "$(command -v clang-20 || command -v clang-19)" bin/clang
-          PATH="$PWD/bin:$PATH" bash bench/x86_timing/run.sh out ${{ matrix.setting.cc }} before=before main=main previous=previous final=final
+          PATH="$PWD/bin:$PATH" bash bench/x86_timing/run.sh out ${{ matrix.setting.cc }} before=before main=main previous=previous final=final all=all blocked=blocked
 
       - uses: actions/upload-artifact@v7
         if: always()
