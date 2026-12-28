@@ -5220,6 +5220,7 @@ tests/passes/range/test_kernels.py::test_a_lone_group_of_four_fills_one_register
 tests/passes/range/test_kernels.py::test_a_lone_group_of_four_fills_one_register_when_the_target_has_four_lanes[4-1]
 tests/passes/range/test_kernels.py::test_a_lone_group_of_four_fills_one_register_when_the_target_has_four_lanes[8-1]
 tests/passes/range/test_kernels.py::test_a_lone_group_of_four_fills_one_register_when_the_target_has_four_lanes[auto-2]
+tests/passes/range/test_kernels.py::test_a_mask_beside_a_copied_operand_is_read_in_place
 tests/passes/range/test_kernels.py::test_a_panel_reads_a_slice_of_a_larger_matrix_in_place
 tests/passes/range/test_kernels.py::test_a_product_inside_a_norm_is_stored_unless_it_outgrows_its_operands[25-True]
 tests/passes/range/test_kernels.py::test_a_product_inside_a_norm_is_stored_unless_it_outgrows_its_operands[3-False]
