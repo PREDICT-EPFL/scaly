@@ -640,15 +640,30 @@ def _vmap_jvp_outputs(
   expr: Expr, outputs: tuple[int, ...], tangents: Sequence[Expr | None], nseed: int, *, pushforward: _Pushforward
 ) -> dict[int, Expr]:
   """Differentiate sibling results together using one seed window and one helper invocation."""
-  seeds = {i: _map_seed_buffer(expr, i, t, nseed) for i, t in enumerate(tangents) if t is not None and not _is_zero_const(t)}
-  if not seeds:
+  active = {i: t for i, t in enumerate(tangents) if t is not None and not _is_zero_const(t)}
+  callee = expr.attrs["callee"]
+  reads = {i: _reads(callee, i) for i in outputs}
+  outputs = tuple(i for i, used in reads.items() if any(used[j] for j in active))
+  if not outputs:
     return {}
+  if len(outputs) == 1:
+    (i,) = outputs
+    selected = tuple(active.get(j) if used else None for j, used in enumerate(reads[i]))
+    return {i: _vmap_jvp_many(_sibling(expr, i), selected, nseed, pushforward=pushforward)}
+  seeds = {}
+  for i, tangent in active.items():
+    seed = _map_seed_buffer(expr, i, tangent, nseed)
+    compact = values(tangent)
+    if compact.op == ExprOp.CONST and compact.support is not None and len(compact.support) < compact.size:
+      # Runtime windows must guard the zeros that constant-seed specialization would fold away.
+      seed = where(cast_expr(seed, dtypes.bool_), seed, zeros_like(seed))
+    seeds[i] = seed
   fn, specs = _runtime_map_helper(expr, outputs, seeds, nseed, pushforward)
   length = expr.attrs["length"]
   results = {}
   position = 0
   for i in outputs:
-    width = expr.attrs["callee"].results[i].type.storage_size
+    width = callee.results[i].type.storage_size
     mapped = _mapped_call(fn, length, specs, position)
     position += 1
     if position < len(fn.outputs) and fn.outputs[position].type.dtype.is_bool:

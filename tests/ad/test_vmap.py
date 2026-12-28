@@ -36,6 +36,41 @@ def test_forward_groups_used_map_outputs_in_one_invocation() -> None:
   assert len({invocation_key(node) for node in helpers}) == 1, [(node.attrs["callee"].name, node.attrs["output"]) for node in helpers]
 
 
+def test_forward_skips_a_mapped_output_with_no_active_direction() -> None:
+  @sc.function
+  def pair(x: sc.Scalar64, p: sc.Scalar64):
+    return x.sin(), p.sqrt()
+
+  @sc.function(bare=True)
+  def pair_jvp(x, p, dx, dp):
+    return x.cos() * dx, sc.where(p > 0, dp / (2 * p.sqrt()), sc.const(np.nan))
+
+  ruled = sc.custom_derivative(pair, jvp=pair_jvp)
+
+  @sc.function
+  def scalar(x: sc.Vector4d, p: sc.Vector4d):
+    a, b = sc.vmap(ruled, 4)(x, p)
+    return a.sum() + b.sum()
+
+  x = np.linspace(0.2, 0.8, 4)
+  np.testing.assert_allclose(sc.forward(scalar, wrt="x")(x, np.zeros(4), np.ones(4)), np.cos(x).sum())
+
+
+def test_forward_mapped_outputs_preserve_structural_zero_seeds() -> None:
+  @sc.function
+  def pair(x: sc.Scalar64):
+    return x.sin(), x.sqrt()
+
+  @sc.function
+  def derivative(x: Annotated[sc.VectorXd, 6]):
+    a, b = sc.vmap(pair, 6)(x)
+    return sc.jvp(a.sum() + b.sum(), x, sc.const([0.0, 1.0, 0.0, 1.0, 0.0, 1.0]))
+
+  x = np.array([0.0, 0.7, 0.0, 1.2, 0.0, 2.8])
+  active = x[1::2]
+  np.testing.assert_allclose(derivative(x), (np.cos(active) + 0.5 / np.sqrt(active)).sum())
+
+
 def test_grad_factory_over_vmap_matches_unrolled_and_finite_difference() -> None:
   from scaly.ad import finite_difference
   from scaly.ir.expr import topo

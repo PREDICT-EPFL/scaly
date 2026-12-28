@@ -2367,6 +2367,9 @@ tests/ad/test_stop_gradient.py::test_stop_gradient_modes_and_sparsity[3-shape2]
 tests/ad/test_stop_gradient.py::test_stop_gradient_primal_c_is_identical[block]
 tests/ad/test_stop_gradient.py::test_stop_gradient_primal_c_is_identical[scalar]
 tests/ad/test_vmap.py::test_forward_and_adjoint_of_vmap_match_unrolled_and_are_dual
+tests/ad/test_vmap.py::test_forward_groups_used_map_outputs_in_one_invocation
+tests/ad/test_vmap.py::test_forward_mapped_outputs_preserve_structural_zero_seeds
+tests/ad/test_vmap.py::test_forward_skips_a_mapped_output_with_no_active_direction
 tests/ad/test_vmap.py::test_grad_factory_over_vmap_matches_unrolled_and_finite_difference
 tests/ad/test_vmap.py::test_mapped_windows_and_broadcast_formals_against_numpy[generic-0-0]
 tests/ad/test_vmap.py::test_mapped_windows_and_broadcast_formals_against_numpy[generic-0-1]
