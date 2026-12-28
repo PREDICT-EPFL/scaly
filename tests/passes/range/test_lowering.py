@@ -210,8 +210,9 @@ def test_normalization_keeps_replacement_hints_local_to_each_result(reverse: boo
   plain = x @ matrix
   hinted = (matrix.T @ x).opaque()
   distinct = (matrix.T @ y).scalar()
-  outputs = [plain, hinted, distinct]
-  names = ["plain", "hinted", "distinct"]
+  cancelled = (-(-plain)).scalar()
+  outputs = [plain, hinted, distinct, cancelled]
+  names = ["plain", "hinted", "distinct", "cancelled"]
   fn = ConcreteFunction._from_exprs(
     "local_hints", [matrix, x, y], outputs[::-1] if reverse else outputs, ["matrix", "x", "y"], names[::-1] if reverse else names
   )
@@ -220,10 +221,14 @@ def test_normalization_keeps_replacement_hints_local_to_each_result(reverse: boo
   lower_function(fn, observe_expr=lambda _name, normalized: observed.append(normalized))
 
   normalized = observed[0].output_map()
-  assert normalized == dict(zip(names, (plain, plain.opaque(), (y @ matrix).scalar()), strict=True))
+  assert normalized["plain"] is plain
+  assert normalized["hinted"] is plain.opaque()
+  assert normalized["distinct"] is (y @ matrix).scalar()
+  assert normalized["cancelled"].lowering == "scalar"
+  assert normalized["cancelled"].args == (plain,)
   a = np.arange(6.0).reshape(3, 2)
   u, v = np.array([1.0, 2.0, 3.0]), np.array([-1.0, 1.0, 2.0])
-  expected = [u @ a, u @ a, v @ a]
+  expected = [u @ a, u @ a, v @ a, u @ a]
   np.testing.assert_array_equal(fn(a, u, v), expected[::-1] if reverse else expected)
 
 

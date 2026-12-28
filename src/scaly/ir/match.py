@@ -208,12 +208,9 @@ def _rewrite_many[Node: _HasOpArgs](
           names = sorted({getattr(p.replacement, "__qualname__", repr(p.replacement)) for p in matcher.candidates(cur.op)})
           raise RuntimeError(f"rewrite exceeded {max_steps} steps at {cur.op} with patterns {names}")
         if isinstance(new, Expr) and lowering != "auto" and new.lowering != lowering:
-          # Across results an interned replacement may come from an unrelated output.
-          # Check the operands before wrapping it to preserve sharing.
-          # A replacement cannot occur below its own operands.
-          reused = new in lowerings and (
-            single or new.op not in (ExprOp.CONST, ExprOp.INPUT) and (new in cur.args or new in toposort(cur.args, done=new.args))
-          )
+          # Batched simplification rules reuse a child or grandchild, or build a new
+          # expression that may intern with an unrelated output.
+          reused = new in lowerings if single else new in cur.args or any(new in arg.args for arg in cur.args)
           new = cast(Node, _apply_lowering(new, lowering, preserve_identity=reused))
         if revisit:
           forward[node] = new

@@ -335,6 +335,7 @@ def _gather_identity(e: Expr) -> bool:
   return indices.size == e.args[0].size and bool(np.array_equal(indices.reshape(-1), np.arange(indices.size)))
 
 
+# Rules that reuse an existing expression return a child or grandchild of the matched node.
 SIMPLIFY_PATTERNS: tuple[Pattern[Expr], ...] = (
   *(Pattern(op, _is_zero, _zero_unary) for op in (ExprOp.MUL, ExprOp.MATMUL)),
   Pattern(None, _all_args_const, _constant_fold),
