@@ -5676,6 +5676,7 @@ tests/passes/range/test_schedule.py::test_large_sum_with_loaded_start[True-auto]
 tests/passes/range/test_schedule.py::test_loaded_bound_carried_loop_does_not_split
 tests/passes/range/test_schedule.py::test_loaded_extrema_have_lanes_and_propagate_nan[max]
 tests/passes/range/test_schedule.py::test_loaded_extrema_have_lanes_and_propagate_nan[min]
+tests/passes/range/test_schedule.py::test_loaded_start_comes_from_a_sum_over_the_shared_loop
 tests/passes/range/test_schedule.py::test_mapped_compressed_store_range_stays_scalar
 tests/passes/range/test_schedule.py::test_mapped_contraction_stages_input_with_enough_reuse[32]
 tests/passes/range/test_schedule.py::test_mapped_contraction_stages_input_with_enough_reuse[5]

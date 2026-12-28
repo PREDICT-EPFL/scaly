@@ -380,6 +380,31 @@ def test_sum_with_loaded_start_reads_an_inner_index(tmp_path):
   np.testing.assert_array_equal(actual, [x[starts[:, None] + np.arange(terms)].sum()])
 
 
+def test_loaded_start_comes_from_a_sum_over_the_shared_loop(tmp_path):
+  from scaly.ir import range as r
+
+  f64, i64 = dtypes.float64, dtypes.int64
+  a, b = r.param("a", 32, f64, "input"), r.param("b", 16, f64, "input")
+  lim, ptr = r.param("lim", 1, i64, "input", entries=(0, 16)), r.param("ptr", 16, i64, "input", entries=(0, 16))
+  out = r.param("out", 1, f64, "output")
+  count_buf, start_buf = r.param("count", 1, f64, "private"), r.param("start", 1, i64, "private")
+  term = r.range_(0, r.Carried(16, trip=True), r.index(lim, 0), axis_type=r.AxisType.REDUCE)
+  zero = r.const(0)
+  attrs = {"kind": "add", "ordered": True, "promoted": 7}
+  count = r.RangeNode(r.RangeOp.REDUCE, (r.const(0.0, f64), r.index(b, term), term), attrs, dtype=f64)
+  slot = r.RangeNode(ProgramOp.CAST, (r.index(r.store(count_buf, zero, count, ()), zero),), dtype=i64)
+  start = r.index(r.store(start_buf, zero, r.index(ptr, slot), ()), zero)
+  total = r.RangeNode(r.RangeOp.REDUCE, (r.const(0.0, f64), r.index(a, start + term), term), attrs, dtype=f64)
+  graph = r.RangeGraph((a, b, lim, ptr), (out,), (r.store(out, zero, total, ()),))
+
+  x, y = np.arange(32.0), np.r_[np.ones(5), np.zeros(11)]
+  starts, terms = np.arange(15, -1, -1, dtype=np.int64), 13
+  expected_start = starts[int(y[:terms].sum())]
+  actual = np.full(1, np.nan)
+  _compile_loaded_start_sum(graph, 4, tmp_path, [x, y, np.array([terms], dtype=np.int64), starts], actual)
+  np.testing.assert_array_equal(actual, [x[expected_start : expected_start + terms].sum()])
+
+
 @pytest.mark.parametrize("terms", [0, 5, 17])
 def test_a_copied_operand_follows_the_loaded_number_of_terms(tmp_path, terms):
   from scaly.ir import range as r
