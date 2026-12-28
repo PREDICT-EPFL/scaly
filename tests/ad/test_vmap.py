@@ -210,6 +210,31 @@ def test_joint_mapped_jacobian_keeps_constant_seeds_inside_the_helper(sparse: bo
   assert all(node.attrs["callee"].input_names == primal.input_names for node in helpers)
 
 
+def test_joint_mapped_sparse_jacobian_restores_inactive_seed_rows_outside_the_helper() -> None:
+  @sc.function
+  def stage(x: sc.Vector2d, u: sc.Vector2d):
+    return (x.sin() + u.exp()).block(), (x * x + u).sum().block()
+
+  @sc.function
+  def rows(z: Annotated[sc.VectorXd, 20]):
+    a, b = sc.vmap(stage, 5)(sc.window(z, 0, 4), sc.window(z, 2, 4))
+    return a.sum(axis=1) + b
+
+  jac = sc.sparse_jacobian(rows)
+  z = np.linspace(-0.5, 0.7, 20)
+  expected = np.zeros((5, 20))
+  for i, row in enumerate(z.reshape(5, 4)):
+    x, u = row[:2], row[2:]
+    expected[i, 4 * i : 4 * i + 4] = np.concatenate((np.cos(x) + 2 * x, np.exp(u) + 1))
+  actual = jac(z)
+  np.testing.assert_allclose(actual if isinstance(actual, np.ndarray) else actual.toarray(), expected)
+
+  primal = as_concrete(stage)
+  helpers = [node for node in as_concrete(jac).nodes if is_map(node) and node.attrs["callee"] is not primal]
+  assert len({invocation_key(node) for node in helpers}) == 1
+  assert all(set(node.attrs["callee"].input_names) == set(primal.input_names) for node in helpers)
+
+
 def test_grad_factory_over_vmap_matches_unrolled_and_finite_difference() -> None:
   from scaly.ad import finite_difference
   from scaly.ir.expr import topo

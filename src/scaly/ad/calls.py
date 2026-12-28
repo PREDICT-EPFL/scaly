@@ -692,10 +692,6 @@ def _periodic_map_helper(
   period, nseed, _ = tiles.shape
   shape = (nseed, *callee.inputs[formal].type.storage_shape)
   phases = [_call_jvp_many_function(callee, outputs, (formal,), nseed, (tile.reshape(shape),), pushforward=pushforward) for tile in tiles]
-  if period == 1:
-    fn, indices, _, active = phases[0]
-    if len(active) == nseed:
-      return fn, [map_window(expr, i) for i in indices]
   key = HelperKey.of(callee, "forward", outputs, (formal,), nseed=nseed, members=tuple(fn for fn, _, _, _ in phases), conditional=True)
   cache = callee._memo.helpers
   if key not in cache:
@@ -829,13 +825,24 @@ def _vmap_jvp_outputs(
   unmasked: dict[int, Expr] = {}
   runtime_groups: list[tuple[dict[int, Expr], Expr | None]] = []
 
-  def add_tangents(indices: tuple[int, ...], fn: ConcreteFunction[Any, Any], specs: list[tuple[Expr, int, int]], guard: Expr | None = None) -> None:
+  def add_tangents(
+    indices: tuple[int, ...],
+    fn: ConcreteFunction[Any, Any],
+    specs: list[tuple[Expr, int, int]],
+    *,
+    guard: Expr | None = None,
+    rows: tuple[int, ...] | None = None,
+  ) -> None:
+    count = nseed if rows is None else len(rows)
     for i, mapped in zip(indices, _mapped_tangents(fn, length, specs, maps), strict=True):
       width = callee.results[i].type.storage_size
       if guard is not None:
-        aligned = move_mask(mapped, lambda t: t.reshape((length, nseed, width)))
+        aligned = move_mask(mapped, lambda t: t.reshape((length, count, width)))
         mapped = where(guard, aligned, zeros_like(aligned))
-      term = move_mask(mapped, lambda t: t.reshape((length, nseed, width)).transpose((1, 0, 2)).reshape((nseed, length * width)))
+      term = move_mask(mapped, lambda t: t.reshape((length, count, width)).transpose((1, 0, 2)).reshape((count, length * width)))
+      if rows is not None and count != nseed:
+        slots = (np.asarray(rows)[:, None] * length * width + np.arange(length * width)).reshape(-1)
+        term = move_mask(term, lambda t: _scatter_zero(t.ravel(), slots, (nseed, length * width)))
       results[i] = _accumulate(results[i], term) if i in results else term
 
   for formal, tangent in active.items():
@@ -852,8 +859,13 @@ def _vmap_jvp_outputs(
         tiles = tiles[:period]
         nonzero = tiles != 0
         if np.any(nonzero.any(axis=2) & ~nonzero.all(axis=2)):
-          fn, specs = _periodic_map_helper(expr, indices, formal, tiles, pushforward)
-          add_tangents(indices, fn, specs)
+          if period == 1:
+            seed = tiles[0].reshape((nseed, *inp.type.storage_shape))
+            fn, args, _, rows = _call_jvp_many_function(callee, indices, (formal,), nseed, (seed,), pushforward=pushforward)
+            add_tangents(indices, fn, [map_window(expr, i) for i in args], rows=rows)
+          else:
+            fn, specs = _periodic_map_helper(expr, indices, formal, tiles, pushforward)
+            add_tangents(indices, fn, specs)
           continue
     local = _local_seed_colors(callee, indices, formal, nseed)
     if local is not None:
@@ -884,7 +896,7 @@ def _vmap_jvp_outputs(
   for seeds, guard in runtime_groups:
     indices = tuple(i for i in outputs if any(reads[i][j] for j in seeds))
     fn, specs = _runtime_map_helper(expr, indices, seeds, nseed, pushforward)
-    add_tangents(indices, fn, specs, guard)
+    add_tangents(indices, fn, specs, guard=guard)
   if len({mapped.attrs["callee"] for mapped in maps}) > 1:
     replacements = _pack_jvp_maps(callee, maps, separate_results=True)
     return dict(zip(results, substitute_many(tuple(results.values()), replacements), strict=True))

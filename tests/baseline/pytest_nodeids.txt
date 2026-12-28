@@ -2384,6 +2384,7 @@ tests/ad/test_vmap.py::test_joint_mapped_forward_specializes_periodic_seed_compo
 tests/ad/test_vmap.py::test_joint_mapped_jacobian_keeps_constant_seeds_inside_the_helper[False]
 tests/ad/test_vmap.py::test_joint_mapped_jacobian_keeps_constant_seeds_inside_the_helper[True]
 tests/ad/test_vmap.py::test_joint_mapped_jacobian_keeps_local_seed_width
+tests/ad/test_vmap.py::test_joint_mapped_sparse_jacobian_restores_inactive_seed_rows_outside_the_helper
 tests/ad/test_vmap.py::test_mapped_windows_and_broadcast_formals_against_numpy[generic-0-0]
 tests/ad/test_vmap.py::test_mapped_windows_and_broadcast_formals_against_numpy[generic-0-1]
 tests/ad/test_vmap.py::test_mapped_windows_and_broadcast_formals_against_numpy[generic-0-4]
