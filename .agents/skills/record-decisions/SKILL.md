@@ -65,6 +65,15 @@ issues the maintainer approved in the checklist. In the main checkout, ask befor
 An issue written here is ready to start. `plan-next` chooses when, and changes its content only if
 the code has moved since.
 
+## Keep the note of an experiment
+
+An experiment in its own worktree often ends with a design note that exists only there, in a
+gitignored directory or uncommitted. Before that thread is settled or snoozed, or its worktree
+removed, either commit the note under `internal/notes/` through a pull request, or post its
+summary on the GitHub issue the experiment served: the question, the answer, the measurements
+that decide it, and what was tried and dropped. A note worth keeping says something a later
+planner would otherwise find out again.
+
 ## Revise a decision
 
 Implemented decisions change through a new issue. A decision that is still only planned already

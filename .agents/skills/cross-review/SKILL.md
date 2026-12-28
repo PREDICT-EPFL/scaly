@@ -1,6 +1,6 @@
 ---
 name: cross-review
-description: Get one independent review of a Scaly change from the model whose role fits it, then confirm the fixes with a short check on the fix alone, or collect a design-panel opinion on a decision that is hard to undo. Use only when a maintainer or another skill asks for it by name, never on your own initiative.
+description: Get one independent review of a Scaly change from the model whose role fits it, then confirm the fixes with a short check on the fix alone, or run one of the optional reviews a maintainer asks for by name (design panel, design-bakeoff, fresh-eyes). Use only when a maintainer or another skill asks for it by name, never on your own initiative.
 ---
 
 # Cross-review
@@ -10,36 +10,42 @@ the first and costs the most.
 
 This skill names roles: **the reviewer for taste**, **the second reviewer for taste**, **the
 reviewer for prose**, **the reviewer for bugs** and **the big-picture reviewer**. Your
-maintainer's private instructions say which model fills each and at which effort. High-risk
-changes are those to the IR, differentiation and code generation.
+maintainer's private instructions say which model fills each and at which effort. A *high-risk*
+change is one to semantics, code generation or differentiation. A compiler refactor that keeps
+the generated C byte-identical is not one, as `AGENTS.md` says.
+
+A reviewer is a fresh agent with none of your history, started with `delegate_task` and
+`role: "review"`. If the model for a role is unavailable, say so and ask. Do not switch to another
+model unasked, except as step 3 allows for a refused bug review.
 
 ## Review a change
 
 1. **Run the checks first.** The [pre-merge command](../../../AGENTS.md#commands) must pass
-   before a reviewer is asked. Reuse that result for the same revision. A review
-   is never spent on lint, formatting or types. Commit and push all code and test changes, and note
-   the head commit: the reviewer reads the committed diff for the change (plus any local review
-   evidence paths the brief names).
+   before a reviewer is asked, and its result is reused for the same revision. A review is never
+   spent on lint, formatting or types. Commit and push everything and note the head commit: the
+   reviewer reads the committed diff, plus any local evidence the brief names.
 2. **Choose the main reviewer by role.** It is never the model that wrote most of the change:
    - anything that needs taste (design, public interface, user-facing behaviour, the shape of
      generated C): the reviewer for taste, or the second one when the first wrote the change
    - prose: the reviewer for prose
    - purely technical changes where only correctness matters: the reviewer for bugs
 
-   A high-risk change adds a second review by the reviewer for bugs, in a fresh task, that only
-   hunts bugs and edge cases. It runs even on code that model wrote, unless it is already the main
-   reviewer. A non-mechanical change in a high-risk area or a multi-issue milestone also adds a
-   [big-picture review](#big-picture-review) by the big-picture reviewer, launched in parallel in
-   its own fresh task (skip it for pure mechanical renames, small bug fixes, documentation,
-   tooling and CI). Set the main reviewer's effort by risk: its default for code, one level higher
-   for high-risk changes, where the reviewer reproduces each finding with a command or a test, and
-   low for documentation, tooling, tracker and CI changes. A one-line change of that kind needs
-   only CI.
+   Its effort is its default for code, one level higher for a high-risk change, where it
+   reproduces each finding with a command or a test, and low for documentation, tooling, tracker
+   and CI changes. A one-line change of that kind needs only CI.
+
+   A high-risk change adds a second review by the reviewer for bugs, in a fresh task, that looks
+   only for wrong results and edge cases. It runs even on code that model wrote, unless it is
+   already the main reviewer. A high-risk change, or any change that is not mechanical in a
+   milestone of several issues, also adds a [big-picture review](#big-picture-review), in
+   parallel and in its own fresh task. Skip that one for small bug fixes, documentation, tooling
+   and CI.
 3. **Write the brief:**
    - the issue: its goal and its examples with their **Pin** and **Leave free** lists, and where
      the decided design lives
-   - the diff to read, `git diff origin/main...HEAD`. For a large change, the parts of the change
-     and the files of each, so that it can be read part by part.
+   - the diff to read, `git diff origin/main...HEAD`, and for a large change its parts with the
+     files of each
+   - *Decisions* and *Left out* from the draft description
    - the questions to answer:
      1. Does the code meet every Pin item, and does a test assert it? Nothing under Leave free is
         a finding.
@@ -52,105 +58,111 @@ changes are those to the IR, differentiation and code generation.
         function more general than its callers need, an internal check another one already
         guarantees? Boundary validation, IR invariants and verifier checks stay. Say "none" when
         there is nothing.
-     7. For compiler changes, does the pipeline stay one-way: does each fact or decision have one
-        owner that later stages consume instead of rediscovering stage structure, demand,
-        invariants or other analysis? Cohesion matters more than line count.
-
-     Include *Decisions* and *Left out* from the draft description in the brief.
+     7. For compiler changes: does each fact or decision have one owner that later stages consume
+        instead of working it out again, and does any pass recognize a node by its shape?
+        Cohesion matters more than line count.
+     8. For a mechanical migration: does the change serve each caller, or does it merely
+        type-check?
    - the standards: `AGENTS.md`, `docs/dev/conventions.md` and `docs/dev/codebase.md`, and
      `.agents/skills/write-docs/brief.md` for prose
-   - for a mechanical migration, whether the change serves each caller and does not merely
-     type-check
    - "Do not edit files. Do not comment on the pull request or the issue. Do not report lint,
      formatting or type issues."
    - the output: each finding marked "act on" or "note", with a reproduction or a file and line
      and a reason, then one verdict line, "approve" or "changes needed"
+
+   **Word the brief for the reviewer for bugs neutrally.** Ask for "differential correctness
+   verification" and for "counterexamples", meaning inputs on which the result differs from NumPy
+   or from an unrolled reference. Leave out "attack", "hunt", "fuzzer", "exploit" and "sanitize",
+   which have made a provider's safety filter refuse the review. If the filter refuses anyway,
+   start the same brief on the fallback your maintainer's private instructions name for this
+   role, without asking, and say so on the review line.
 4. **Fix** every "act on" finding, and the notes that are cheap.
-5. **Confirm with a delta check, not a new review.** A new task for the same reviewer model, at
-   low effort, receives the findings, the responses and `git diff <reviewed commit>..HEAD` only. It
-   answers whether each finding is resolved and whether the fix broke anything next to it. It does
-   not look for new problems elsewhere.
-6. **Stop there.** If the delta check still finds something to act on, fix it and list it as an
+5. **Confirm each fix with a delta check, not a new review.** Only a reviewer whose finding led
+   to a change gets one. A new task for that reviewer's model, at low effort, receives its own
+   findings, the responses and `git diff <reviewed commit>..HEAD`, and nothing else. It answers
+   whether each of its findings is resolved and whether the fix broke anything next to it, and
+   does not look for new problems elsewhere. A reviewer that approved, or whose findings changed
+   nothing, is not asked again. The delta check is a new `delegate_task`, never a message to the
+   earlier child thread.
+6. **Stop there.** If a delta check still finds something to act on, fix it and list it as an
    open point in the pull request description. Do not start a third round. A change that needs
    one rests on an unclear decision, and the maintainer should see that.
 
 ## Big-picture review
 
 The taste and bug reviewers check the change inside the issue's frame. The big-picture reviewer
-steps outside it to catch design mismatches, cross-issue boundary drift, benchmark overfits,
-misattributed *Left out* diagnoses and whole-subsystem complexity growth.
+steps outside it to catch design mismatches, drift across issue boundaries, rules fitted to one
+benchmark, misattributed *Left out* diagnoses and growth in the complexity of a whole subsystem.
 
-1. **Give entry points, not a curated issue list.** Put only these pointers in the brief so the
-   implementer's own blind spots do not filter what the reviewer sees:
-   - the issue number and its milestone name
-   - the diff, `git diff origin/main...HEAD`, and the draft description (*Decisions*, *Left out* with claimed
-     owners and reasons, and any follow-up issues it intends to file)
-   - the active design document path and paths to any local measurements, emitted C or
-     snapshot audits under `benchmarks/results/<topic>_<date>/` or
-     `internal/scratch/<topic>_<date>/`
-2. **Require self-discovery and ground-truth checks.** Tell the reviewer to:
-   - read the active design document and `internal/notes/core_compiler_roadmap.md` directly
-   - query the tracker itself (via `inspect-issues` / `gh` / `read_issue`, respecting the API
-     rate-limit note) for all open and recently closed issues in the same milestone, plus any
-     `blockedBy` / `blocking` or cross-milestone issues named in the design doc or roadmap
-   - inspect the emitted C, measurements and subsystem structure directly (from the brief's local
-     paths or regenerated from the branch), verifying diagnoses against ground truth rather than
-     taking the PR summary at face value
-3. **Questions to answer:**
-   1. **Domain fit vs. borrowed abstractions:** Are borrowed ideas adapted cleanly to Scaly's
-      workload (CPU C, cache-resident small and medium blocks, nested horizon graphs, multistage
-      Hessians), or are foreign assumptions leaking in — or load-bearing parts missing?
-   2. **General rules vs. overfits:** Are any heuristics, thresholds, branches or test Pins tuned
-      to one benchmark or a stale hardware assumption instead of a general principle?
-   3. **Cross-issue boundaries:** Is this change bandaging something that belongs upstream, or
-      pulling in policy that belongs to a later issue? Are the *Left out* items, their claimed
-      owners and any proposed follow-up issues accurately scoped?
-   4. **One-way pipeline:** Does each fact or decision have one owner so later stages consume it
-      instead of rediscovering stage structure, demand, invariants or other analysis?
-   5. **Ground-truth check on diagnoses and measurements:** Do the PR's claims, benchmark
-      explanations and *Left out* root causes match the actual emitted C and raw numbers?
-   6. **Whole-subsystem cohesion and complexity:** Looking across the whole package, is the
-      conceptual surface staying cohesive and lean relative to the design target? Cohesion matters
-      more than line count.
-   7. **Design and Pin challenge:** Did implementing this expose a flaw in the decided design or
-      an issue's Pin list that should be revised before the next issue starts?
-4. **Scope and output:**
-   - "Do not edit files. Do not comment on the pull request or the issue. Do not review code
-     style, lint, types, test hygiene or local edge-case bugs — other reviewers cover those.
-     Return at most 5 structural findings, each backed by concrete code, emitted C or measurement
-     evidence (or `aligned` when there are none)."
-   - Tag every finding with one action, and end with the highest-severity verdict (`aligned`,
-     `fix-here`, `update-downstream` or `escalate`):
-     - **`fix-here`** — in-scope removal of an overfit, hack or unnecessary complexity, or a
-       corrected *Left out* diagnosis or owner. Fix before marking the pull request ready.
-     - **`update-downstream`** — fine to merge as-is, but downstream issues, design notes or Pins
-       should be adjusted before the next issue starts. Record under *Review* in the pull request
-       description for the maintainer.
-     - **`escalate`** — merging would lock in a broken abstraction, wrong pass boundary or
-       misleading baseline. Keep the pull request in draft and surface the evidence to the
-       maintainer; do not start an autonomous redesign loop.
-5. **No delta check by default.** Only run a single short delta check if `fix-here` findings led
-   to structural code changes, and stop after it.
+Its brief gives entry points and no curated list, so that the implementer's blind spots do not
+filter what the reviewer sees:
 
-## Collect a design panel
+- the issue number and its milestone name
+- the diff, `git diff origin/main...HEAD`, and the draft description (*Decisions*, *Left out* with
+  claimed owners and reasons, and any follow-up issues it intends to file)
+- the active design document, and the paths of local measurements, emitted C or snapshot audits
+  under `benchmarks/results/<topic>_<date>/` or `internal/scratch/<topic>_<date>/`
 
-For a decision that is hard to undo, send the same brief to the reviewer for taste, the reviewer
-for bugs and the big-picture reviewer, and to the second reviewer for taste for the hardest
-decisions. Ask each for a recommendation and its main risks. Sort the findings into act on,
-consider, noted and dismissed, and say where the models agree. Keep the brief and the model memos
-in gitignored `internal/scratch/<topic>_<date>/` (never only in `/tmp`), and record the synthesis
-in the issue or pull request. Commit a tracked note under `internal/notes/` only when the outcome
-is a durable design document not covered by `core_compiler_roadmap.md`.
+It tells the reviewer to read the design document and `internal/notes/core_compiler_roadmap.md`
+directly, to query the tracker itself for the open and recently closed issues of the milestone
+and the issues those documents name (within the shared API allowance), and to inspect the
+emitted C, the measurements and the subsystem's structure instead of taking the description at
+its word. The questions:
 
-## Launch
+1. **Domain fit.** Are borrowed ideas adapted to Scaly's workload (CPU C, small and medium blocks
+   that fit in cache, nested horizon graphs, multistage Hessians), or do foreign assumptions leak
+   in, or are load-bearing parts missing?
+2. **General rules.** Is any heuristic, threshold, branch or test Pin tuned to one benchmark or
+   to a stale hardware assumption, where a general step should do the work?
+3. **Issue boundaries.** Does the change bandage something that belongs upstream, or pull in
+   policy that belongs to a later issue? Are the *Left out* items, their owners and the proposed
+   follow-ups scoped accurately?
+4. **One-way pipeline.** Does each fact or decision have one owner that later stages consume?
+5. **Ground truth.** Do the claims, the benchmark explanations and the *Left out* root causes
+   match the emitted C and the raw numbers?
+6. **The whole subsystem.** Across the package, does the conceptual surface stay cohesive and lean
+   relative to the design target? Cohesion matters more than line count.
+7. **The design and the Pins.** Did the work expose a flaw in the decided design or in an issue's
+   Pin list that should be revised before the next issue starts?
 
-A reviewer is a fresh agent that has none of your history. Call `orchestrator_capabilities` once
-per thread to find the provider and model for the role, and start the reviewer with
-`delegate_task`, `role: "review"`, in async mode. Follow the task's `next`
-and do not poll it. Use a new `delegate_task` and a new `clientRequestId` for the delta check,
-carrying the brief, the findings and the responses. Do not send it to the earlier child thread.
+Scope and output: "Do not edit files. Do not comment on the pull request or the issue. Do not
+review code style, lint, types, test hygiene or local edge cases, which other reviewers cover.
+Return at most 5 structural findings, each backed by code, emitted C or a measurement, or
+`aligned` when there are none." Each finding carries one tag, and the most severe one is the
+verdict:
 
-If the model for a role is unavailable, say so and ask. Do not switch to another model unasked.
+- **`fix-here`**: an overfit, a hack or unneeded complexity to remove within the issue, or a
+  *Left out* diagnosis or owner to correct. Fix before marking the pull request ready.
+- **`update-downstream`**: fine to merge, but downstream issues, design notes or Pins should
+  change before the next issue starts. Record it under *Review* in the description.
+- **`escalate`**: merging would lock in a broken abstraction, a wrong pass boundary or a
+  misleading baseline. Keep the pull request in draft and bring the evidence to the maintainer.
+  Do not start a redesign on your own.
+
+It gets a delta check only when a `fix-here` finding led to a structural change of the code.
+
+## Optional reviews
+
+Each runs only when a maintainer asks for it by name. Keep briefs and memos in gitignored
+`internal/scratch/<topic>_<date>/`, never only in `/tmp`, and record the synthesis in the issue or
+pull request. Commit a note under `internal/notes/` only when the outcome is a durable design
+document that `core_compiler_roadmap.md` does not cover.
+
+- **Design panel.** For a decision that is hard to undo, send the same brief to the reviewer for
+  taste, the reviewer for bugs and the big-picture reviewer, and to the second reviewer for taste
+  for the hardest decisions. Ask each for a recommendation and its main risks. Sort the findings
+  into act on, consider, noted and dismissed, and say where the models agree.
+- **`design-bakeoff`.** For an architecture question with several plausible answers. Two or three
+  architects on different models each get the same question, the same evidence and a worktree,
+  and each builds a small working slice of its own design with a measurement the others can
+  check. Then each criticises the other proposals. Nobody reviews its own design, and the thread
+  that asked proposes none. Report where they agree, what each withdrew and what each critique
+  found, and let the maintainer choose. The slices are evidence and are never merged.
+- **`fresh-eyes`.** For a compiler branch built from several parts, before its review. One
+  reviewer for taste gets the diff, the standards and the mantra of `AGENTS.md`, and nothing
+  else: no issue, no description, no decisions, no history. It answers one question: what here
+  could be deleted, merged, or replaced by a general step that already exists? Its findings are
+  "act on" or "note" like any other.
 
 ## Record
 
@@ -161,12 +173,11 @@ description, naming every reviewer that ran:
 Reviewed by <model> (<effort>) at <commit>; fixes confirmed at <commit>. Open: <point> | none.
 ```
 
-When a big-picture review ran, include it on that line (with its verdict: `aligned`, `fix-here`,
-`update-downstream` or `escalate`) and list any `update-downstream` or `escalate` items right
-underneath under *Review*.
+A big-picture review appears on that line with its verdict, and its `update-downstream` or
+`escalate` items are listed right underneath under *Review*.
 
-Report the findings and how you handled each one to the caller. If a reviewer failed,
-timed out, was cut short or hit a usage limit, mark it missing on the review line and tell
-the caller. Retry a missing review once. If it is still missing, the
-pull request may be marked ready only with that stated first under *Review* in its description,
-and the maintainer decides whether to merge without it.
+Report the findings and how you handled each one to the caller. If a reviewer failed, timed out,
+was cut short or hit a usage limit, mark it missing on the review line and tell the caller. Retry
+a missing review once. If it is still missing, the pull request may be marked ready only with
+that stated first under *Review* in its description, and the maintainer decides whether to merge
+without it.

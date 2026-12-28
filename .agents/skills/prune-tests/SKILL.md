@@ -39,7 +39,7 @@ its examples must be kept.
    rejected, report it as open and stop.
 4. **Verify.** Run the scoped tests again. Apart from the deleted tests, the results must match the
    baseline, with no new import or collection errors. Regenerate the node-ID baseline with the
-   recipe in `docs/dev/contributing.md`.
+   recipe in `docs/dev/contributing.md`, exactly as written and never with `2>&1`.
 5. **Act on `MUST KILL`.** Check that the flagged code has no callers outside tests, then delete it
    and its tests. If it is out of scope or still has callers, report it as open. Report `REWRITE`
    and `SUGGEST` flags as open work. Write new tests only when the caller asked for it.
