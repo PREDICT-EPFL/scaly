@@ -576,10 +576,12 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
       # Sums that share a loop run in lanes together or not at all.
       loops = dict.fromkeys(r for n in reductions for r in n.args[2:] if r.attrs["axis_type"] == AxisType.REDUCE)
       selected |= {r for r in loops if all(splits(n, r) for n in reductions if r in n.args[2:])}
+    binders = Counter(r for n in reductions for r in n.args[2:])
     offsets: dict[RangeNode, RangeNode] = {}
     for n in (r for r in reductions if r.attrs.get("promoted")):
       for r in n.args[2:]:
-        if r not in selected or not isinstance(domain_of(r), Carried) or not r.args:
+        # Another binder may lack the origin's scope or supply the origin itself, creating a cycle.
+        if r not in selected or binders[r] != 1 or not isinstance(domain_of(r), Carried) or not r.args:
           continue
         for read in local(n.args[1]):
           if read.op != RangeOp.INDEX:
@@ -590,7 +592,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           terms, offset = linear(position)
           if terms.get(r) == 1 and not any(r in ranges(t) for t in terms if t is not r):
             origin = simplify(combine({t: c for t, c in terms.items() if t is not r}, offset))
-            if origin.op == RangeOp.INDEX:
+            if origin.op == RangeOp.INDEX and ranges(origin) <= ranges(n):
               offsets[r] = origin
               break
     rewritten: dict[RangeNode, RangeNode] = {}
