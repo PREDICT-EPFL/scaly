@@ -83,9 +83,15 @@ def test_block_info_is_piqps(problem):
 
 
 def _blocks_against_numpy(name, P, A, G, seed=0, kkt_class=MultistageKKT):
-  """The factorization, ``solve`` and the three products by stages against NumPy on the condensed matrix ``Psi`` of random values on the pattern of ``P``, ``A`` and ``G``."""
+  """The factorization, ``solve`` and the three products by stages against NumPy on the condensed matrix ``Psi`` of random values on the pattern of ``P``, ``A`` and ``G``.
+
+  The factor is compared entry by entry: each stage's panel against ``Psi``'s Cholesky factor.
+  """
   delta = 0.7
   patterns = _patterns(P, A, G)
+  structure = _kkt_of(P, A, G, kkt_class)
+  loops, block_info = structure.stage_kernels.loops, structure.block_info
+  has_corner = block_info[-1].diag_size > 0
   pU, pA, pG = patterns
   n, p, m = pU.shape[0], pA.shape[1], pG.shape[1]
   rng = np.random.default_rng(seed)
@@ -102,18 +108,22 @@ def _blocks_against_numpy(name, P, A, G, seed=0, kkt_class=MultistageKKT):
     Annotated[sc.Expr[np.ndarray], (p,), "ry"],
     Annotated[sc.Expr[np.ndarray], (m,), "rz"],
   )
+  factor_names = ("panels", *(("L_N",) if has_corner else ()))
   outputs = sc.Tup.of(
     sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], k] for k in ("ok", "lx", "ly", "lz"))),
     sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], k] for k in ("Px", "Ax", "ATy", "Gx", "GTz"))),
+    sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], k] for k in factor_names)),
   )
 
   def blocks_body(vP, vA, vG, x_reg, z_reg, rx, ry, rz):
     data = _data(patterns, (vP, vA, vG))
     kkt = kkt_class(data)
     ok = kkt.update_scalings_and_factor(data, sc.const(delta), x_reg, z_reg)
+    panels = sc.concat([panel.reshape((panel.shape[0] * panel.shape[1],)) for panel in kkt.kkt_fac.D], axis=0)
+    factor = (panels, *((kkt.kkt_fac.D_corner,) if has_corner else ()))
     Ax, ATy = kkt.eval_A_xn_and_AT_xt(data, -1.5, 0.7, rx, ry)
     Gx, GTz = kkt.eval_G_xn_and_GT_xt(data, 1.3, -2.0, rx, rz)
-    return (ok, *kkt.solve(data, rx, ry, rz)), (kkt.eval_P_x(data, -0.8, rx), Ax, ATy, Gx, GTz)
+    return (ok, *kkt.solve(data, rx, ry, rz)), (kkt.eval_P_x(data, -0.8, rx), Ax, ATy, Gx, GTz), factor
 
   blocks = sc.Function.build(
     blocks_body,
@@ -127,10 +137,20 @@ def _blocks_against_numpy(name, P, A, G, seed=0, kkt_class=MultistageKKT):
     name=f"multistage_blocks_{name}",
   )
 
-  (ok, lx, ly, lz), products = blocks(vP, vA, vG, x_reg, z_reg, rx, ry, rz)
+  (ok, lx, ly, lz), products, factor = blocks(vP, vA, vG, x_reg, z_reg, rx, ry, rz)
   AT, GT = _dense(pA, vA), _dense(pG, vG)
   z_inv = 1 / z_reg
   Psi = P_full + AT @ AT.T / delta + GT @ np.diag(z_inv) @ GT.T + np.diag(x_reg)
+  L = np.linalg.cholesky(Psi)
+  panels = np.asarray(factor[0])
+  for stages, kernel in loops:
+    expected = np.concatenate([_panel_of(L, kernel, block_info, i) for i in stages])
+    ours, panels = panels[: len(expected)], panels[len(expected) :]
+    np.testing.assert_allclose(ours, expected, rtol=1e-10, atol=1e-12, err_msg=f"panels of {kernel.name} on stages {stages}")
+  assert len(panels) == 0
+  if has_corner:
+    corner = block_info[-1].start
+    np.testing.assert_allclose(np.tril(np.asarray(factor[-1])), L[corner:, corner:], rtol=1e-10, atol=1e-12, err_msg="L_N")
   ex = np.linalg.solve(Psi, rx + GT @ (z_inv * rz) + AT @ ry / delta)
   expected = (ex, (AT.T @ ex - ry) / delta, (GT.T @ ex - rz) * z_inv)
   assert bool(ok)
@@ -139,6 +159,22 @@ def _blocks_against_numpy(name, P, A, G, seed=0, kkt_class=MultistageKKT):
   expected = (-0.8 * P_full @ rx, -1.5 * AT.T @ rx, 0.7 * AT @ ry, 1.3 * GT.T @ rx, -2.0 * GT @ rz)
   for label, ours, theirs in zip(("Px", "Ax", "ATy", "Gx", "GTz"), products, expected, strict=True):
     np.testing.assert_allclose(np.asarray(ours), theirs, rtol=0, atol=1e-12, err_msg=label)
+
+
+def _panel_of(L, kernel, block_info, i):
+  """Stage ``i``'s panel read out of the Cholesky factor ``L`` of the whole matrix: column by column, the pivot's reciprocal, the rest of ``L_i``'s column, then ``C_i``'s and ``F_i``'s."""
+  d, o, a = kernel.d, kernel.o, kernel.a
+  start = block_info[i].start
+  rows = [*range(start, start + d)]
+  if kernel.has_B:
+    rows += range(block_info[i + 1].start, block_info[i + 1].start + o)
+  if kernel.has_E:
+    rows += range(block_info[-1].start, block_info[-1].start + a)
+  panel = []
+  for j in range(d):
+    panel += [1 / L[start + j, start + j], *L[rows[j + 1 :], start + j]]
+  assert len(panel) == kernel.panel_size
+  return np.array(panel)
 
 
 BLOCK_PROBLEMS = {
@@ -240,6 +276,51 @@ def test_products_keep_their_pattern_beside_a_dense_block():
     A[i, [6 * i, *range(6 * i + 6, 6 * i + 10)]] = 1.0
   kkt = _kkt_of(sparse.csc_array(q.P + A.T @ A), A, q.G, SparseDataMultistageKKT)
   assert kkt.AtA.D[1].type.pattern.nnz == 10
+
+
+def _paths(kernel):
+  """The branches of the kernel's code: with ``B`` or not, with ``E`` or not, one loop or one procedure several loops call."""
+  return {("B" if kernel.has_B else "no B", "E" if kernel.has_E else "no E"), "shared" if len(kernel.stages) > 1 else "one loop"}
+
+
+def test_the_block_problems_reach_every_kernel_path():
+  """`test_blocks_follow_numpy` compares a kernel of each path against NumPy."""
+  reached = set().union(*(_paths(k) for f in BLOCK_PROBLEMS.values() for k in _kkt_of(*f()).stage_kernels.kernels))
+  assert reached == {(b, e) for b in ("B", "no B") for e in ("E", "no E")} | {"shared", "one loop"}
+
+
+SIZED_PROBLEMS = {
+  **{f"masses_{M}": (lambda M=M: (lambda q: (q.P, q.A, q.G))(oscillating_masses(10, masses=M))) for M in (1, 3, 4)},
+  "masses_2_horizon_116": lambda: (lambda q: (q.P, q.A, q.G))(oscillating_masses(116)),
+  "chain_mass_3": lambda: _chain_mass(3, 15),
+  "mpc_wide_arrow": lambda: (lambda q: (q.P, q.A, q.G))(mpc_qp(8, 6, 3, 6, seed=1)),
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", SIZED_PROBLEMS)
+def test_blocks_follow_numpy_at_every_size(name):
+  """The blocks against NumPy at larger stages, a wider arrow and the long horizon."""
+  _blocks_against_numpy(name, *SIZED_PROBLEMS[name]())
+
+
+@pytest.mark.slow
+def test_stage_kernels_are_the_same_at_every_horizon(tmp_path):
+  """Oscillating masses at horizons 10 and 116: each loop of a kernel over its stages, the factorization and the two substitutions, has the same C."""
+  import re
+
+  from scaly.codegen import write_module
+
+  bodies = {}
+  for T in (10, 116):
+    solver = build_solver(_qp_dict(oscillating_masses(T)), Settings(), MULTISTAGE_DENSE_BLOCKS, f"masses_T{T}")
+    write_module(solver.solve, tmp_path)
+    # the backward loop counts down from the last of the T - 1 stages
+    text = (tmp_path / f"masses_T{T}_solve.c").read_text().replace(f"< {T - 1};", "< STAGES;").replace(f"({T - 1} - 1)", "(STAGES - 1)")
+    loops = re.finditer(r"^( *)for \(long long (i_loop\w*) = 0; \2 < STAGES; \+\+\2\) \{\n", text, flags=re.MULTILINE)
+    bodies[T] = [text[loop.end() : text.index(f"\n{loop[1]}}}\n", loop.end())] for loop in loops]
+  assert len(bodies[10]) == 3
+  assert bodies[10] == bodies[116]
 
 
 def test_an_empty_row_of_G_is_an_empty_block():

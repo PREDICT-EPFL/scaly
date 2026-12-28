@@ -16,7 +16,7 @@ from ..sparse.utils import rows_cols
 from ..utils import Outlined, const_bool, index, with_values, zeros
 from .block_structure import BlockInfo, BlockKKT, BlockLayout, BlockMat, BlockPattern, BlockVec, Placement
 from .multistage_kkt import extract_arrow_structure
-from .stage_kernels import StageKernels
+from .stage_kernels import StageKernel, StageKernels
 from .utils import (
   add_blocks,
   block_of,
@@ -82,7 +82,8 @@ class MultistageKKT(KKT):
   AtA: BlockKKT
   GtG: BlockKKT
   # PIQP's kkt_fac: the blocks of P + 1/delta * AT A + GT W^-1 G + diag(x_reg), which the
-  # factorization overwrites with its Cholesky factor
+  # factorization overwrites with its Cholesky factor. Factored, each kernel range's D holds its
+  # stages' panels (`StageKernel.factor`), B and E are none and the corner is L_N.
   kkt_fac: BlockKKT
 
   # The solver's loops, branches and generated functions pass values as named fields, one sc.Expr
@@ -487,14 +488,11 @@ class MultistageKKT(KKT):
     return BlockPattern(tuple(D), tuple(B), tuple(E))
 
   def factor_zeros(self) -> BlockKKT:
-    """``kkt_fac`` before its first assembly: for each range of stages of a kernel, zero blocks of the kernel's shapes."""
+    """``kkt_fac`` before its first factorization, in the factor's shapes: for each range of stages of a kernel, zero panels."""
     a = self.factor_layout.arrow_width
-    D, B, E = [], [], []
-    for stages, kernel in self.stage_kernels.loops:
-      D.append(stacked_zeros(stages, kernel.d, kernel.d))
-      B.append(stacked_zeros(stages, kernel.o, kernel.d) if kernel.has_B else None)
-      E.append(stacked_zeros(stages, a, kernel.d) if kernel.has_E else None)
-    return BlockKKT(tuple(D), tuple(B), tuple(E), sc.const(np.zeros((a, a))) if a > 0 else None)
+    loops = self.stage_kernels.loops
+    D = tuple(stacked_zeros(stages, kernel.panel_size) for stages, kernel in loops)
+    return BlockKKT(D, (None,) * len(loops), (None,) * len(loops), sc.const(np.zeros((a, a))) if a > 0 else None)
 
   def assemble_kkt_factor(self, x_reg: sc.Expr) -> None:
     """PIQP's ``construct_kkt_fac<false>``: ``kkt_fac`` filled with the lower triangle of ``P + 1/delta * AT A + GT W^-1 G + diag(x_reg)``.
@@ -641,7 +639,8 @@ class MultistageKKT(KKT):
     Each kernel range is one ``sc.scan`` calling its kernel's ``factor`` step once per stage
     (`StageKernel.factor` gives the recurrence). What the previous range sends to its first stage,
     ``C C^T`` and ``F C^T``, is subtracted from that stage's ``D`` and ``E`` before the loop, so a
-    kernel reads only its own stages' blocks.
+    kernel reads only its own stages' blocks. ``kkt_fac`` is left with each range's panels in
+    ``D``, and ``L_N``.
 
     Returns whether every pivot is usable. PIQP's ``blasfeo_dpotrf_l`` fails on a pivot that is
     not positive; Scaly's test is stricter: a pivot no larger than machine epsilon times its
@@ -655,9 +654,9 @@ class MultistageKKT(KKT):
     # what the last stage of the previous kernel range sends on, o_prev x o_prev and a x o_prev; None when it sends nothing
     S_last: sc.Expr | None = None
     T_last: sc.Expr | None = None
-    L, C, F = [], [], []
+    panels = []
     for f, (stages, kernel) in enumerate(self.stage_kernels.loops):
-      d, o, m = kernel.d, kernel.o, kernel.m
+      d, o = kernel.d, kernel.o
       D, B, E = fac.D[f], fac.B[f], fac.E[f]
       assert D is not None
       # the update from the previous kernel range, on this range's first stage
@@ -668,9 +667,9 @@ class MultistageKKT(KKT):
 
       init: list[sc.Expr] = [ok]
       if kernel.has_B:
-        init.append(sc.const(np.zeros((m, m))))
+        init.append(zeros(kernel.coupling_size))
         if kernel.has_E:
-          init.append(sc.const(np.zeros((a, m))))
+          init.append(sc.const(np.zeros((a, o))))
       if kernel.has_E:
         assert corner is not None
         init.append(corner)
@@ -680,20 +679,20 @@ class MultistageKKT(KKT):
 
       c, y = iter(carry), iter(ys)
       ok = next(c)
-      S_last = next(c)[:o, :o] if kernel.has_B else None
-      T_last = next(c)[:, :o] if kernel.has_B and kernel.has_E else None
+      # C C^T, o x o from its packed lower triangle
+      S_last = sc.gather(next(c), index(kernel.coupling_index)) if kernel.has_B else None
+      T_last = next(c) if kernel.has_B and kernel.has_E else None
       if kernel.has_E:
         corner = next(c)
-      L.append(next(y))
-      C.append(next(y) if kernel.has_B else None)
-      F.append(next(y) if kernel.has_E else None)
+      panels.append(next(y))
 
     # L_N = chol(D_N - sum F_i * F_i^T)
     L_corner = None
     if corner is not None:
       L_corner, status = sc.linalg.cholesky(corner)
       ok = ok & sc.equal(status, 0)
-    self.kkt_fac = BlockKKT(tuple(L), tuple(C), tuple(F), L_corner)
+    none = (None,) * len(panels)
+    self.kkt_fac = BlockKKT(tuple(panels), none, none, L_corner)
     return ok
 
   def _solve(self, rhs_x: sc.Expr, rhs_y: sc.Expr, rhs_z: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
@@ -925,29 +924,30 @@ class MultistageKKT(KKT):
     ``x_i = L_i^{-T} (y_i - C_i^T x_{i+1} - F_i^T x_N)`` (``blasfeo_dgemv_t``, ``blasfeo_dtrsv_ltn``).
 
     As in `factor_kkt`, each kernel range is one ``sc.scan`` calling its kernel's ``forward``, then
-    ``backward``, step once per stage. The arrow products ``F_i y_i`` and ``F_i^T x_N`` depend on no
-    other stage, so they run outside the loops, at once over a range.
+    ``backward``, step once per stage, on the range's panels. The arrow products ``F_i y_i`` and
+    ``F_i^T x_N`` depend on no other stage, so they run outside the loops, at once over a range, on
+    the ``F_i`` read out of the panels.
     """
     loops = self.stage_kernels.loops
     fac = self.kkt_fac
+    panels = fac.D
+    F_of = [_arrow(panel, kernel, len(stages)) if kernel.has_E and panel is not None else None for panel, (stages, kernel) in zip(panels, loops, strict=True)]
 
     # ----- FORWARD SUBSTITUTION -----
     ys: list[sc.Expr] = []
     # C y of the last stage of the previous kernel range, None when that stage has no B
     u_last: sc.Expr | None = None
     for f, (stages, kernel) in enumerate(loops):
-      D, B = fac.D[f], fac.B[f]
-      b_f = b.x[f]
-      assert D is not None and b_f is not None
+      panel, b_f = panels[f], b.x[f]
+      assert panel is not None and b_f is not None
       u = zeros(kernel.m) if u_last is None else sc.pad(u_last, ((0, kernel.m - u_last.shape[0]),))
-      blocks = (D, b_f) if B is None else (D, b_f, B)
-      (u,), (y,) = sc.scan(kernel.forward, (u,), (blocks,), length=len(stages))
+      (u,), (y,) = sc.scan(kernel.forward, (u,), ((panel, b_f),), length=len(stages))
       ys.append(y)
       u_last = u[: kernel.o] if kernel.has_B else None
 
     y_N = b.corner
     if y_N is not None:
-      for F, y in zip(fac.E, ys, strict=True):
+      for F, y in zip(F_of, ys, strict=True):
         if F is not None:
           # y_N -= F_i * y_i
           y_N = y_N - (F @ y.reshape((y.shape[0], y.shape[1], 1))).sum(axis=0).reshape((y_N.shape[0],))
@@ -965,8 +965,8 @@ class MultistageKKT(KKT):
     xs: list[sc.Expr] = [zeros(0)] * len(loops)
     for f in reversed(range(len(loops))):
       stages, kernel = loops[f]
-      D, B, F = fac.D[f], fac.B[f], fac.E[f]
-      assert D is not None
+      panel, F = panels[f], F_of[f]
+      assert panel is not None
       z = ys[f]
       if F is not None and x_N is not None:
         # x_i = y_i - F_i^T * x_N
@@ -975,8 +975,7 @@ class MultistageKKT(KKT):
       w = zeros(kernel.m)
       if kernel.has_B:
         w = sc.pad(xs[f + 1][0, : kernel.o], ((0, kernel.m - kernel.o),))
-      blocks = (D, z) if B is None else (D, z, B)
-      _, (x,) = sc.scan(kernel.backward, (w,), (blocks,), length=len(stages), reverse=True)
+      _, (x,) = sc.scan(kernel.backward, (w,), ((panel, z),), length=len(stages), reverse=True)
       xs[f] = x
 
     return BlockVec(tuple(xs), x_N)
@@ -992,6 +991,12 @@ class SparseDataMultistageKKT(MultistageKKT):
   """
 
   sparse_data = True
+
+
+def _arrow(panel: sc.Expr, kernel: StageKernel, stages: int) -> sc.Expr:
+  """The ``F_i`` of the ``stages`` panels of one kernel range, ``(stages, a, d)``."""
+  offsets = np.arange(stages).reshape((stages, 1, 1)) * kernel.panel_size
+  return sc.gather(panel.reshape((stages * kernel.panel_size,)), index(offsets + kernel.arrow_index))
 
 
 def _on_first(X: sc.Expr, stages: int) -> sc.Expr:

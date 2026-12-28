@@ -105,9 +105,20 @@ class StageKernel:
     return j * rows - j * (j - 1) // 2
 
   @property
+  def arrow_index(self) -> np.ndarray:
+    """Where entry ``(r, j)`` of ``F_i``, ``a x d``, lies in a stage's panel."""
+    d, o = self.d, self.o
+    return np.array([[self.column(j) + d - j + o + r for j in range(d)] for r in range(self.a)], dtype=np.int64)
+
+  @property
   def coupling_size(self) -> int:
     """The entries of ``S = C C^T`` the factorization carries to the next stage: its lower triangle, row by row."""
     return self.o * (self.o + 1) // 2
+
+  @property
+  def coupling_index(self) -> np.ndarray:
+    """Where entry ``(i, j)`` of ``S``, ``o x o``, lies in its packed lower triangle."""
+    return np.array([[_lower(max(i, j), min(i, j)) for j in range(self.o)] for i in range(self.o)], dtype=np.int64)
 
   @cached_property
   def factor(self) -> sc.Function:
@@ -122,8 +133,8 @@ class StageKernel:
 
     The three are one panel per stage (`column`), column by column, each column computed where it
     is stored. The carry is ``ok``, then with ``B`` the lower triangle of ``S = C_{i-1}
-    C_{i-1}^T`` (`coupling_size`) and, with ``E`` too, ``T = F_{i-1} C_{i-1}^T``, then with ``E``
-    the corner ``D_N``. The blocks are ``D_i``, then ``B_i`` and ``E_i`` where they exist. It
+    C_{i-1}^T`` (`coupling_size`) and, with ``E`` too, ``T = F_{i-1} C_{i-1}^T``, ``a x o``, then
+    with ``E`` the corner ``D_N``. The blocks are ``D_i``, then ``B_i`` and ``E_i`` where they exist. It
     returns the carry for the next stage and the panel.
     """
     d, o, a, has_B, has_E = self.d, self.o, self.a, self.has_B, self.has_E
@@ -143,7 +154,7 @@ class StageKernel:
       A = [[D[i, j] - S[_lower(i, j)] if S is not None and i < o else D[i, j] for j in range(i + 1)] for i in range(d)]
       rows = [[B[r, j] for j in range(d)] for r in range(o)] if B is not None else []
       if E is not None:
-        rows += [[E[r, j] if T is None else E[r, j] - T[r, j] for j in range(d)] for r in range(a)]
+        rows += [[E[r, j] - T[r, j] if T is not None and j < o else E[r, j] for j in range(d)] for r in range(a)]
       panel, L, X, usable = _panel_cholesky(A, rows)
       out_carry: list[sc.Expr] = [_all(ok, usable)]
       C, F = X[:o], X[o:]
