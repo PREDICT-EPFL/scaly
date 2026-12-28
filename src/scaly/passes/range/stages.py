@@ -1,9 +1,8 @@
 """Give every map the stages its readers want, so that one loop computes all that a stage writes.
 
 The maps of a transcribed problem run over ranges of stages that differ at the ends, and what is read from
-them is often laid out by kind before stage. Three rewrites line them up for `fuse`: a store is written in
-the order of the stages that read it, a map is cut where the stages its readers want end, and maps over the
-same stages that fill the same rows become one map.
+them is often laid out by kind before stage. Stores follow the order of the stages that read them, maps
+are cut where readers or arguments change stages, and maps over the same stages can join before `fuse`.
 """
 
 from __future__ import annotations
@@ -42,7 +41,6 @@ from ...ir.range import (
   table,
   toposort,
 )
-from ...ir.types import dtypes
 from .fuse import _Loop, row_tables, substitute_values
 from .inline_stores import read_store
 from .schedule import ScheduleTarget
@@ -91,7 +89,10 @@ def order_by_stage(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
 
 
 def align_maps(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
-  """Cut and join maps so that each runs over the stages its readers want, including inside nested graphs."""
+  """Cut and join maps so that each runs over the stages its readers want, including inside nested graphs.
+
+  Splitting stores can expose regular reads under a mask. Order those pieces too before cutting maps.
+  """
   return _rewrite(g, fresh, (_fill, _by_stage, _cut, _local_args, _cut, _join, _forward))
 
 
@@ -214,7 +215,7 @@ def _by_stage(
       k, e = (range_(next(ids), Dense(n)) if n > 1 else const(0) for n in (frame.steps, width))
       memo: dict[RangeNode, RangeNode] = {}
       at = simplify(k * frame.stride + index(table(offsets), e), memo)
-      value = (_stage_slice(stmt, at) if before and len(pieces) > 1 and not effectful(stmt, effects) else None) or read_store(stmt, at, memo)
+      value = (_stage_slice(stmt, at) if before and not effectful(stmt, effects) else None) or read_store(stmt, at, memo)
       if k not in ranges(value):
         follows |= frame.steps > 1  # one row serves every step
         k = const(0)
@@ -464,21 +465,23 @@ def _choose(cond: RangeNode, yes: RangeNode, no: RangeNode) -> RangeNode:
   def choose(a: RangeNode, b: RangeNode) -> RangeNode:
     if a is b:
       return a
-    choice = alu(ProgramOp.SELECT, cond, a, b)
-    if a.dtype == b.dtype and a.dtype in (dtypes.int64, dtypes.bool_) and static(choice):
-      free, shape = box_of((choice,))
-      if all(not r.args for r in free) and math.prod(shape) <= TABULATE_LIMIT:
-        (data,) = tabulate((choice,), free, shape)
-        return from_box(data, free)
     if a.op == b.op == RangeOp.INDEX and a.attrs == b.attrs and a.args[0] is b.args[0] and static(a.args[1]) and static(b.args[1]):
       return index(a.args[0], choose(a.args[1], b.args[1]))
     if a.op == b.op and a.attrs == b.attrs and a.dtype == b.dtype and isinstance(a.op, ProgramOp):
       args = tuple(zip(a.args, b.args, strict=True))
       if all(x.dtype == y.dtype for x, y in args):
         return RangeNode(a.op, tuple(choose(x, y) for x, y in args), a.attrs, dtype=a.dtype)
-    return choice
+    return alu(ProgramOp.SELECT, cond, a, b)
 
   return choose(yes, no)
+
+
+def _copied_value(source: RangeNode) -> RangeNode | None:
+  """The source of a whole copy, which keeps the same positions."""
+  dest, at, value, *axes = source.args
+  if dest.op == RangeOp.PARAM and value.op == RangeOp.INDEX and value.args[1] is at and axes == [at] and length(domain_of(at)) == dest.attrs["size"]:
+    return value.args[0]
+  return None
 
 
 def _stage_slice(source: RangeNode, position: RangeNode, shared: Set[RangeNode] = frozenset()) -> RangeNode | None:
@@ -494,8 +497,8 @@ def _stage_slice(source: RangeNode, position: RangeNode, shared: Set[RangeNode] 
     dest, at, body, *axes = source.args
     if is_update(source) or not static(at) or any(r.args for r in axes):
       return None
-    if dest.op == RangeOp.PARAM and body.op == RangeOp.INDEX and body.args[1] is at and axes == [at] and length(domain_of(at)) == dest.attrs["size"]:
-      source = body.args[0]
+    if (copied := _copied_value(source)) is not None:
+      source = copied
       continue
     own, dims = box_of((at,))
     if set(own) != set(axes) or math.prod(dims) > TABULATE_LIMIT:
@@ -537,7 +540,7 @@ def _disjoint_slices(reads: Sequence[_Read]) -> bool:
 def _local_args(
   roots: list[RangeNode], once: set[RangeNode], done: set[RangeNode], fresh: Callable[[], str], ids: Iterator[int]
 ) -> dict[RangeNode, RangeNode] | None:
-  """Make a map compute the private values its step reads when they come from another map's results."""
+  """Make a map compute the private argument slices that several stores assemble from mapped results."""
   order = toposort(roots)
   reads, whole = _reads(order, roots)
   mapped: set[RangeNode] = set()
@@ -552,14 +555,19 @@ def _local_args(
         seen.add(arg)
 
   @cache
-  def unshared(arg: RangeNode) -> bool:
-    return arg not in whole and _disjoint_slices(reads[arg])
+  def projects_pieces(arg: RangeNode) -> bool:
+    if arg in whole or not _disjoint_slices(reads[arg]):
+      return False
+    writer = arg
+    while writer.op == RangeOp.STORE and (copied := _copied_value(writer)) is not None:
+      writer = copied
+    return writer.op == RangeOp.STORE and writer.args[0].op == RangeOp.STORE
 
   effects: dict[RangeNode, bool] = {}
   for outs in _maps(order, once):
     loop = _Loop(outs, fresh, ids)
-    for i, (arg, formal, start, step) in enumerate(zip(loop.node.args, loop.body.inputs, loop.attrs["starts"], loop.attrs["strides"], strict=True)):
-      if arg.op != RangeOp.STORE or arg not in mapped or step < formal.attrs["size"] or not unshared(arg) or effectful(arg, effects):
+    for arg, formal, start, step in zip(loop.node.args, loop.body.inputs, loop.attrs["starts"], loop.attrs["strides"], strict=True):
+      if arg.op != RangeOp.STORE or arg not in mapped or step < formal.attrs["size"] or not projects_pieces(arg) or effectful(arg, effects):
         continue
       size = formal.attrs["size"]
       e = range_(next(ids), Dense(size))

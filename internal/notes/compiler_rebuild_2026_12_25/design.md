@@ -387,9 +387,11 @@ store every value whole, then cut it. Do not try it again without an answer to t
 - **A product under a condition is skipped too.** The schedule marks a product before conditions are placed, and marked stores were passed over.
 - **AVX-512 depends on the compiler that builds the code.** The first check ran one shuffle with the default compiler while probing the
   processor, which said nothing about another compiler. It is now a rule per GCC version, beside the two others.
-- **Noted for [#619](https://github.com/PREDICT-EPFL/scaly/issues/619), not changed.** Constant seeds with any weights are now assembled from
-  their nonzero terms. That keeps the index tables of overlapping stages at 3 kB instead of 19 at 30 stages, but a 400-stage race-car
-  Hessian needs 346 kB of workspace against 307 on `main`, and 269 without the change. The rule should look at how often one entry is read.
+- **Constant seed assembly.** At the time of the rebuild, assembling weighted seeds from their nonzero terms cut the index tables
+  from 19 kB to 3 kB for 30 overlapping stages. The 400-stage race-car Hessian used 346 kB of caller workspace with the rule,
+  307 kB on the then-current main, and 269 kB without the rule. The stage formation follow-up measured 0 B of caller workspace
+  with both the current and earlier seed policies. The overlap case still uses 2,877 B of tables against 19,308 B with the earlier
+  policy, so the nonzero-term assembly stays. [PR #757](https://github.com/PREDICT-EPFL/scaly/pull/757)
 
 ## Known limit: C compile time of long straight-line functions
 

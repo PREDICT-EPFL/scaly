@@ -137,6 +137,20 @@ def test_shifted_maps_share_the_work_of_their_overlapping_input():
   np.testing.assert_allclose(fn(data), (expected[:-1], expected[1:]))
 
 
+def test_shifted_arguments_of_one_map_share_their_input():
+  length = 16
+  row, next_row = sc.sym("row", 3), sc.sym("next_row", 3)
+  encode = _function("shift_encode", [row], [row * row.sum()])
+  step = _function("shift_step", [row, next_row], [row * row.sum() - next_row])
+  x = sc.sym("x", (length + 1, 3))
+  shared = sc.vmap(encode, length + 1)(x).tanh()
+  fn = _function("shifted_arguments", [x], [sc.vmap(step, length)(shared[:-1], shared[1:])])
+  assert executed(lower_function(fn))[ProgramOp.TANH] == x.size
+  data = np.linspace(-0.7, 0.8, x.size).reshape(x.shape)
+  values = np.tanh(data * data.sum(axis=1, keepdims=True))
+  np.testing.assert_allclose(fn(data), values[:-1] * values[:-1].sum(axis=1, keepdims=True) - values[1:])
+
+
 @pytest.mark.parametrize(("objective_size", "max_stores"), [(2, 8), (22, 3)])
 def test_sparse_hessian_lower_triangle_has_only_surviving_stage_stores(objective_size, max_stores):
   x = sc.sym("x", 2)
