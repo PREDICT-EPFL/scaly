@@ -234,10 +234,9 @@ Three architectures were proposed by independent agents, each with a small worki
 ## What the next rule would cost
 
 A rule about values is now a function over stores, with no question about memory. Checking the first entry of each test before
-any loop, the prototype's rule B, is six lines. Four kinds of change are still expensive:
+any loop, the prototype's rule B, is six lines. Three kinds of change are still expensive:
 
 - **Conditions.** `demand.py` is the newest file and held both late bugs. Change it only with new random programs running, `uv run pytest -m slow tests/fuzz`.
-- **Products** had five separate choices in `schedule.py`. *One rule for sums* below replaced them.
 - **The cost of a value** is computed by four functions with four purposes.
 - **The number of lanes** is stored in three layers, so running float32 in twice as many lanes touches all of them.
 
@@ -335,9 +334,10 @@ products with a transposed operand, and products with few columns, up to 3.5 tim
 
 - **The rule.** Neighbouring sums run together until they fill eight registers, and rows fill a group that has registers left. Lanes that read
   entries apart copy the operand first when at least 32 outputs use the copy, the output of four groups. Both statements are about how operands are read and how large they are.
-- **What it deleted.** The interchange of loops for the cache with its estimate of the L1 size, the copy of a scalar operand, the placement of
-  products, the choice of the lane axis of a matrix-vector product, and the cap of four registers.
-- **Why eight registers.** A core starts two multiply-adds per cycle and each takes four, so fewer sums leave it waiting. Eight sums, the shared operand and one loaded entry fit
+- **What it deleted.** The interchange of loops for the cache with its estimate of the L1 size, the copy of a scalar operand, and the cap of four registers.
+- **What it rewrote.** A sum inside another sum or a test is stored first, so that it can be grouped, unless the array would be larger than what the sum reads.
+  Lanes take the last loop when its outputs read neighbouring entries, and otherwise leave it to a group.
+- **Why eight registers.** Eight is a budget, not a promise: with two lanes a register of four is split, so a group holds 16 registers there. A core starts two multiply-adds per cycle and each takes four, so fewer sums leave it waiting. Eight sums, the shared operand and one loaded entry fit
   in the 16 registers of AVX2.
 - **Clang unrolled such a loop once more**, ran out of registers and passed one sum through memory on every turn, which held back the whole loop. The renderer now turns
   unrolling off for loops with eight vector sums, for Clang only. GCC does not unroll them.

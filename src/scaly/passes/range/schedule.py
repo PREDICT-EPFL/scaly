@@ -90,7 +90,7 @@ class ScheduleTarget:
     return 2 if self.vector_width == "auto" else self.vector_width
 
 
-GROUP_WIDTH = 4  # the fewest neighbouring sums that fill a register, whatever the target
+GROUP_WIDTH = 4  # the lanes of a register in a group, unless the target is known to have two or eight
 GROUP_REGISTERS = 8  # A register waits for its last addition, so a group keeps others busy meanwhile.
 COPY_PASSES = 4  # the passes over its terms, one per group, that pay for copying an operand
 
@@ -312,7 +312,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     return RangeNode(n.op, (dest, substitute(position, placed), substitute(value, placed), *loops), n.attrs, dtype=n.dtype)
 
   def place_sums(n: RangeNode, walked: set[RangeNode]) -> RangeNode:
-    """Store the sums that cannot be grouped where they stand, as only the outputs of a store are."""
+    """Store the sums inside another sum or test. Only the outputs of a store are computed in groups."""
     dest, position, value, *loops = n.args
     if any(not isinstance(d := domain_of(r), Dense) or d.length == 0 for r in loops):
       return n
@@ -320,7 +320,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     nodes = toposort((value,), scalar_args, done=() if loops else walked)
     walked.update(() if loops else nodes)
     sums = [a for a in nodes if a.op == RangeOp.REDUCE]
-    enclosing = [r for a in sums if a.attrs["kind"] != "all" for r in a.args[2:] if isinstance(domain_of(r), Dense)]
+    enclosing = [r for a in sums for r in a.args[2:] if isinstance(domain_of(r), Dense)]
     placed: dict[RangeNode, RangeNode] = {}
     for reduction in sums:
       axes = [r for r in (*loops, *enclosing) if r in ranges(reduction)]
@@ -328,10 +328,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
         continue
       if math.prod(map(_steps, axes)) > sum(math.prod(map(_steps, ranges(read))) for read in _reads(reduction)):
         continue  # The buffer would be larger than what the sum reads.
-      row = axes[-1]
-      # Another read keeps the row out of lanes, although this sum reads neighbours.
-      blocked = target.width > 1 and row in loops[-1:] and reads_neighbours(reduction, row) and not reads_neighbours(value, row)
-      if blocked or row not in loops:
+      if axes[-1] not in loops:
         copied = [fresh(r.attrs["domain"].length) for r in axes]
         placed[reduction] = materialize(substitute(reduction, dict(zip(axes, copied, strict=True))), copied, axes, "t_product")
     return RangeNode(n.op, (dest, position, substitute(value, placed), *loops), n.attrs, dtype=n.dtype) if placed else n
@@ -407,12 +404,12 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       if value.op != RangeOp.REDUCE or not value.dtype.is_floating or len(value.args) != 3:
         continue
       k = value.args[2]
-      if not isinstance(domain_of(k), Dense) or length(domain_of(k)) == 1 or k.attrs["axis_type"] == AxisType.VECTOR:
+      if length(domain_of(k)) in (None, 1) or k.attrs["axis_type"] == AxisType.VECTOR:
         continue
       for read in _reads(value.args[1]):
         at = read.args[1]
         lanes = [r for r in loops if r.attrs["axis_type"] == AxisType.VECTOR and r in ranges(at)]
-        steps = [input_strides.get(read.args[0], 0), *(stride(at, r) or 0 for r in (*lanes, *([k] if lanes else [])))]
+        steps = [input_strides.get(read.args[0], 0), *(stride(at, r) or 0 for r in lanes)]
         outputs = math.prod(_steps(r) for r in itertools.takewhile(lambda r: r not in ranges(at), reversed(loops)))
         if read.dtype.is_floating and k in ranges(at) and any(abs(step) > 1 for step in steps) and outputs >= COPY_PASSES * GROUP_REGISTERS:
           staged[read] = RangeNode(read.op, read.args, {**read.attrs, "stage_read": k.attrs["id"]}, dtype=read.dtype)
@@ -514,7 +511,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
     ):
       return False
     shared = {buf for buf, step in zip(g.inputs, attrs["strides"], strict=True) if step == 0}
-    if any(n.op == RangeOp.REDUCE or n.op == RangeOp.INDEX and n.args[0] in shared for n in nodes):
+    if any(n.op == RangeOp.INDEX and n.args[0] in shared for n in nodes):
       return True
     hoisted = set(toposort(g.hoisted))
     return not any(

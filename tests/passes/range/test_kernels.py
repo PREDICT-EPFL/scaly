@@ -225,6 +225,7 @@ def test_a_few_columns_share_a_pass(tmp_path, lanes, columns) -> None:
 
   program = render_c_module(narrow, vector_width=lanes).program
   assert min(len(_sums(loop)) for loop in _passes(program, 33)) > 1
+  assert any("vector_helper" in n.attrs for n in walk_program(program)) == (lanes > 1)
   A, B = np.random.default_rng(741).normal(size=(8, 33)), np.random.default_rng(742).normal(size=(33, columns))
   actual = np.empty((8, columns))
   _run_raw(program, tmp_path, [A, B], [actual])
@@ -256,7 +257,7 @@ def test_a_mask_beside_a_copied_operand_is_read_in_place(tmp_path) -> None:
   def mapped(
     X: Annotated[sc.DenseTensor, sc.TensorType((9, 3, 17))],
     W: Annotated[sc.MatrixXd, (17, 33)],
-    mask: Annotated[sc.DenseTensor, sc.TensorType((9, 17), "bool")],
+    mask: Annotated[sc.DenseTensor, sc.TensorType((9, 17), sc.dtypes.bool_)],
   ):
     return sc.vmap(signed, 9)(X, sc.broadcast(W), mask)
 

@@ -12,7 +12,7 @@ from benchmarks.harness.case import Case, Sample
 
 
 def build(columns: int, *, rows: int, terms: int, transposed: bool) -> sc.Function:
-  """The product with ``rows`` rows and sums of ``terms`` terms, each per column of the result."""
+  """A product whose result has ``columns`` columns and ``rows * columns`` rows, from sums of ``terms * columns`` terms."""
   a_shape, b_shape = (rows * columns, terms * columns), (columns, terms * columns) if transposed else (terms * columns, columns)
 
   @sc.function("benchmark_product")
