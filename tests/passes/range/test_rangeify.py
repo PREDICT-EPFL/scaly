@@ -448,6 +448,39 @@ def test_mapped_seed_loops_share_the_stage_forward_pass() -> None:
   np.testing.assert_allclose(jac(z, w, v).toarray(), expected, rtol=1e-12, atol=1e-14)
 
 
+@needs_cc
+def test_a_control_affine_stage_shares_its_forward_pass_across_its_jacobian_blocks() -> None:
+  """The control's block does not read the control, so the two blocks read different arguments."""
+  n, h = _STAGES, _HIDDEN
+
+  @sc.function("affine_stage")
+  def stage(x: sc.Vector3d, u: sc.Vector1d, w: Annotated[sc.MatrixXd, (h, 3)]) -> Annotated[sc.Vector3d, "eq"]:
+    g = (w @ sc.stack([x[0].sin(), x[0].cos(), x[2]])).exp().sum()
+    return x + 0.1 * sc.stack([x[1], x[2], g * u[0]])
+
+  @sc.function("affine_dynamics")
+  def dynamics(z: Annotated[sc.VectorXd, 4 * n], w: Annotated[sc.MatrixXd, (h, 3)]) -> Annotated[sc.VectorXd, 3 * n, "eq"]:
+    return sc.vmap(stage, n)(sc.window(z, 0, 3), sc.window(z, 3 * n, 1), sc.broadcast(w)).ravel()
+
+  jac = dynamics.factory("affine_jac", ["z", "w"], [sc.factory.SpJac("eq", "z")])
+  counts = executed(lower_function(jac))
+  assert (counts[ProgramOp.SIN], counts[ProgramOp.EXP]) == (n, n * h)
+  rng = np.random.default_rng(614)
+  z, w = rng.normal(size=4 * n), rng.normal(size=(h, 3))
+  expected = np.zeros((3 * n, 4 * n))
+  for k in range(n):
+    x, u = z[3 * k : 3 * k + 3], z[3 * n + k]
+    hidden = np.exp(w @ [np.sin(x[0]), np.cos(x[0]), x[2]])
+    rows = slice(3 * k, 3 * k + 3)
+    expected[rows, 3 * k : 3 * k + 3] = [
+      [1, 0.1, 0],
+      [0, 1, 0.1],
+      [0.1 * u * hidden @ (w @ [np.cos(x[0]), -np.sin(x[0]), 0]), 0, 1 + 0.1 * u * hidden @ w[:, 2]],
+    ]
+    expected[3 * k + 2, 3 * n + k] = 0.1 * hidden.sum()
+  np.testing.assert_allclose(jac(z, w).toarray(), expected, rtol=1e-12, atol=1e-14)
+
+
 def test_a_tangent_absent_for_one_seed_is_read_unmasked_in_a_reduction() -> None:
   counts = executed(lower_function(_stage_jacobian()))
   assert counts[ProgramOp.SELECT] < _STAGES * _HIDDEN * _HIDDEN

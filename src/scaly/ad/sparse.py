@@ -16,7 +16,7 @@ from ..function.sugar import _mapped_call
 from ..ir.expr import Expr, ExprOp, is_map, _index_values, concat, gather, pack, _scatter_zero, values as stored_values
 from ..passes.expr import cse, simplify, simplify_cse_fixpoint
 from .derivatives import gradient, jacobian
-from .calls import _call_jvp_many_const_function, map_window
+from .calls import _call_jvp_many_const_function, _pack_jvp_maps, map_window
 from .forward import _pushforward, jvp_many
 from .sparsity import (
   _callee_mask,
@@ -322,7 +322,7 @@ def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr) -> _Compact:
   nnz = global_sparsity.nnz
   global_coordinates = rows_arr * wrt.size + cols_arr
 
-  pieces: list[tuple[Expr, np.ndarray]] = []  # (gathered piece values, nnz slots they cover)
+  mapped_pieces: list[tuple[Expr, np.ndarray, np.ndarray]] = []  # (mapped helper, its flat indices, nnz slots they cover)
   coloring_width = 0
   for f_idx, column_map in direct_formals.items():
     formal = callee.inputs[f_idx]
@@ -370,10 +370,13 @@ def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr) -> _Compact:
     color_at = local_colors_arr[local_cols]
     pos_at = np.asarray([active_to_pos[int(c)] for c in color_at], dtype=np.int64)
     flat_indices = iterations * (active_count * slice_size) + pos_at * slice_size + local_rows
-    pieces.append((gather(mapped_flat, flat_indices), contrib_idx))
+    mapped_pieces.append((mapped_flat, flat_indices, contrib_idx))
 
-  if not pieces:
+  if not mapped_pieces:
     return _Compact(global_sparsity, Expr.const(np.zeros((nnz,), dtype=vmap_expr.type.dtype.numpy()), dtype=vmap_expr.type.dtype), coloring_width)
+  # One mapped call for every formal, so the stage's forward pass runs once.
+  packed = _pack_jvp_maps(callee, [mapped for mapped, _, _ in mapped_pieces if mapped.args], separate_results=True)
+  pieces = [(gather(packed.get(mapped, mapped), indices), slots) for mapped, indices, slots in mapped_pieces]
   perm = np.concatenate([idx for _, idx in pieces])
   if perm.size == nnz and np.bincount(perm, minlength=nnz).max() == 1:
     # Piece supports exactly partition the nnz (verified: every slot covered exactly once), so

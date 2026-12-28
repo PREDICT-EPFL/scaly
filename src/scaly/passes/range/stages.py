@@ -41,7 +41,7 @@ from ...ir.range import (
   table,
   toposort,
 )
-from .fuse import _Loop, row_tables, substitute_values
+from .fuse import _Loop, _renumber, row_tables, substitute_values
 from .inline_stores import read_store
 from .schedule import ScheduleTarget
 from .symbolic import (
@@ -93,7 +93,7 @@ def align_maps(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
 
   Splitting stores can expose regular reads under a mask. Order those pieces too before cutting maps.
   """
-  return _rewrite(g, fresh, (_fill, _by_stage, _cut, _local_args, _cut, _join, _forward))
+  return _rewrite(g, fresh, (_join, _fill, _by_stage, _cut, _local_args, _cut, _join, _forward))
 
 
 def _rewrite(g: RangeGraph, fresh: Callable[[], str], rewrites: Sequence[_Rule]) -> RangeGraph:
@@ -386,10 +386,19 @@ def _join(
       }
       if any(a in below[n] for s, n in enumerate(second.args) if s not in direct) or any(b in below[n] for n in first.args):
         continue
-      if not direct and feeds[a].isdisjoint(feeds[b]):
+      if not direct and _slices(first) != _slices(second) and feeds[a].isdisjoint(feeds[b]):
         continue
       return _joined(maps[a], maps[b], direct, fresh, ids)
   return None
+
+
+def _slices(node: RangeNode) -> set[tuple[RangeNode, int, int, int]]:
+  """The slices of its arguments that each step of a map reads."""
+  attrs = node.attrs
+  return {
+    (arg, start, stride, p.attrs["size"])
+    for arg, start, stride, p in zip(node.args, attrs["starts"], attrs["strides"], attrs["body"].inputs, strict=True)
+  }
 
 
 def _joined(
@@ -417,6 +426,7 @@ def _joined(
       args, inputs, starts, strides = [*args, arg], [*inputs, copy[formal]], [*starts, start], [*strides, stride]
   # The bodies may be of one function, so everything that has a name gets a new one.
   invocations: dict[str, str] = defaultdict(fresh)
+  known, reusable = {_unnamed(n): n for n in _values(body)}, set(_values(other))
   for n in toposort(other.roots):
     if n in copy:
       continue
@@ -431,6 +441,8 @@ def _joined(
         copy.setdefault(buf, _fresh_param(buf, fresh))
       attrs = {**attrs, "invocation": invocations[attrs["invocation"]], "outputs": tuple((j, copy[buf]) for j, buf in attrs["outputs"])}
     copy[n] = RangeNode(n.op, new, attrs, dtype=n.dtype)
+    if n in reusable:
+      copy[n] = known.get(_unnamed(copy[n]), copy[n])
   count, hoisted, roots = len(body.outputs), len(other.hoisted), [copy[r] for r in other.roots]
   graph = replace(
     body,
@@ -452,6 +464,19 @@ def _joined(
   }
   new = {j: RangeNode(first.op, tuple(args), {**attrs, "output": j, "size": buf.attrs["size"]}, dtype=buf.dtype) for j, buf in attrs["outputs"]}
   return {**{n: new[j] for j, n in a.items()}, **{n: new[count + j] for j, n in b.items()}}
+
+
+def _values(body: RangeGraph) -> list[RangeNode]:
+  """The statements of ``body`` that write a whole buffer of their own, which no other statement goes on to update."""
+  order = toposort(body.roots)
+  taken = {*body.roots, *(n.args[0] for n in order if n.op == RangeOp.STORE)}
+  return [n for n in order if n.op == RangeOp.STORE and n.args[0].op == RangeOp.PARAM and n not in taken]
+
+
+def _unnamed(stmt: RangeNode) -> RangeNode:
+  """``stmt`` without the names of its buffer and ranges, the same node for two statements that compute the same."""
+  dest = _fresh_param(stmt.args[0], str)
+  return _renumber([RangeNode(stmt.op, (dest, *stmt.args[1:]), stmt.attrs, dtype=stmt.dtype)], set(), fresh_ids(()))[0]
 
 
 def _fresh_param(buffer: RangeNode, fresh: Callable[[], str]) -> RangeNode:
