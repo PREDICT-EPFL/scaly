@@ -43,7 +43,7 @@ class _FakeBackend:
   kind = "qp"
   protocol_version = SOLVER_PLUGIN_PROTOCOL_VERSION
   lib_stem = "fake"
-  link_flags = ("-lfake",)
+  link_flags: tuple[str, ...] = ("-lfake",)
   header = "fake/fake.h"
 
   def include_dir(self) -> Path:
@@ -88,9 +88,8 @@ def test_broken_path_provider_does_not_hide_other_plugins(monkeypatch: pytest.Mo
     def lib_dir(self):  # noqa: ANN201
       raise OSError("boom")
 
-  monkeypatch.setattr(registry, "loaded_backends", lambda: {"fake": _FakeBackend(), "broken": _BrokenPaths()})
   with pytest.warns(RuntimeWarning, match="could not inspect solver plugin 'broken'"):
-    paths = registry.installed_backend_paths()
+    paths = registry.installed_backend_paths({"fake": _FakeBackend(), "broken": _BrokenPaths()})
   assert len(paths) == 1
 
 
@@ -110,12 +109,33 @@ def test_generic_lib_env_var_override(tmp_path, monkeypatch: pytest.MonkeyPatch)
 
   lib = tmp_path / f"libfake{env.shared_lib_ext()}"
   lib.write_text("")
-  monkeypatch.setattr(solver_paths_module, "_backends", lambda: {"fake": _FakeBackend()})
-  monkeypatch.setattr(solver_paths_module, "_plugin_solver_paths", lambda: [])
+  monkeypatch.setattr(solver_paths_module, "loaded_backends", lambda: {"fake": _FakeBackend()})
   monkeypatch.setenv("SCALY_FAKE_LIB", str(lib))
   paths = solver_paths_module.solver_paths()
   assert paths.loads["fake"] == str(lib)
   assert paths.source == "SCALY_FAKE_LIB"
+
+
+def test_solver_path_discovery_reads_entry_points_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  from scaly.solvers.paths import solver_discoverable
+
+  probes = 0
+
+  def discover():
+    nonlocal probes
+    probes += 1
+    return {"fake": _FakeEntryPoint(_FakeBackend())}
+
+  monkeypatch.setattr(registry, "available_backends", discover)
+  lib = tmp_path / "fake-library"
+  lib.touch()
+  header = tmp_path / _FakeBackend.header
+  header.parent.mkdir()
+  header.touch()
+  monkeypatch.setenv("SCALY_FAKE_LIB", str(lib))
+  monkeypatch.setenv("SCALY_SOLVER_INCLUDE_DIR", str(tmp_path))
+  assert solver_discoverable("fake")
+  assert probes == 1
 
 
 def test_kind_mismatch_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

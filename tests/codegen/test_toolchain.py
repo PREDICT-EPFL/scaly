@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from scaly.codegen import aot
+from scaly.codegen.toolchain import VectorLibm
 from scaly.solvers import paths as solver_paths_module
 
 
@@ -23,8 +24,8 @@ def two_solver_backends(monkeypatch):
     name: SimpleNamespace(name=name, lib_stem=stem, header=f"{name}/solver.h", link_flags=(f"-l{stem}",))
     for name, stem in (("piqp", "piqpc"), ("second", "second"))
   }
-  monkeypatch.setattr(solver_paths_module, "_backends", lambda: backends)
-  monkeypatch.setattr(solver_paths_module, "_plugin_solver_paths", lambda: [])
+  monkeypatch.setattr(solver_paths_module, "loaded_backends", lambda: backends)
+  monkeypatch.setattr(solver_paths_module, "installed_backend_paths", lambda backends: [])
   monkeypatch.setattr(registry, "get_backend", backends.__getitem__)
 
 
@@ -102,7 +103,6 @@ def test_solver_paths_required_needs_both_libraries(tmp_path, monkeypatch, two_s
   (lib / solver_paths_module._lib_filename("piqpc")).write_text("")
 
   monkeypatch.setattr(solver_paths_module, "_package_root", lambda: empty_pkg)
-  monkeypatch.setattr(solver_paths_module, "_plugin_solver_paths", lambda: [])
   monkeypatch.setenv("SCALY_SOLVER_SYSTEM_FALLBACK", "0")
   monkeypatch.setenv("SCALY_SOLVER_INCLUDE_DIR", str(include))
   monkeypatch.setenv("SCALY_SOLVER_LIB_DIR", str(lib))
@@ -222,15 +222,16 @@ def test_toolchain_extra_compiles_a_jit_function(tmp_path, monkeypatch) -> None:
   ],
   ids=["gcc", "clang", "old-clang", "clang-aarch64", "zig"],
 )
-def test_no_gather_flags_target_clang_on_x86(monkeypatch, command, macros: str, accepts: bool, expected) -> None:
+def test_no_gather_flags_target_clang_on_x86(tmp_path, monkeypatch, command, macros: str, accepts: bool, expected) -> None:
   from scaly.codegen import toolchain
 
-  toolchain.no_gather_flags.cache_clear()
+  executable = tmp_path / os.path.basename(command[0])
+  executable.touch()
+  command = (str(executable), *command[1:])
   monkeypatch.setattr(toolchain, "AVX512", False)
   monkeypatch.setattr(toolchain, "_native_macros", lambda command: macros)
   monkeypatch.setattr(toolchain.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0 if accepts else 1, "", ""))
   assert toolchain.no_gather_flags(command) == tuple(flag + toolchain._ZIG_AVX512 if flag.startswith("-mcpu") else flag for flag in expected)
-  toolchain.no_gather_flags.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -248,10 +249,8 @@ def test_no_gather_flags_target_clang_on_x86(monkeypatch, command, macros: str, 
 def test_no_slp_flags_target_llvm_17_and_18(monkeypatch, macros: str, expected) -> None:
   from scaly.codegen import toolchain
 
-  toolchain.no_slp_flags.cache_clear()
   monkeypatch.setattr(toolchain, "_native_macros", lambda command: macros)
   assert toolchain.no_slp_flags(("cc",)) == expected
-  toolchain.no_slp_flags.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -271,10 +270,8 @@ def test_no_slp_flags_target_llvm_17_and_18(monkeypatch, macros: str, expected) 
 def test_no_if_convert_flags_target_gcc_12_and_13_with_masked_loads(monkeypatch, macros: str, expected) -> None:
   from scaly.codegen import toolchain
 
-  toolchain.no_if_convert_flags.cache_clear()
   monkeypatch.setattr(toolchain, "_native_macros", lambda command: macros)
   assert toolchain.no_if_convert_flags(("cc",)) == expected
-  toolchain.no_if_convert_flags.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -291,15 +288,11 @@ def test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly(monkeypatch
   monkeypatch.setattr(toolchain, "_native_macros", lambda command: macros[command[0]])
   for override in (None, True):
     monkeypatch.setattr(toolchain, "AVX512", override)
-    toolchain.no_avx512_flags.cache_clear()
-    toolchain.native_recipe.cache_clear()
     off = wrong and not override
     assert toolchain.no_avx512_flags(("gcc",)) == (("-mno-avx512f",) if off else ())
     assert toolchain.native_recipe(("gcc",)).vector_width == (4 if off else 8)
     assert toolchain.no_avx512_flags(("clang",)) == ()
     assert toolchain.native_recipe(("clang",)).vector_width == 8
-  toolchain.no_avx512_flags.cache_clear()
-  toolchain.native_recipe.cache_clear()
 
 
 def _make_host_cpu(cpu_spec):
@@ -450,9 +443,6 @@ def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool |
     pytest.skip("needs an x86-64 C compiler")
   monkeypatch.setattr(toolchain, "AVX512", override)
   toolchain._probe_host_cpu.cache_clear()
-  toolchain.no_gather_flags.cache_clear()
-  toolchain.native_recipe.cache_clear()
-  toolchain.no_avx512_flags.cache_clear()
   wrong = toolchain.no_avx512_flags(compiler.command)
   flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *wrong, *toolchain.no_gather_flags(compiler.command))
   macros = subprocess.run(
@@ -463,10 +453,7 @@ def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool |
   if override is None:
     assert cpu is not None and cpu.vendor and cpu.family > 0
   expected_avx512 = override is None and toolchain._native_avx512_supported(cpu) and not wrong
-  toolchain.no_avx512_flags.cache_clear()
   toolchain._probe_host_cpu.cache_clear()
-  toolchain.no_gather_flags.cache_clear()
-  toolchain.native_recipe.cache_clear()
   if expected_avx512:
     assert "__AVX512F__" in macros
     assert lanes == 8
@@ -484,13 +471,11 @@ def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool |
   ],
   ids=["gcc", "clang", "clang-scalar"],
 )
-def test_vector_libm_flags_select_libmvec_for_clang(monkeypatch, command, macros: str, vector_libm: str, expected) -> None:
+def test_vector_libm_flags_select_libmvec_for_clang(monkeypatch, command, macros: str, vector_libm: VectorLibm, expected) -> None:
   from scaly.codegen import toolchain
 
-  toolchain.vector_libm_flags.cache_clear()
   monkeypatch.setattr(toolchain, "_native_macros", lambda command: macros)
   assert toolchain.vector_libm_flags(command, vector_libm) == expected
-  toolchain.vector_libm_flags.cache_clear()
 
 
 def test_build_recipe_validates_render_controls() -> None:
@@ -516,10 +501,12 @@ def test_build_recipe_validates_render_controls() -> None:
 
 
 @pytest.mark.parametrize("macros,expected", [("__AVX512F__", 8), ("__AVX__", 4), ("__SSE2__", 2), ("__aarch64__", 2), ("", 1)])
-def test_native_recipe_uses_compiler_target_macros(monkeypatch, macros: str, expected: int) -> None:
+def test_native_recipe_uses_compiler_target_macros(tmp_path, monkeypatch, macros: str, expected: int) -> None:
   from scaly.codegen import toolchain
 
-  toolchain.native_recipe.cache_clear()
+  executable = tmp_path / "cc"
+  executable.touch()
+  toolchain._host_libc.cache_clear()
   commands = []
 
   def preprocess(command, **kwargs):
@@ -529,80 +516,92 @@ def test_native_recipe_uses_compiler_target_macros(monkeypatch, macros: str, exp
   monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
   monkeypatch.setattr(toolchain.subprocess, "run", preprocess)
   monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: ("", ""))
-  recipe = toolchain.native_recipe(("cc",))
+  recipe = toolchain.native_recipe((str(executable),))
   assert recipe.vector_width == expected
   assert recipe.vector_libm == "none"
   assert commands[0][-5:] == ["-dM", "-E", "-x", "c", "-"]
-  toolchain.native_recipe.cache_clear()
+  toolchain._host_libc.cache_clear()
 
 
 @pytest.mark.parametrize("libc,version,expected", [("glibc", "2.35", "glibc"), ("glibc", "2.34", "none"), ("musl", "1.2", "none")])
 def test_native_recipe_checks_vector_libm_host(monkeypatch, libc: str, version: str, expected: str) -> None:
   from scaly.codegen import toolchain
 
-  toolchain.native_recipe.cache_clear()
-  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
-  monkeypatch.setattr(
-    toolchain.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "#define __AVX__ 1\n#define __x86_64__ 1\n", "")
-  )
+  toolchain._host_libc.cache_clear()
+  monkeypatch.setattr(toolchain, "_native_macros", lambda command: "#define __AVX__ 1\n#define __x86_64__ 1\n")
   monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: (libc, version))
   assert toolchain.native_recipe(("cc",)).vector_libm == expected
-  toolchain.native_recipe.cache_clear()
+  toolchain._host_libc.cache_clear()
 
 
 def test_native_recipe_uses_fixed_sve_width(monkeypatch):
   from scaly.codegen import toolchain
 
-  toolchain.native_recipe.cache_clear()
-  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
-  monkeypatch.setattr(
-    toolchain.subprocess,
-    "run",
-    lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "#define __ARM_FEATURE_SVE_BITS 256\n#define __aarch64__ 1\n", ""),
-  )
-  monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: ("", ""))
+  monkeypatch.setattr(toolchain, "_native_macros", lambda command: "#define __ARM_FEATURE_SVE_BITS 256\n#define __aarch64__ 1\n")
   assert toolchain.native_recipe(("cc",)).vector_width == 4
-  toolchain.native_recipe.cache_clear()
 
 
-@pytest.mark.parametrize("change", ["command", "version", "macros", "real path", "executable"])
+@pytest.mark.parametrize("change", ["command", "version", "macros", "real path", "executable", "environment", "target"])
 def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monkeypatch, change: str) -> None:
   from scaly.codegen import toolchain
 
-  outputs = {"version": "cc 1.0\n", "macros": "#define __AVX__ 1\n"}
-  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
-  monkeypatch.setattr(
-    toolchain.subprocess,
-    "run",
-    lambda command, **kwargs: subprocess.CompletedProcess(command, 0, outputs["version" if command[-1] == "--version" else "macros"], ""),
-  )
   first, second = tmp_path / "cc-1", tmp_path / "cc-2"
-  first.write_text("compiler")
-  second.write_text("compiler")
+  first.write_text("18")
+  second.write_text("19")
   os.utime(second, ns=(first.stat().st_atime_ns, first.stat().st_mtime_ns))
   cc = first if sys.platform == "win32" else tmp_path / "cc"
   if sys.platform != "win32":
     cc.symlink_to(first)
   command = (str(cc),)
+  outputs = {"version": "cc 1.0\n", "macros": "#define __clang__ 1\n"}
+  probes = 0
 
+  def run(args, **kwargs):
+    nonlocal probes
+    if args[-1] == "--version":
+      return subprocess.CompletedProcess(args, 0, outputs["version"], "")
+    probes += 1
+    version = first.read_text().strip()
+    deployment = os.environ["MACOSX_DEPLOYMENT_TARGET"]
+    target = "__aarch64__" if "-mcpu=native" in args and "--target=plain" not in args else "PLAIN"
+    macros = f"{outputs['macros']}#define __clang_major__ {version}\n#define {target} 1\n#define DEPLOYMENT_TARGET {deployment}\n"
+    return subprocess.CompletedProcess(args, 0, macros, "")
+
+  monkeypatch.setattr(toolchain.subprocess, "run", run)
+  monkeypatch.setattr(toolchain.platform, "machine", lambda: "arm64")
+  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
+  monkeypatch.setenv("MACOSX_DEPLOYMENT_TARGET", "13.0")
+  assert toolchain.native_recipe(command).vector_width == 2
+  assert toolchain.no_slp_flags(command) == ("-fno-slp-vectorize",)
   before = toolchain.compiler_fingerprint(command)
-  toolchain._executable_fingerprint.cache_clear()
+  monkeypatch.setenv("SCALY_TEST_UNRELATED", "changed")
   assert toolchain.compiler_fingerprint(command) == before
+  assert probes == 1
+
   if change == "command":
-    command = (str(cc), "-fwrapv")
+    command = (*command, "--target=plain")
   elif change in outputs:
     outputs[change] += "patched\n"
     toolchain._executable_fingerprint.cache_clear()
+    toolchain._probe_native_macros.cache_clear()
   elif change == "real path":
     if sys.platform == "win32":
       monkeypatch.setattr(toolchain.shutil, "which", lambda command: str(second))
     else:
       cc.unlink()
       cc.symlink_to(second)
+  elif change == "executable":
+    second.write_text("19\n")
+    second.replace(first)
+  elif change == "environment":
+    monkeypatch.setenv("MACOSX_DEPLOYMENT_TARGET", "14.0")
   else:
-    first.write_text("patched compiler")
+    monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
+
+  assert toolchain.native_recipe(command).vector_width == (1 if change in {"command", "target"} else 2)
+  assert toolchain.no_slp_flags(command) == (() if change == "executable" else ("-fno-slp-vectorize",))
   assert toolchain.compiler_fingerprint(command) != before
-  toolchain._executable_fingerprint.cache_clear()
+  assert probes == 2
 
 
 def test_plain_c_module_header_compiles_as_c99(tmp_path):

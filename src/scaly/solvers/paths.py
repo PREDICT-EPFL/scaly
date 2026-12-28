@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ..utils.env import ToolchainError, env_bool, env_path, shared_lib_ext
+from .registry import installed_backend_paths, loaded_backends
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
@@ -45,6 +46,7 @@ class SolverPaths:
   # experimental fallback); None when the backend's library was not found.
   loads: dict[str, str | None]
   source: str
+  backends: dict[str, SolverBackend]
 
 
 def _package_root() -> Path:
@@ -92,24 +94,12 @@ def _system_library(stem: str) -> str | None:
   return ctypes.util.find_library(stem)
 
 
-def _plugin_solver_paths() -> list[tuple[Path, Path]]:
-  from .registry import installed_backend_paths
-
-  return installed_backend_paths()
-
-
-def _backends() -> dict[str, SolverBackend]:
-  from .registry import loaded_backends
-
-  return loaded_backends()
-
-
 def _lib_env_var(name: str) -> str:
   return f"SCALY_{re.sub(r'\W', '_', name.upper())}_LIB"
 
 
 def solver_paths(required: bool = False) -> SolverPaths:
-  backends = _backends()
+  backends = loaded_backends()
   include_dirs: list[Path] = []
   lib_dirs: list[Path] = []
   source = "unconfigured"
@@ -131,7 +121,7 @@ def solver_paths(required: bool = False) -> SolverPaths:
     lib_dirs.append(explicit_lib)
     source = "SCALY_SOLVER_LIB_DIR" if source == "unconfigured" else source
 
-  plugin_paths = _plugin_solver_paths()
+  plugin_paths = installed_backend_paths(backends)
   for include_dir, lib_dir in plugin_paths:
     if _existing_dir(include_dir) is not None:
       include_dirs.append(include_dir)
@@ -162,18 +152,13 @@ def solver_paths(required: bool = False) -> SolverPaths:
   if required and (not loads or any(load is None for load in loads.values())):
     raise SolverLibraryError(solver_diagnostic())
 
-  return SolverPaths(include_tuple, lib_tuple, loads, source)
-
-
-def _backend_header(name: str) -> Path | None:
-  backend = _backends().get(name)
-  return Path(backend.header) if backend is not None else None
+  return SolverPaths(include_tuple, lib_tuple, loads, source, backends)
 
 
 def solver_header_include(name: str) -> str:
   paths = solver_paths()
-  rel = _backend_header(name)
-  if rel is not None:
+  if (backend := paths.backends.get(name)) is not None:
+    rel = Path(backend.header)
     for inc in paths.include_dirs:
       if (inc / rel).exists():
         return rel.as_posix()
@@ -181,8 +166,8 @@ def solver_header_include(name: str) -> str:
 
 
 def _header_available(paths: SolverPaths, name: str, extra_include_dirs: tuple[Path, ...] = ()) -> bool:
-  rel = _backend_header(name)
-  return rel is not None and any((inc / rel).exists() for inc in (*paths.include_dirs, *extra_include_dirs))
+  backend = paths.backends.get(name)
+  return backend is not None and any((inc / backend.header).exists() for inc in (*paths.include_dirs, *extra_include_dirs))
 
 
 def solver_discoverable(name: str) -> bool:
@@ -193,10 +178,9 @@ def solver_discoverable(name: str) -> bool:
 
 def solver_loadable(name: str) -> bool:
   """Return whether the discovered solver can be dlopened and has headers for JIT/AOT codegen."""
-  if not solver_discoverable(name):
+  paths = solver_paths()
+  if (load_name := paths.loads.get(name)) is None or not _header_available(paths, name):
     return False
-  load_name = solver_paths().loads[name]
-  assert load_name is not None
   if sys.platform == "linux":
     return (
       subprocess.run(

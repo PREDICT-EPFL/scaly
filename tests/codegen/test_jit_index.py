@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -81,6 +82,21 @@ def test_a_process_with_another_hash_seed_loads_the_library_without_lowering(tmp
   assert (first["lowered"], second["lowered"], verified["lowered"]) == (1, 0, 1)
   assert first["result"] == second["result"] == verified["result"]
   assert first["library"] == second["library"] == verified["library"]
+
+
+def test_plain_function_index_skips_solver_plugin_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+  digest._packages.cache_clear()
+  calls = 0
+  discover = digest.entry_points
+
+  def count(**kwargs):
+    nonlocal calls
+    calls += 1
+    return discover(**kwargs)
+
+  monkeypatch.setattr(digest, "entry_points", count)
+  assert _index_key(_fn()) is not None
+  assert calls == 0
 
 
 def test_a_missing_library_behind_an_index_entry_is_rebuilt(isolated_cache: Path) -> None:
@@ -157,7 +173,7 @@ def test_verify_mode_renders_on_a_hit_and_raises_when_the_entry_differs(isolated
 def test_a_graph_without_a_digest_is_rendered(isolated_cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
   fun = _fn()
   jit._build_artifact(fun)
-  monkeypatch.setattr(jit, "graph_digest", lambda fun: None)
+  monkeypatch.setattr(jit, "_graph_key", lambda fun: None)
   _fresh()
   lowered = _lowered(monkeypatch)
   jit._build_artifact(fun)
@@ -271,6 +287,39 @@ def test_a_library_built_under_another_cache_root_is_not_indexed_in_this_one(tmp
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path / "second"))
   assert jit._build_artifact(fun) == built
   assert not (tmp_path / "second" / "index").exists()
+
+
+@pytest.mark.solver("piqp")
+def test_nested_solver_index_includes_plugin_source(monkeypatch: pytest.MonkeyPatch) -> None:
+  @sc.problem
+  def tracking(x: sc.Vector3d, target: sc.Vector3d):
+    return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
+
+  solve = sc.solver(tracking, "piqp")
+
+  @sc.function
+  def composed(target: sc.Vector3d):
+    return sc.sumsqr(solve(target)[0])
+
+  digest._packages.cache_clear()
+  discover = Mock(wraps=digest.entry_points)
+  monkeypatch.setattr(digest, "entry_points", discover)
+  fun = as_concrete(composed)
+  solver_key = _index_key(fun)
+  assert solver_key is not None
+  discover.assert_called_once_with(group="scaly.solvers")
+  discover.reset_mock()
+  assert _index_key(fun) == solver_key
+  discover.assert_not_called()
+  scan = digest._scan
+
+  def install_edit(root, sink, mark):
+    if Path(root).name == "scaly_piqp":
+      sink.update(b"changed plugin")
+    return scan(root, sink, mark)
+
+  monkeypatch.setattr(digest, "_scan", install_edit)
+  assert _index_key(fun) not in (None, solver_key)
 
 
 @pytest.mark.solver("piqp")

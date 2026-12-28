@@ -74,7 +74,7 @@ from ..utils.env import ToolchainError, env, shared_lib_ext, shared_lib_flag
 
 if TYPE_CHECKING:
   from ..function.concrete import ConcreteFunction
-from ..function.digest import graph_digest, source_digest
+from ..function.digest import _graph_key, source_digest
 from ..function.model import Function, as_concrete
 
 
@@ -399,7 +399,10 @@ def _index_key(fun: ConcreteFunction, compiler: Compiler) -> str | None:
     return None
   if any(begin(fun) is not None for begin in _RENDER_OBSERVERS):
     return None
-  if (graph := graph_digest(fun)) is None or (source := source_digest()) is None:
+  if (key := _graph_key(fun)) is None:
+    return None
+  graph, uses_solver = key
+  if (source := source_digest(uses_solver)) is None:
     return None
   recipe = _host_recipe(compiler.command)
   try:

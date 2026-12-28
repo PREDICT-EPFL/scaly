@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-import functools
+from functools import cache
 import hashlib
 import importlib.util
 import os
@@ -39,7 +39,7 @@ _SPEC_NOT_READ = ("cls", "decls", "parts", "struct", "parameter", "fields", "_la
 # A Function's own digest, with its callees in the order it meets them, and the digest of the whole
 # graph it roots. A callee enters its caller's own digest by its place in that order alone.
 _LOCAL: weakref.WeakKeyDictionary[ConcreteFunction, tuple[bytes, tuple[ConcreteFunction, ...]] | None] = weakref.WeakKeyDictionary()
-_DIGESTS: weakref.WeakKeyDictionary[ConcreteFunction, str | None] = weakref.WeakKeyDictionary()
+_DIGESTS: weakref.WeakKeyDictionary[ConcreteFunction, tuple[str, bool] | None] = weakref.WeakKeyDictionary()
 
 
 class _Walk:
@@ -181,10 +181,15 @@ def graph_digest(fun: ConcreteFunction) -> str | None:
   walk from ``fun`` meets it, since rendering tells one Function called twice from two equal ones.
   Memoized per Function, which is immutable. None when the graph holds a value the digest cannot
   encode."""
+  return key[0] if (key := _graph_key(fun)) is not None else None
+
+
+def _graph_key(fun: ConcreteFunction) -> tuple[str, bool] | None:
   if fun not in _DIGESTS:
     numbers: dict[int, int] = {}
     reached: list[tuple[bytes, tuple[ConcreteFunction, ...]]] = []
     stack = [fun]
+    uses_solver = False
     while stack:
       top = stack.pop()
       if id(top) in numbers:
@@ -193,13 +198,14 @@ def graph_digest(fun: ConcreteFunction) -> str | None:
       if local is None:
         _DIGESTS[fun] = None
         return None
+      uses_solver |= top.descriptor is not None
       numbers[id(top)] = len(numbers)
       reached.append(local)
       stack.extend(reversed(local[1]))
     digest = hashlib.sha256()
     for own, called in reached:
       digest.update(own + ",".join(str(numbers[id(callee)]) for callee in called).encode() + b";")
-    _DIGESTS[fun] = digest.hexdigest()
+    _DIGESTS[fun] = (digest.hexdigest(), uses_solver)
   return _DIGESTS[fun]
 
 
@@ -284,18 +290,18 @@ def _source_stat(path: str, stat: os.stat_result, *, follow_symlinks: bool = Tru
     _close_handle(handle)
 
 
-@functools.cache
-def _packages() -> tuple[tuple[str, tuple[str, ...]], ...]:
-  """Scaly and every installed solver plugin, the packages whose code renders a Function, with their directories."""
+@cache
+def _packages(include_plugins: bool) -> tuple[tuple[str, tuple[str, ...]], ...]:
+  plugins = entry_points(group="scaly.solvers") if include_plugins else ()
   found = []
-  for package in sorted({"scaly", *(ep.module.partition(".")[0] for ep in entry_points(group="scaly.solvers"))}):
+  for package in sorted({"scaly", *(ep.module.partition(".")[0] for ep in plugins)}):
     spec = importlib.util.find_spec(package)
     found.append((package, tuple(sorted(spec.submodule_search_locations or ())) if spec is not None else ()))
   return tuple(found)
 
 
-def source_digest() -> str | None:
-  """A digest of the installed source of scaly and its solver plugins: every file's path and
+def source_digest(include_plugins: bool = True) -> str | None:
+  """A digest of the installed source of Scaly and optionally its solver plugins: every file's path and
   contents, and the interpreter's and NumPy's versions. Each file is read once per process.
 
   None when the files on disk may not be the code this process runs: a file, a link or a directory
@@ -303,7 +309,7 @@ def source_digest() -> str | None:
   bytecode older than its source's last change that Python would still load in its place."""
   digest = hashlib.sha256(f"{sys.version}\0{np.__version__}\0".encode())
   mark = LOADED_AT_NS - _CLOCK_SLACK_NS
-  for package, roots in _packages():
+  for package, roots in _packages(include_plugins):
     digest.update(f"{package}\0".encode())
     if not roots or not all(_scan(root, digest, mark) for root in roots):
       return None

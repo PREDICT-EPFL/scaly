@@ -19,7 +19,7 @@ written against.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import cache
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
@@ -89,8 +89,12 @@ def get_backend(name: str) -> SolverBackend:
   eps = available_backends()
   if name not in eps:
     raise _missing_backend(name, sorted(eps))
+  return _load_backend(name, eps[name])
+
+
+def _load_backend(name: str, entry: EntryPoint) -> SolverBackend:
   try:
-    backend: SolverBackend = eps[name].load()
+    backend: SolverBackend = entry.load()
     version = backend.protocol_version
   except SolverPluginError:
     raise
@@ -133,17 +137,17 @@ def loaded_backends() -> dict[str, SolverBackend]:
   """Every installed backend that loads cleanly, by name. Broken plugins warn
   and are skipped so one bad install cannot hide the others."""
   out: dict[str, SolverBackend] = {}
-  for name in sorted(available_backends()):
+  for name, entry in sorted(available_backends().items()):
     try:
-      out[name] = get_backend(name)
+      out[name] = _load_backend(name, entry)
     except Exception as exc:  # noqa: BLE001 - one broken plugin must not hide the others
       warnings.warn(f"could not load solver plugin {name!r}: {exc}", RuntimeWarning, stacklevel=2)
   return out
 
 
-def installed_backend_paths() -> list[tuple[Path, Path]]:
+def installed_backend_paths(backends: Mapping[str, SolverBackend]) -> list[tuple[Path, Path]]:
   out: list[tuple[Path, Path]] = []
-  for name, backend in loaded_backends().items():
+  for name, backend in backends.items():
     try:
       out.append((backend.include_dir(), backend.lib_dir()))
     except Exception as exc:  # noqa: BLE001 - one broken plugin must not hide the others
