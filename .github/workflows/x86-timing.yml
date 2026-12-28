@@ -34,7 +34,7 @@ jobs:
         with: {path: r707, ref: ac672c2981f18e601a11e3a9e40d42f8dfc68525}
 
       - uses: actions/checkout@v7
-        with: {path: now, ref: main}
+        with: {path: now, ref: efeea19f8eace8de5ae9971b1fc97881d6e746a7}
 
       - uses: astral-sh/setup-uv@v10.2.0
         with:
