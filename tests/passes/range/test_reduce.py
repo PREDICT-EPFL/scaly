@@ -346,13 +346,20 @@ def test_boolean_reduction_conditions_in_while_loop_and_vmap():
   assert count == steps
 
 
-def test_boolean_reductions_generate_boolean_c():
+def test_boolean_reductions_compose_in_boolean_c():
   @sc.function
-  def f(x: Annotated[sc.DenseTensor, sc.TensorType((64,), dtype=sc.dtypes.bool_)]):
-    return sc.any(x.block()), sc.all(x.block())
+  def f(
+    x: Annotated[sc.DenseTensor, sc.TensorType((64,), dtype=sc.dtypes.bool_)],
+    y: Annotated[sc.DenseTensor, sc.TensorType((64,), dtype=sc.dtypes.bool_)],
+  ):
+    return sc.all(x).block() & sc.any(y).block()
+
+  x = np.ones(64, dtype=bool)
+  y = np.arange(64) == 63
+  np.testing.assert_array_equal(f(x, y), np.all(x) & np.any(y))
 
   source = render_c_source(f)
-  assert "bool" in source
+  assert "bool data[" in source
   assert "double" not in source
 
 

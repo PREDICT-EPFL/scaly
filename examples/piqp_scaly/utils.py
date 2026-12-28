@@ -151,16 +151,16 @@ def masked_min(x: sc.Expr, mask: sc.Expr) -> sc.Expr:
 
 
 def all_true(mask: sc.Expr) -> sc.Expr:
-  return const_bool(True) if mask.size == 0 else (to_float(mask).min() > 0.5)
+  return sc.all(mask)
 
 
 def all_finite(*vectors: sc.Expr) -> sc.Expr:
   """Eigen's ``allFinite`` over several vectors."""
-  return functools.reduce(lambda a, b: a & b, (all_true(sc.isfinite(v)) for v in vectors))
+  return functools.reduce(lambda a, b: a & b, (sc.all(sc.isfinite(v)) for v in vectors))
 
 
 def any_true(mask: sc.Expr) -> sc.Expr:
-  return const_bool(False) if mask.size == 0 else (to_float(mask).max() > 0.5)
+  return sc.any(mask)
 
 
 _names: contextvars.ContextVar[Iterator[int]] = contextvars.ContextVar("_names", default=itertools.count())

@@ -245,7 +245,14 @@ def table(values: np.ndarray) -> RangeNode:
 
 
 # How two terms of each kind of reduction combine.
-REDUCTIONS = {"add": ProgramOp.ADD, "sub": ProgramOp.SUB, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM, "all": ProgramOp.AND}
+REDUCTIONS = {
+  "add": ProgramOp.ADD,
+  "sub": ProgramOp.SUB,
+  "max": ProgramOp.MAXIMUM,
+  "min": ProgramOp.MINIMUM,
+  "any": ProgramOp.OR,
+  "all": ProgramOp.AND,
+}
 
 
 def param(name: str, size: int, dtype: DType, kind: str, entries: tuple[int, int] | None = None) -> RangeNode:
@@ -273,6 +280,8 @@ def reduce(kind: str, body: RangeNode, ranges: Iterable[RangeNode], start: Range
 def identity(kind: str, dtype: DType) -> RangeNode:
   if kind == "add":
     return const(0, dtype)
+  if kind in {"any", "all"}:
+    return const(kind == "all", dtype)
   if dtype.is_integer:
     info = np.iinfo(dtype.numpy())
     return const(info.min if kind == "max" else info.max, dtype)

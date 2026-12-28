@@ -138,6 +138,10 @@ from a `Function`.
 
 ::: scaly.ir.expr.min
 
+::: scaly.all
+
+::: scaly.any
+
 ::: scaly.ir.expr.argmax
 
 ::: scaly.ir.expr.argmin
