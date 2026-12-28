@@ -357,15 +357,18 @@ BACKENDS = {"dense_blocks": MULTISTAGE_DENSE_BLOCKS, "sparse_data": MULTISTAGE_D
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("name", _cases(name for name in PROBLEMS if name != "partly_one_sided_masses"))
 def test_solve_follows_piqp(name, backend):
-  """The status, iterations and solution of PIQP's ``sparse_multistage`` solver, from both generated sparse backends."""
+  """The status, iterations and solution of PIQP's ``sparse_multistage`` solver, from both generated multistage backends and, once per problem, the plain sparse one."""
   problem, settings = PROBLEMS[name](), Settings(eps_abs=1e-6, eps_rel=1e-6)
   ours = solve(problem, settings, BACKENDS[backend], name=f"piqp_{BACKENDS[backend].name}_{name}")
   ref = reference.solve(**problem, settings=settings, kkt_solver=reference.SPARSE_MULTISTAGE)
-  plain = solve(problem, settings, piqp_scaly.SPARSE, name=f"piqp_sparse_{name}")
-  assert ours.status == ref.status == plain.status == Status.SOLVED
-  assert ours.info["iter"] == ref.info["iter"] == plain.info["iter"]
+  assert ours.status == ref.status == Status.SOLVED
+  assert ours.info["iter"] == ref.info["iter"]
   assert_same_result(ours.result, ref, rtol=1e-6)
-  assert_same_result(plain.result, ref, rtol=1e-6)
+  if backend == "dense_blocks":
+    plain = solve(problem, settings, piqp_scaly.SPARSE, name=f"piqp_sparse_{name}")
+    assert plain.status == Status.SOLVED
+    assert plain.info["iter"] == ref.info["iter"]
+    assert_same_result(plain.result, ref, rtol=1e-6)
 
 
 @pytest.mark.solver("piqp")
