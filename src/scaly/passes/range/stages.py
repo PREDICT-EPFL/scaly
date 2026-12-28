@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence, Set
 from dataclasses import dataclass, replace
 from functools import cache
 from typing import NamedTuple
@@ -449,26 +449,31 @@ def _fresh_param(buffer: RangeNode, fresh: Callable[[], str]) -> RangeNode:
   return param(fresh(), buffer.attrs["size"], buffer.dtype, buffer.attrs["kind"], buffer.attrs.get("entries"))
 
 
-def _choose(cond: RangeNode, a: RangeNode, b: RangeNode) -> RangeNode:
+def _choose(cond: RangeNode, yes: RangeNode, no: RangeNode) -> RangeNode:
   """Keep operations that both pieces perform outside the choice, including reads of the same value."""
-  if a is b:
-    return a
-  choice = alu(ProgramOp.SELECT, cond, a, b)
-  if a.dtype == b.dtype and a.dtype in (dtypes.int64, dtypes.bool_) and static(choice):
-    free, shape = box_of((choice,))
-    if all(not r.args for r in free) and math.prod(shape) <= TABULATE_LIMIT:
-      (data,) = tabulate((choice,), free, shape)
-      return from_box(data, free)
-  if a.op == b.op == RangeOp.INDEX and a.attrs == b.attrs and a.args[0] is b.args[0] and static(a.args[1]) and static(b.args[1]):
-    return index(a.args[0], _choose(cond, a.args[1], b.args[1]))
-  if a.op == b.op and a.attrs == b.attrs and a.dtype == b.dtype and isinstance(a.op, ProgramOp):
-    args = tuple(zip(a.args, b.args, strict=True))
-    if all(x.dtype == y.dtype for x, y in args):
-      return RangeNode(a.op, tuple(_choose(cond, x, y) for x, y in args), a.attrs, dtype=a.dtype)
-  return choice
+
+  @cache
+  def choose(a: RangeNode, b: RangeNode) -> RangeNode:
+    if a is b:
+      return a
+    choice = alu(ProgramOp.SELECT, cond, a, b)
+    if a.dtype == b.dtype and a.dtype in (dtypes.int64, dtypes.bool_) and static(choice):
+      free, shape = box_of((choice,))
+      if all(not r.args for r in free) and math.prod(shape) <= TABULATE_LIMIT:
+        (data,) = tabulate((choice,), free, shape)
+        return from_box(data, free)
+    if a.op == b.op == RangeOp.INDEX and a.attrs == b.attrs and a.args[0] is b.args[0] and static(a.args[1]) and static(b.args[1]):
+      return index(a.args[0], choose(a.args[1], b.args[1]))
+    if a.op == b.op and a.attrs == b.attrs and a.dtype == b.dtype and isinstance(a.op, ProgramOp):
+      args = tuple(zip(a.args, b.args, strict=True))
+      if all(x.dtype == y.dtype for x, y in args):
+        return RangeNode(a.op, tuple(choose(x, y) for x, y in args), a.attrs, dtype=a.dtype)
+    return choice
+
+  return choose(yes, no)
 
 
-def _stage_slice(source: RangeNode, position: RangeNode) -> RangeNode | None:
+def _stage_slice(source: RangeNode, position: RangeNode, shared: Set[RangeNode] = frozenset()) -> RangeNode | None:
   """Read a static slice of a store chain, recovering a regular read across the pieces that wrote it."""
   free, shape = box_of((position,))
   if any(r.args for r in free) or math.prod(shape) > TABULATE_LIMIT:
@@ -476,7 +481,8 @@ def _stage_slice(source: RangeNode, position: RangeNode) -> RangeNode | None:
   (requested,) = tabulate((position,), free, shape)
   left = np.ones(shape, dtype=bool)
   value = None
-  while source.op == RangeOp.STORE:
+  first = source
+  while source.op == RangeOp.STORE and (source is first or source not in shared):
     dest, at, body, *axes = source.args
     if is_update(source) or not static(at) or any(r.args for r in axes):
       return None
@@ -505,24 +511,51 @@ def _stage_slice(source: RangeNode, position: RangeNode) -> RangeNode | None:
   return None
 
 
+def _disjoint_slices(reads: Sequence[_Read]) -> bool:
+  """Whether distinct map arguments ask for separate parts of a value."""
+  spans = []
+  for read in reads:
+    if read.node is not None:
+      return False
+    attrs = read.by.attrs
+    start, stride = attrs["starts"][read.slot], attrs["strides"][read.slot]
+    stop = start + stride * (attrs["length"] - 1)
+    size = attrs["body"].inputs[attrs["n_carry"] + attrs["index"] + read.slot].attrs["size"]
+    spans.append((min(start, stop), max(start, stop) + size))
+  spans.sort()
+  return all(a[1] <= b[0] for a, b in zip(spans, spans[1:]))
+
+
 def _local_args(
   roots: list[RangeNode], once: set[RangeNode], done: set[RangeNode], fresh: Callable[[], str], ids: Iterator[int]
 ) -> dict[RangeNode, RangeNode] | None:
   """Make a map compute the private values its step reads when they come from another map's results."""
   order = toposort(roots)
+  reads, whole = _reads(order, roots)
   mapped: set[RangeNode] = set()
+  seen, shared = set(roots), set(roots)
   for node in order:
     if _is_map(node) or any(arg in mapped for arg in node.args):
       mapped.add(node)
+    for arg in node.args:
+      if arg.op == RangeOp.STORE:
+        if arg in seen:
+          shared.add(arg)
+        seen.add(arg)
+
+  @cache
+  def unshared(arg: RangeNode) -> bool:
+    return arg not in whole and _disjoint_slices(reads[arg])
+
   effects: dict[RangeNode, bool] = {}
   for outs in _maps(order, once):
     loop = _Loop(outs, fresh, ids)
     for i, (arg, formal, start, step) in enumerate(zip(loop.node.args, loop.body.inputs, loop.attrs["starts"], loop.attrs["strides"], strict=True)):
-      if arg.op != RangeOp.STORE or arg not in mapped or step < formal.attrs["size"] or effectful(arg, effects):
+      if arg.op != RangeOp.STORE or arg not in mapped or step < formal.attrs["size"] or not unshared(arg) or effectful(arg, effects):
         continue
       size = formal.attrs["size"]
       e = range_(next(ids), Dense(size))
-      value = _stage_slice(arg, simplify(loop.k * step + e + start))
+      value = _stage_slice(arg, simplify(loop.k * step + e + start), shared)
       if value is None or not any(_is_map(n.args[0]) for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX):
         continue
       if (value := loop.move(value)) is not None:
