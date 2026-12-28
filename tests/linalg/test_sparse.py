@@ -7,7 +7,9 @@ from __future__ import annotations
 from typing import Annotated
 from typing import Any, cast
 
+import gc
 import re
+import weakref
 
 from functools import partial
 
@@ -26,7 +28,7 @@ from scaly.ir.expr import ExprOp, topo
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
 from scaly.linalg import symbolic
-from scaly.linalg.sparse import _factorization
+from scaly.linalg.sparse import _factorization, _triangle
 from scaly.linalg.symbolic import ORDERINGS, Ordering
 from scaly.passes.range import lower_function
 
@@ -35,6 +37,29 @@ from .test_entry import _runs
 from .test_symbolic import _arrow, _banded, _multistage, _random
 
 STATUS = sc.TensorType((), sc.dtypes.int32)
+
+
+def test_sparse_factorization_releases_old_patterns() -> None:
+  def factor(size: int):
+    diagonal = tuple(range(size))
+    pattern = CanonicalPattern((size, size), diagonal, diagonal)
+    analysis = symbolic.ldl(pattern, "natural")
+    shape = sc.TensorType(pattern.shape, pattern=pattern)
+    function = _factorization("cholesky", "natural", shape)
+    columns = _triangle(pattern, lower=False)["cols"]
+    return weakref.ref(columns), weakref.ref(analysis), function
+
+  old_columns, old_analysis, old_function = factor(67)
+  old = weakref.ref(old_function)
+  del old_function
+  for size in range(2, 34):
+    latest = factor(size)[2]
+  gc.collect()
+  assert old() is None
+  assert old_analysis() is None
+  assert old_columns() is None
+  assert factor(33)[2] is latest
+
 
 PATTERNS = {
   "random": lambda: _random(18, 0.15, 5),

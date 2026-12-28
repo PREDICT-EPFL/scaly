@@ -348,8 +348,9 @@ The key is a SHA-256 hash over, in order:
 Changing the optimization level therefore gives a new key, as the `-O3` run
 shows. So does pointing `SCALY_CC` at another compiler, replacing the compiler
 or a wrapper script at the same path, or running on a CPU with other features.
-Each build checks the compiler's path, size and modification time, and runs
-the compiler again for the fingerprint only when one of them has changed.
+Scaly checks the executable's path and file metadata before reusing a compiler
+probe in the same process. Replacing the executable reruns the probes even when
+the replacement has the same size and modification time.
 Numerical inputs and runtime solver tuning never enter the key. Structural
 choices such as PIQP's `sparse` and SQP's `qp` change the generated interface and
 therefore the key.
@@ -373,8 +374,8 @@ a SHA-256 hash over:
 - a digest of the `Function`: its name, its input and output names, and every
   node's operation, type, name, lowering hint, constant values and attributes,
   with each called `Function` taken by its own digest
-- a digest of the installed source of Scaly and of its solver plugins, which
-  are the code that renders the C, with the Scaly, Python and NumPy versions
+- a digest of the installed Scaly compiler and solver plugin source, with the
+  Scaly, Python and NumPy versions
 - the cache version, the ABI signature, the host recipe, the compiler
   fingerprint, external-library fingerprints and the compile command, as
   in the cache key above, and the glibc version when glibc vector math is
@@ -391,10 +392,10 @@ like the libraries, to a temporary file renamed into place.
 
 A graph the digest cannot encode has no index key and is rendered as before.
 So is a function that a [`scaly.viz`](../api/viz.md) recording watches, and a
-function this process recompiled. A process whose Scaly or plugin source files
+function this process recompiled. A process whose compiler or solver plugin files
 changed after Scaly was imported, or less than two seconds before, renders
 every graph, because the files on disk may then not be the code that runs.
-Python writing bytecode into those directories does not count as a change.
+Visualization files and Python bytecode writes have no effect on the index key.
 Within a process, a second `Function` with the same generated source finds the
 artifact in an in-memory table and does not touch the compiler either.
 

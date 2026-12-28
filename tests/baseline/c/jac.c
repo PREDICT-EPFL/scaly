@@ -91,11 +91,11 @@ static inline __attribute__((always_inline)) void lanes_1(long long i, long long
   double ls[SCALY_WIDTH_4];
   for (long long k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) ls[k_4] = k[(((int64_t)(k_2[((i + k_4) < 3 ? (i + k_4) : 3)])) + (i_3 * ((int64_t)(k_3[((i + k_4) < 3 ? (i + k_4) : 3)]))))];
   lanes_4_vec l = *(const lanes_4_vec_mem*)ls;
-  lanes_4_vec v1 = l;
+  lanes_4_vec v2 = l;
   lanes_4_vec l_2;
   if (n == SCALY_WIDTH_4) l_2 = *(const lanes_4_vec_mem*)(&s0[i]);
   else for (long long k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) l_2[k_4] = s0[((i + k_4) < 3 ? (i + k_4) : 3)];
-  lanes_4_vec_st(&jac_znext_z[((i + v_5) + 8)], (v1 - (((double)0.050000000000000003 - (lanes_4_vec){}) * ((l_2 * ((double)v_7 - (lanes_4_vec){})) + (((double)v_8 - (lanes_4_vec){}) * v1)))), n);
+  lanes_4_vec_st(&jac_znext_z[((i + v_5) + 8)], (v2 - (((double)0.050000000000000003 - (lanes_4_vec){}) * ((l_2 * ((double)v_7 - (lanes_4_vec){})) + (((double)v_8 - (lanes_4_vec){}) * v2)))), n);
 }
 static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* jac_znext_z, const uint8_t* k_4, const int32_t* k_5, const double* k_6, int64_t i_5, int64_t v_9) {
   double ls[SCALY_WIDTH_4];
@@ -117,22 +117,23 @@ static inline void SCALY_KERNEL_dynamics_jac_znext_z(const double* __restrict z,
   for (long long i = 0; i < 2; ++i) {
     s0[i] = v;
   }
-  for (long long i_2 = 0; i_2 < 2; ++i_2) {
-    double acc = 0.0;
-    int64_t v_2 = (i_2 * -1);
-    int64_t v_3 = (i_2 * 2);
-    int64_t v_4 = (v_3 + -1);
-    for (long long r = 0; r < 2; ++r) {
-      acc = (acc + ((2.0 * z[(r + 2)]) * k[((v_2 + (r * v_4)) + 1)]));
-    }
-    s0[(i_2 + 2)] = (0.10000000000000001 * acc);
-  }
+  double acc = 0.0;
   double acc_2 = 0.0;
-  for (long long r_2 = 0; r_2 < 2; ++r_2) {
-    double v0 = z[(r_2 + 2)];
-    acc_2 = (acc_2 + (v0 * v0));
+  for (long long r = 0; r < 2; ++r) {
+    int64_t v_2 = (r + 2);
+    double v_3 = z[v_2];
+    double v_4 = (2.0 * v_3);
+    acc = (acc + (v_4 * k[(1 - r)]));
+    acc_2 = (acc_2 + (v_4 * k[((-1 + r) + 1)]));
   }
-  s1[0] = (0.10000000000000001 * acc_2);
+  s0[2] = (0.10000000000000001 * acc);
+  s0[3] = (0.10000000000000001 * acc_2);
+  double acc_3 = 0.0;
+  for (long long r_2 = 0; r_2 < 2; ++r_2) {
+    double v1 = z[(r_2 + 2)];
+    acc_3 = (acc_3 + (v1 * v1));
+  }
+  s1[0] = (0.10000000000000001 * acc_3);
   double v_8 = s1[0];
   for (long long i_3 = 0; i_3 < 2; ++i_3) {
     int64_t v_5 = (i_3 * 4);

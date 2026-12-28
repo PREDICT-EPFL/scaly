@@ -160,11 +160,13 @@ def _evaluate(e: Expr, args: list[np.ndarray]) -> np.ndarray | np.generic | None
         if kind == "add"
         else uniform
         if count
-        else {"max": -np.inf, "min": np.inf}[kind]
+        else {"max": -np.inf, "min": np.inf, "any": False, "all": True}[kind]
       )
       out = np.broadcast_to(np.asarray(result, dtype=e.type.dtype.numpy()), e.shape)
     elif kind == "add":
       out = np.sum(value, axis=axes, dtype=e.type.dtype.numpy())
+    elif kind in {"any", "all"}:
+      out = (np.any if kind == "any" else np.all)(value, axis=axes)
     else:
       out = (np.max if kind == "max" else np.min)(
         value,

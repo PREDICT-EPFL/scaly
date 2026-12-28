@@ -96,7 +96,7 @@ _VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCA
 _SELECTING = frozenset({ExprOp.CONCAT, ExprOp.STACK})
 """Views that choose a source at each coordinate, so each read costs a select."""
 _CONTROL = frozenset({ExprOp.CALL, ExprOp.EXTERN, ExprOp.COND, ExprOp.PRINT, ExprOp.LOOP})
-_ASSOCIATIVE = {op: kind for kind, op in REDUCTIONS.items() if kind != "all"}
+_ASSOCIATIVE = {op: kind for kind, op in REDUCTIONS.items() if kind not in {"any", "all"}}
 
 
 class _CannotTabulate(LoweringError):
@@ -959,7 +959,7 @@ def _stored_reduce(self: _Rangeify, node: Expr, coords: Coords, entries: np.ndar
 
   def build(v: list) -> RangeNode:
     total = pull.contribution(v[0], None)
-    if kind != "add":
+    if kind not in {"add", "any"}:
       if domain == 0:
         return identity(kind, node.type.dtype)
       total = alu(ProgramOp.SELECT, incomplete, combine_value(kind, total, zero), total)

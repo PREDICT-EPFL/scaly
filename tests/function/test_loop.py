@@ -90,6 +90,57 @@ def test_scan_of_length_zero_returns_the_init_bit_for_bit() -> None:
   assert got[0].tobytes() == z0.tobytes() and got[1].shape == (0,)
 
 
+@pytest.mark.parametrize("hint", ["scalar", "block", "opaque"])
+def test_lowering_hints_on_function_inputs(hint: str) -> None:
+  @sc.function
+  def passthrough(x: sc.Vector4d) -> sc.Tup[sc.Vector4d, sc.Vector4d]:
+    return sc.tup(getattr(x, hint)(), 2.0 * x)
+
+  @sc.function
+  def step(carry: sc.Vector4d, x: sc.Vector4d) -> sc.Tup[sc.Vector4d, sc.Vector4d]:
+    return sc.tup(carry + x, getattr(x, hint)())
+
+  @sc.function
+  def run(xs: Annotated[sc.MatrixXd, (2, 4)]):
+    def inline(carry: sc.Expr, x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+      return carry + x, getattr(x, hint)()
+
+    direct, (slices,) = sc.scan(step, sc.const(np.zeros(4)), (xs,), length=2)
+    final, (history,) = sc.scan(inline, sc.const(np.zeros(4)), (xs,), length=2)
+    return direct, slices, final, history
+
+  xs = np.arange(8.0).reshape(2, 4)
+  same, doubled = passthrough(xs[0])
+  np.testing.assert_array_equal(same, xs[0])
+  np.testing.assert_array_equal(doubled, 2 * xs[0])
+  direct, slices, final, history = run(xs)
+  np.testing.assert_array_equal(direct, xs.sum(axis=0))
+  np.testing.assert_array_equal(slices, xs)
+  np.testing.assert_array_equal(final, xs.sum(axis=0))
+  np.testing.assert_array_equal(history, xs)
+
+
+@pytest.mark.parametrize("loop", ["scan", "while_loop"])
+@pytest.mark.parametrize("starts_sparse", [False, True])
+def test_loop_reports_a_carry_changing_sparse_storage(loop: str, starts_sparse: bool) -> None:
+  @sc.function(bare=True)
+  def change_storage(carry, x):
+    return carry.to_dense() if starts_sparse else sc.sparsify(carry + x[:, None] * x[None, :])
+
+  initial = sc.sym("P", (3, 3))
+  if starts_sparse:
+    initial = sc.sparsify(initial)
+  entering, leaving = ("sparse", "dense") if starts_sparse else ("dense", "sparse")
+  fix = r"sc\.sparsify" if starts_sparse else r"\.to_dense\(\)"
+  match = rf"{loop}.*change_storage.*carry 0\b.*{entering}.*{leaving}.*{fix}"
+  with pytest.raises(TypeError, match=match):
+    if loop == "scan":
+      result = sc.scan(change_storage, initial, (sc.sym("xs", (5, 3)),), length=5)[0]
+    else:
+      result = sc.while_loop(lambda carry, x: x[0] > 0, change_storage, initial, params=(sc.sym("x", 3),), max_iter=5)[0]
+    ConcreteFunction._from_exprs("run", tuple(result.inputs().values()), (result,), tuple(result.inputs()), ("result",))
+
+
 def test_matrix_carry_kalman_filter_matches_numpy() -> None:
   """A matrix carry beside a vector carry: the covariance recursion of a Kalman filter."""
   n = 3

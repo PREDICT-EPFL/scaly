@@ -733,7 +733,18 @@ class Expr(Generic[_Storage]):
     return format_expr(self)
 
   def with_lowering(self, lowering: Lowering) -> Expr:
+    if self.op == ExprOp.INPUT and lowering != self.lowering:
+      return self._lowering_identity(lowering, name=self.name)
     return Expr(self.op, self.args, self.type, self.name, self.value, self.attrs, lowering)
+
+  def _lowering_identity(self, lowering: Lowering, *, name: str | None = None) -> Expr:
+    return Expr(ExprOp.RESHAPE, (self,), self.type, name=name, attrs={"shape": self.shape, "lowering_identity": True}, lowering=lowering)
+
+  def _without_lowering_identity(self) -> Expr:
+    node = self
+    while node.op == ExprOp.RESHAPE and node.attrs.get("lowering_identity"):
+      node = node.args[0]
+    return node
 
   def scalar(self) -> Expr:
     """Return this expression with a hint to expand its procedure into straight-line scalar code.
@@ -877,6 +888,14 @@ class Expr(Generic[_Storage]):
   def min(self, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
     """Minimum over axes, with the same rules as ``sc.min``."""
     return min(self, axis, keepdims=keepdims)
+
+  def any(self, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
+    """Reduce a boolean tensor with OR, as ``sc.any`` does."""
+    return any_(self, axis, keepdims=keepdims)
+
+  def all(self, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
+    """Reduce a boolean tensor with AND, as ``sc.all`` does."""
+    return all_(self, axis, keepdims=keepdims)
 
   def dot(self, other: ExprLike) -> Expr:
     return dot(self, other)
@@ -1727,10 +1746,13 @@ def _reduce(x: Expr, kind: str, axis: int | tuple[int, ...] | None = None) -> Ex
     raise ValueError("duplicate reduction axis")
   shape = tuple(n for i, n in enumerate(x.shape) if i not in axes)
   attrs = {"kind": kind, "axes": axes}
+  type_ = TensorType(
+    shape, dtype=x.type.dtype, diff=x.type.diff and not x.type.dtype.is_bool, pattern=stored_pattern(ExprOp.REDUCE, (x.type,), shape, attrs)
+  )
   return Expr(
     ExprOp.REDUCE,
     (x,),
-    TensorType(shape, dtype=x.type.dtype, diff=x.type.diff, pattern=stored_pattern(ExprOp.REDUCE, (x.type,), shape, attrs)),
+    type_,
     attrs=attrs,
     lowering=x.lowering,
   )
@@ -1748,6 +1770,39 @@ def max(x: ExprLike, axis: int | tuple[int, ...] | None = None, *, keepdims: boo
 def min(x: ExprLike, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
   """Minimum over axes, with the same shape, NaN and derivative rules as ``sc.max``."""
   return _extreme(x, "min", axis, keepdims)
+
+
+def any_(x: ExprLike | SparseArray, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
+  """Whether any entry is true over the chosen axes, or over all axes by default.
+
+  The input and result are boolean. Axes and ``keepdims`` follow ``Expr.sum``.
+  Structural zeros count as false. An empty reduction domain returns false.
+  """
+  return _logical_reduce(x, "any", axis, keepdims)
+
+
+def all_(x: ExprLike | SparseArray, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
+  """Whether every entry is true over the chosen axes, or over all axes by default.
+
+  The input and result are boolean. Axes and ``keepdims`` follow ``Expr.sum``.
+  Structural zeros count as false. An empty reduction domain returns true.
+  """
+  return _logical_reduce(x, "all", axis, keepdims)
+
+
+def _logical_reduce(value: ExprLike | SparseArray, kind: str, axis: int | tuple[int, ...] | None, keepdims: bool) -> Expr:
+  if isinstance(value, Expr):
+    dtype, is_bool = value.type.dtype, value.type.dtype.is_bool
+  elif isinstance(value, np.ndarray | np.generic) or _is_scipy_sparse(value):
+    dtype = getattr(value, "dtype", None)
+    is_bool = dtype == np.dtype(bool)
+  else:
+    dtype, is_bool = type(value).__name__, isinstance(value, bool)
+  if not is_bool:
+    raise TypeError(f"{kind} takes boolean values, got {dtype}; convert with sc.cast")
+  x = as_expr(value)
+  result = _reduce(x, kind, axis)
+  return result.reshape(tuple(1 if i in result.attrs["axes"] else n for i, n in enumerate(x.shape))) if keepdims else result
 
 
 def _extreme(x: ExprLike, kind: str, axis: int | tuple[int, ...] | None, keepdims: bool) -> Expr:

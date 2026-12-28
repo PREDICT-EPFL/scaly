@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.codegen import render_c_source
 from scaly.ir.expr import _reduce
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
@@ -288,3 +289,85 @@ def test_no_axis_sum_matches_numpy_up_to_the_sign_of_zero(lowering):
 
   data = np.array([-0.0, 0.0, 1.0])
   np.testing.assert_array_equal(np.asarray(f(data)), data.sum(axis=()))
+
+
+@pytest.mark.parametrize("shape", [(), (2, 3, 4), (2, 0, 3)])
+def test_boolean_reductions_match_numpy(shape):
+  axes = [None, ()] if not shape else [None, (), -2, (0, -1)]
+
+  @sc.function
+  def f(x: Annotated[sc.DenseTensor, sc.TensorType(shape, dtype=sc.dtypes.bool_)]):
+    return tuple((sc.any(x, axis), x.all(axis, keepdims=True)) for axis in axes)
+
+  mixed = np.zeros(shape, dtype=bool)
+  if mixed.ndim and mixed.size:
+    mixed[:, 0, :] = True
+    mixed[0, :, 0] = True
+  for data in (np.ones(shape, dtype=bool), mixed):
+    for (some, every), axis in zip(f(data), axes, strict=True):
+      np.testing.assert_array_equal(some, np.any(data, axis=axis), strict=True)
+      np.testing.assert_array_equal(every, np.all(data, axis=axis, keepdims=True), strict=True)
+
+
+@pytest.mark.parametrize("shape", [(5, 3), (5, 0), (0, 5, 3)])
+def test_sparse_boolean_reductions_count_structural_zeros(shape):
+  rows, cols = ((0, 0, 0, 1, 1, 3, 3, 3, 4), (0, 1, 2, 0, 2, 0, 1, 2, 1)) if shape[-1] else ((), ())
+  pattern = CanonicalPattern(shape[-2:], rows, cols)
+  axes = [None, -1, 0, ()]
+
+  @sc.function
+  def f(x: Annotated[sc.AnyTensor, sc.TensorType(shape, dtype=sc.dtypes.bool_, pattern=pattern), sc.CSR]):
+    return tuple((x.any(axis).to_dense(), sc.all(x, axis).to_dense()) for axis in axes)
+
+  values = np.ones((*shape[:-2], pattern.nnz), dtype=bool)
+  dense = np.zeros(shape, dtype=bool)
+  if pattern.nnz:
+    values[..., -2:] = False
+    dense[..., rows, cols] = values
+  for (some, every), axis in zip(f(values), axes, strict=True):
+    np.testing.assert_array_equal(some, np.any(dense, axis=axis), strict=True)
+    np.testing.assert_array_equal(every, np.all(dense, axis=axis), strict=True)
+
+
+def test_boolean_reduction_conditions_in_while_loop_and_vmap():
+  @sc.function
+  def usable(d: sc.Vector4d) -> sc.Scalar64:
+    ok = sc.all(sc.isfinite(d)) & ~sc.any(d <= 0.0)
+    return sc.where(ok, 1.0, 0.0)
+
+  @sc.function
+  def run(data: Annotated[sc.MatrixXd, (4, 4)]):
+    _, count = sc.while_loop(lambda d: usable(d) > 0.0, lambda d: d - 1.0, data[0], max_iter=5)
+    return sc.vmap(usable, 4)(data), count
+
+  data = np.array([[7.0, 6.0, 2.0, 8.0], [1.0, 0.0, 2.0, 4.0], [1.0, np.inf, 2.0, 4.0], [1.0, 2.0, np.nan, 4.0]])
+  mapped, count = run(data)
+  expected = np.all(np.isfinite(data), axis=1) & ~np.any(data <= 0.0, axis=1)
+  np.testing.assert_array_equal(mapped, expected.astype(float))
+  current, steps = data[0], 0
+  while steps < 5 and np.all(np.isfinite(current)) and not np.any(current <= 0.0):
+    current, steps = current - 1.0, steps + 1
+  assert count == steps
+
+
+def test_boolean_reductions_compose_in_boolean_c():
+  @sc.function
+  def f(
+    x: Annotated[sc.DenseTensor, sc.TensorType((64,), dtype=sc.dtypes.bool_)],
+    y: Annotated[sc.DenseTensor, sc.TensorType((64,), dtype=sc.dtypes.bool_)],
+  ):
+    return sc.all(x).block() & sc.any(y).block()
+
+  x = np.ones(64, dtype=bool)
+  y = np.arange(64) == 63
+  np.testing.assert_array_equal(f(x, y), np.all(x) & np.any(y))
+
+  assert "double" not in render_c_source(f)
+
+
+def test_boolean_reductions_reject_numeric_operands():
+  for name in ("any", "all"):
+    reduce = getattr(sc, name)
+    for data in (sc.const(1), np.array([0], dtype=np.int64), np.array([1.0]), np.array([1], dtype=np.float16), np.array([1], dtype=np.uint8)):
+      with pytest.raises(TypeError, match="[Bb]ool"):
+        reduce(data)

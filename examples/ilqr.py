@@ -137,7 +137,7 @@ def ilqr_iteration(
   gains: tuple[sc.Expr, sc.Expr, sc.Expr] = sc.scan(backward_step, terminal, (xs[:N], us, b(goal), b(mu)), length=N, reverse=True)[1]
   k, K, status = gains
   costs, xs_new, us_new = sc.vmap(rollout, len(ALPHAS))(sc.const(ALPHAS), b(xs), b(us), b(k), b(K), b(goal))
-  factored = sc.cast(status, "float64").sum() < 0.5  # every Q_uu was positive definite
+  factored = sc.all(sc.equal(status, 0))  # every Q_uu was positive definite
   costs = sc.where(sc.isfinite(costs) & factored, costs, np.inf)
   best = sc.argmin(costs)
   new_cost = sc.gather(costs, best)

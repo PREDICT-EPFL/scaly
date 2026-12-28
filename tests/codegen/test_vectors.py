@@ -526,3 +526,15 @@ def test_vector_math_wrappers_do_not_capture_user_names(tmp_path, names):
   path = tmp_path / "kernel.c"
   path.write_text(render_c_module(fun, vector_width=4).body)
   subprocess.run([*c_compiler(), "-O1", "-std=c99", "-c", str(path), "-o", str(tmp_path / "kernel.o")], check=True, capture_output=True)
+
+
+@pytest.mark.parametrize(("columns", "held"), [(4, 0), (8, 1)])
+def test_clang_leaves_a_loop_of_eight_vector_sums_as_it_is(columns, held):
+  import scaly as sc
+
+  @sc.function
+  def product(A: Annotated[sc.MatrixXd, (4, 64)], B: Annotated[sc.MatrixXd, (columns, 64)]):
+    return A @ B.T
+
+  source = sc.codegen.render_c_source(product, vector_width=4)
+  assert source.count("#pragma clang loop unroll(disable)\n#endif\n") == held

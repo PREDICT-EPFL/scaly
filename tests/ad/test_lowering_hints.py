@@ -8,6 +8,7 @@ import re
 import numpy as np
 import pytest
 
+from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 import scaly as sc
@@ -17,6 +18,42 @@ from scaly.ir.expr import is_map, topo
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import Lowering
 from scaly.passes.range import lower_function, main_proc
+
+
+def test_a_hinted_input_can_still_be_differentiated() -> None:
+  x = sc.sym("x", 4)
+  hinted = x.scalar()
+  grad = sc.gradient(sc.sumsqr(hinted), hinted)
+  function = ConcreteFunction._from_exprs("hinted_input_gradient", (hinted,), (grad,), ("x",), ("grad",))
+  value = np.arange(4.0)
+  np.testing.assert_array_equal(function(value), 2 * value)
+
+
+def test_differentiation_inside_a_function_keeps_hinted_input_uses() -> None:
+  @sc.function
+  def derivatives(x: sc.Vector4d):
+    hinted = x.scalar()
+    product = hinted * x
+    loss = sc.sumsqr(product)
+    return (
+      sc.gradient(sc.sumsqr(hinted), x),
+      sc.gradient(loss, x),
+      sc.jacobian(product, hinted),
+      sc.hessian(loss, hinted),
+      jvp(loss, hinted, sc.const(np.ones(4))),
+      sc.sparse_jacobian(product, hinted).to_dense(),
+      sc.sparse_hessian(loss, hinted).to_dense(),
+    )
+
+  value = np.arange(4.0)
+  hinted_grad, mixed_grad, jac, hess, tangent, sparse_jac, sparse_hess = derivatives(value)
+  np.testing.assert_array_equal(hinted_grad, 2 * value)
+  np.testing.assert_array_equal(mixed_grad, 4 * value**3)
+  np.testing.assert_array_equal(jac, np.diag(2 * value))
+  np.testing.assert_array_equal(hess, np.diag(12 * value**2))
+  np.testing.assert_array_equal(tangent, (4 * value**3).sum())
+  np.testing.assert_array_equal(sparse_jac, jac)
+  np.testing.assert_array_equal(sparse_hess, hess)
 
 
 @pytest.mark.parametrize("hint", ["scalar", "block"])

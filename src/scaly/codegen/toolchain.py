@@ -213,13 +213,14 @@ def _run_cpuid_probe(command: tuple[str, ...], parent: Path | None) -> str:
 
 
 @lru_cache(maxsize=4)
-def _probe_host_cpu(command: tuple[str, ...]) -> _HostCpu | None:
+def _probe_host_cpu(key: _CompilerKey) -> _HostCpu | None:
   """Build and run ``_CPUID_PROBE`` with ``command``, asking the CPU directly so compilers that predate AVX10 still find it.
 
   Retries under ``cache_root()`` when the default temp directory is mounted ``noexec``. Returns
   ``None`` if the probe cannot be built or run, so callers fall back without surfacing a probe error
   before normal JIT error handling.
   """
+  command, *_ = key
   try:
     try:
       out = _run_cpuid_probe(command, None)
@@ -243,8 +244,13 @@ def _probe_host_cpu(command: tuple[str, ...]) -> _HostCpu | None:
 
 
 def _host_cpu() -> _HostCpu | None:
-  """Read host x86-64 CPUID facts via the default C compiler, caching per compiler command."""
-  return None if (compiler := find_c_compiler()) is None else _probe_host_cpu(compiler.command)
+  """Read host x86-64 CPUID facts via the default C compiler."""
+  if (compiler := find_c_compiler()) is None:
+    return None
+  try:
+    return _probe_host_cpu(_compiler_key(compiler.command))
+  except OSError:
+    return None
 
 
 def _native_avx512_supported(cpu: _HostCpu | None) -> bool:
@@ -269,13 +275,14 @@ def _use_avx512() -> bool:
   return _native_avx512_supported(_host_cpu()) if AVX512 is None else AVX512
 
 
-type _CompilerKey = tuple[tuple[str, ...], str, int, int, str | None]
+type _CompilerKey = tuple[tuple[str, ...], str, tuple[int, int, int, int, int], str | None]
 
 
 def _compiler_key(command: tuple[str, ...]) -> _CompilerKey:
   executable = Path(shutil.which(command[0]) or command[0]).resolve()
   stat = executable.stat()
-  return command, str(executable), stat.st_size, stat.st_mtime_ns, os.environ.get("MACOSX_DEPLOYMENT_TARGET")
+  identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+  return command, str(executable), identity, os.environ.get("MACOSX_DEPLOYMENT_TARGET")
 
 
 def _native_flags(command: tuple[str, ...]) -> tuple[str, ...]:
@@ -412,7 +419,7 @@ def compiler_fingerprint(command: tuple[str, ...]) -> str:
 
 @lru_cache(maxsize=8)
 def _executable_fingerprint(key: _CompilerKey, flags: tuple[str, ...]) -> str:
-  command, executable, size, mtime_ns, _ = key
+  command, executable, (_, _, size, mtime_ns, _), _ = key
   version = subprocess.run([*command, "--version"], text=True, capture_output=True, check=True).stdout
   parts = [command, executable, size, mtime_ns, version, _probe_native_macros(key, flags)]
   return hashlib.sha256(json.dumps(parts).encode()).hexdigest()

@@ -506,6 +506,22 @@ print(peaks.ravel())  # [2. 5.]
 print(indices)  # [2 2]
 ```
 
+`sc.any(x)` is true if at least one entry is true, and `sc.all(x)` is true if
+every entry is true. Both take and return boolean arrays. The methods `x.any()`
+and `x.all()` do the same, and all four follow `x.sum()` for `axis` and
+`keepdims`. Structural zeros in a sparse array count as false. Reducing an
+empty domain gives false for `any` and true for `all`.
+
+```python
+@sc.function
+def usable(d: sc.Vector4d) -> sc.Scalar64:
+    ok = sc.all(sc.isfinite(d)) & ~sc.any(d <= 0.0)
+    return sc.where(ok, 1.0, 0.0)
+
+print(usable(np.array([1.0, 2.0, 3.0, 4.0])))  # 1.0
+print(usable(np.array([1.0, 0.0, 3.0, 4.0])))  # 0.0
+```
+
 `sc.diag(vector)` builds a diagonal matrix, and `sc.diag(matrix)` extracts
 its diagonal. The optional integer `k` selects a diagonal above the main one
 when positive and below when negative.

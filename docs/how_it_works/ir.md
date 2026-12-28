@@ -124,7 +124,7 @@ Arity is the number of operands.
 | Selection       | `select`                                      | 3        | `sc.where`, derivative of the chosen branch |
 | Conversion      | `cast`                                        | 1        | A derivative between floating types only  |
 | Integer         | `floordiv`, `mod`                             | 2        | Rounding down, as in NumPy                |
-| Reduction       | `reduce`                                      | 1        | Sum, maximum or minimum over chosen axes |
+| Reduction       | `reduce`                                      | 1        | Sum, maximum, minimum, `any` or `all` over chosen axes |
 | Shape           | `reshape`, `transpose`                        | 1        | Size-preserving reshape, axis permutation |
 | Indexing        | `slice`, `gather`, `scatter`                  | 1, 2 or 3 | Gather and scatter take int64 index operands |
 | Assembly        | `stack`, `concat`                             | Variable | Along one axis                            |
@@ -269,7 +269,7 @@ step that has just run. [Lowering and optimization](lowering.md) describes them.
 | `const`                          | A scalar constant or a read-only table                               |
 | `range`                          | An index variable over a domain                                      |
 | `index`                          | Read a buffer, a table or a store at one flat position               |
-| `reduce`                         | Combine a value over ranges of its own, by sum, maximum or minimum   |
+| `reduce`                         | Combine a value over ranges of its own, by sum, difference, maximum, minimum, `any` or `all` |
 | `store`                          | Write a value at a position of a buffer, at every point of its ranges |
 | `call`                           | A call, a mapped call, a branch, a print or external C               |
 | `carried_loop`                   | A loop that carries values from one step to the next                 |

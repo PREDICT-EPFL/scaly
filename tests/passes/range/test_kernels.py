@@ -68,7 +68,7 @@ def test_a_tile_keeps_a_register_per_row(tmp_path, lanes) -> None:
   """C compilers disagree on how to merge scalar sums, and GCC 13 transposes the operand, so the C states the registers."""
   module = render_c_module(_tile(32), vector_width=lanes)
   (helper,) = [n for n in walk_program(module.program) if "vector_helper" in n.attrs]
-  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 4
+  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == (8 if lanes == 2 else 4)
   assert [loop for loop in _loops(module.program) if loop[0] == RangeKind.REDUCE] == [(RangeKind.REDUCE, 32, 1)]
   assert not _scratch(module.program)
   rng = np.random.default_rng(74)
@@ -142,7 +142,7 @@ def test_a_short_row_runs_in_lanes_before_a_longer_loop() -> None:
   (helper,) = [n for n in walk_program(render_c_module(product, vector_width=4).program) if "vector_helper" in n.attrs]
   loads = {(n.args[0].attrs["buffer"], n.args[0].attrs["lane_stride"]) for n in walk_program(helper) if n.op == ProgramOp.LOAD}
   assert loads == {("A", 0), ("B", 1)}
-  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 4
+  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 8
 
 
 @pytest.mark.parametrize(("lanes", "registers"), [(2, 2), (4, 1), (8, 1), ("auto", 2)])
@@ -174,3 +174,111 @@ def test_a_tile_mapped_over_lanes_takes_one_row_at_a_time() -> None:
   assert any(n.attrs.get("vector_mapped") for n in walk_program(program))
   loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
   assert {len({n.attrs["target"] for n in loop.args if n.attrs.get("ordered_reduction")}) for loop in loops} == {4}
+
+
+def _sums(loop: ProgramNode) -> set[str]:
+  return {n.attrs["target"] for n in loop.args[1:] if n.attrs.get("ordered_reduction")}
+
+
+def _passes(program: ProgramNode, terms: int) -> list[ProgramNode]:
+  loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  return [n for n in loops if n.args[0].args[1].attrs.get("value") == terms]
+
+
+def _first(index: ProgramNode, lanes: int) -> int:
+  """The value of an index in the first step of every loop."""
+  if index.op == ProgramOp.VAR:
+    return lanes if index.attrs["name"].startswith("SCALY_WIDTH") else 0
+  if index.op == ProgramOp.CONST_INT:
+    return index.attrs["value"]
+  a, b = (_first(arg, lanes) for arg in index.args)
+  return {ProgramOp.ADD: a + b, ProgramOp.MUL: a * b}[index.op]
+
+
+@pytest.mark.parametrize("lanes", [2, 4])
+def test_one_pass_computes_several_columns_of_a_transposed_product(tmp_path, lanes) -> None:
+  @sc.function
+  def transposed(A: Annotated[sc.MatrixXd, (32, 64)], B: Annotated[sc.MatrixXd, (32, 64)]):
+    return A @ B.T
+
+  program = render_c_module(transposed, vector_width=lanes).program
+  helpers = [n for n in walk_program(program) if "vector_helper" in n.attrs]
+  assert helpers
+  for helper in helpers:
+    results = [n for n in walk_program(helper) if n.op == ProgramOp.STORE and n.args[0].attrs["buffer"].startswith("transposed")]
+    columns = {_first(n.args[0].args[0], lanes) % 32 for n in results}
+    (loop,) = _passes(helper, 64)
+    assert 1 < len(columns) <= len(_sums(loop))
+
+  A, B = np.random.default_rng(741).normal(size=(2, 32, 64))
+  actual = np.empty((32, 32))
+  _run_raw(program, tmp_path, [A, B], [actual])
+  np.testing.assert_allclose(actual, A @ B.T, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("lanes", [1, 4])
+@pytest.mark.parametrize("columns", [3, 7])
+def test_a_few_columns_share_a_pass(tmp_path, lanes, columns) -> None:
+  @sc.function
+  def narrow(A: Annotated[sc.MatrixXd, (8, 33)], B: Annotated[sc.MatrixXd, (33, columns)]):
+    return A @ B
+
+  program = render_c_module(narrow, vector_width=lanes).program
+  assert min(len(_sums(loop)) for loop in _passes(program, 33)) > 1
+  assert any("vector_helper" in n.attrs for n in walk_program(program)) == (lanes > 1)
+  A, B = np.random.default_rng(741).normal(size=(8, 33)), np.random.default_rng(742).normal(size=(33, columns))
+  actual = np.empty((8, columns))
+  _run_raw(program, tmp_path, [A, B], [actual])
+  np.testing.assert_allclose(actual, A @ B, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize(("terms", "stored"), [(25, True), (3, False)])
+def test_a_product_inside_a_norm_is_stored_unless_it_outgrows_its_operands(tmp_path, terms, stored) -> None:
+  @sc.function
+  def norm(A: Annotated[sc.MatrixXd, (24, terms)], B: Annotated[sc.MatrixXd, (terms, 24)]):
+    return (A @ B).abs().max()
+
+  program = render_c_module(norm, vector_width=4).program
+  assert ((24 * 24,) in [n.attrs["shape"] for n in _scratch(program)]) == stored
+  assert {len(_sums(loop)) for loop in _passes(program, terms)} == ({8} if stored else {1})
+  A, B = np.random.default_rng(741).normal(size=(24, terms)), np.random.default_rng(742).normal(size=(terms, 24))
+  actual = np.empty(1)
+  _run_raw(program, tmp_path, [A, B], [actual])
+  np.testing.assert_allclose(actual, np.abs(A @ B).max(), rtol=1e-12)
+
+
+def test_a_test_that_stops_early_does_not_compute_its_products_first(tmp_path) -> None:
+  @sc.function
+  def below(A: Annotated[sc.MatrixXd, (24, 25)], B: Annotated[sc.MatrixXd, (25, 24)], limit: sc.Scalar64):
+    return sc.where((A @ B).abs().max() <= limit, 1.0, 0.0)
+
+  program = render_c_module(below, vector_width=4).program
+  assert (24 * 24,) not in [n.attrs["shape"] for n in _scratch(program)]
+  A, B = np.random.default_rng(741).normal(size=(24, 25)), np.random.default_rng(742).normal(size=(25, 24))
+  largest = np.abs(A @ B).max()
+  for limit, expected in ((largest * 1.01, 1.0), (largest * 0.99, 0.0)):
+    _run_raw(program, tmp_path, [A, B, np.array([limit])], [actual := np.empty(1)])
+    assert actual == expected
+
+
+def test_a_mask_beside_a_copied_operand_is_read_in_place(tmp_path) -> None:
+  @sc.function(symbolic_only=True)
+  def signed(X, W, mask):
+    terms = X[:, :, None] * W[None]
+    return sc.where(mask[None, :, None], terms, -terms).sum(1)
+
+  @sc.function
+  def mapped(
+    X: Annotated[sc.DenseTensor, sc.TensorType((9, 3, 17))],
+    W: Annotated[sc.MatrixXd, (17, 33)],
+    mask: Annotated[sc.DenseTensor, sc.TensorType((9, 17), sc.dtypes.bool_)],
+  ):
+    return sc.vmap(signed, 9)(X, sc.broadcast(W), mask)
+
+  program = render_c_module(mapped, vector_width=4).program
+  assert {n.dtype.name for n in _scratch(program)} == {"float64"}
+  rng = np.random.default_rng(741)
+  X, W, mask = rng.normal(size=(9, 3, 17)), rng.normal(size=(17, 33)), rng.random((9, 17)) < 0.5
+  actual = np.empty((9, 3, 33))
+  _run_raw(program, tmp_path, [X, W, mask], [actual])
+  np.testing.assert_allclose(actual, np.where(mask[:, None], X, -X) @ W, rtol=1e-12, atol=1e-12)
