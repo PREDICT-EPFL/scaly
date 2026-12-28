@@ -17,13 +17,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2]
+        machine: [1, 2, 3]
         setting:
-          - {name: gcc-4-lanes, cc: gcc, avx512: "0"}
           - {name: clang-4-lanes, cc: clang, avx512: "0"}
           - {name: clang-8-lanes, cc: clang, avx512: ""}  # GCC 13.3 gets AVX-512 shuffles wrong, so Scaly gives it four lanes
         include:
-          - {machine: 3, setting: {name: clang-8-lanes, cc: clang, avx512: ""}}
           - {machine: 4, setting: {name: clang-8-lanes, cc: clang, avx512: ""}}
     env:
       SCALY_AVX512: ${{ matrix.setting.avx512 }}
@@ -39,9 +37,9 @@ jobs:
       - uses: actions/checkout@v7
         with: {path: main, ref: efeea19f8eace8de5ae9971b1fc97881d6e746a7}
       - uses: actions/checkout@v7
-        with: {path: final, ref: d8eb24fc1cfc3511b1aea006c5c6566e23681c3a}
-      - name: Make the variants
-        run: for v in cap4 swap; do cp -r final $v; patch -d $v -p1 < bench/x86_timing/variants/$v.patch; done
+        with: {path: previous, ref: d8eb24fc1cfc3511b1aea006c5c6566e23681c3a}
+      - uses: actions/checkout@v7
+        with: {path: final, ref: baf3bb05d8bd3470fb137ced16b320de9b0e35f5}
 
       - uses: astral-sh/setup-uv@v10.2.0
         with:
@@ -64,7 +62,7 @@ jobs:
         run: |
           sudo apt-get update -q && (sudo apt-get install -yq clang-20 || sudo apt-get install -yq clang-19) >/dev/null
           mkdir bin && ln -s "$(command -v clang-20 || command -v clang-19)" bin/clang
-          PATH="$PWD/bin:$PATH" bash bench/x86_timing/run.sh out ${{ matrix.setting.cc }} before=before main=main final=final cap4=cap4 swap=swap
+          PATH="$PWD/bin:$PATH" bash bench/x86_timing/run.sh out ${{ matrix.setting.cc }} before=before main=main previous=previous final=final
 
       - uses: actions/upload-artifact@v7
         if: always()
