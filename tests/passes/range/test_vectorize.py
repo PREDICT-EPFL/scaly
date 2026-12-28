@@ -186,13 +186,10 @@ def _mapped_matvec(weights, batch, variant):
   return mapped
 
 
-@pytest.mark.parametrize(
-  ("variant", "lanes"),
-  [("plain", 4), ("tanh", 4), ("broadcast", 4)],
-)
-def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, variant):
+@pytest.mark.parametrize("variant", ["plain", "tanh", "broadcast"])
+def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(variant):
   weights = np.random.default_rng(0).normal(size=(8, 512))
-  module = render_c_module(_mapped_matvec(weights, 64, variant), vector_width=lanes)
+  module = render_c_module(_mapped_matvec(weights, 64, variant), vector_width=4)
   proc = module.program.args[-1]
   nodes = list(walk_program(proc))
   assert not any(n.op == ProgramOp.CALL for n in nodes)
