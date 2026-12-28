@@ -7,7 +7,33 @@ import pytest
 from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 import scaly as sc
-from scaly.ir.expr import is_map
+from scaly.ir.expr import invocation_key, is_map
+
+
+def test_forward_groups_used_map_outputs_in_one_invocation() -> None:
+  @sc.function
+  def pair(x: sc.Vector2d) -> sc.Tup[Annotated[sc.Vector2d, "vector"], Annotated[sc.Scalar64, "total"]]:
+    return sc.tup(x.sin().block(), (x.cos() * x).sum().block())
+
+  @sc.function
+  def scalar(xs: Annotated[sc.MatrixXd, (5, 2)]) -> sc.Scalar64:
+    a, b = sc.vmap(pair, 5)(xs)
+    return a.sum() + (b * b).sum()
+
+  forward = sc.forward(scalar)
+  xs = np.linspace(-0.9, 0.8, 10).reshape(5, 2)
+  seed = np.linspace(0.7, -0.5, 10).reshape(5, 2)
+
+  def reference(x):
+    return np.sin(x).sum() + np.square((np.cos(x) * x).sum(axis=1)).sum()
+
+  step = 1e-5
+  expected = (reference(xs + step * seed) - reference(xs - step * seed)) / (2 * step)
+  np.testing.assert_allclose(forward(xs, seed), expected, atol=1e-8, rtol=1e-8)
+
+  primal = as_concrete(pair)
+  helpers = [node for node in as_concrete(forward).nodes if is_map(node) and node.attrs["callee"] is not primal]
+  assert len({invocation_key(node) for node in helpers}) == 1, [(node.attrs["callee"].name, node.attrs["output"]) for node in helpers]
 
 
 def test_grad_factory_over_vmap_matches_unrolled_and_finite_difference() -> None:
