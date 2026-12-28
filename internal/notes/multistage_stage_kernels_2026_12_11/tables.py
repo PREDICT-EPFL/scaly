@@ -19,7 +19,7 @@ from scaly.passes.range import lower_function
 
 from piqp_scaly import Settings, build_solver
 from piqp_scaly.benchmark_problems import oscillating_masses
-from piqp_scaly.multistage import SPARSE_MULTISTAGE
+from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS
 
 spec = importlib.util.spec_from_file_location("chain_mass", "examples/case_studies/chain_mass_scenario/problem.py")
 assert spec is not None and spec.loader is not None
@@ -35,7 +35,7 @@ for N in map(int, sys.argv[2:]):
   else:
     q = oscillating_masses(N)
     P, A, G, h_l, h_u = q.P, q.A, q.G, q.h_l, q.h_u
-  solver = build_solver(P, A, G, h_l, h_u, settings=Settings(), backend=SPARSE_MULTISTAGE, name=f"tables_{problem}_{N}")
+  solver = build_solver(P, A, G, h_l, h_u, settings=Settings(), backend=MULTISTAGE_DENSE_BLOCKS, name=f"tables_{problem}_{N}")
   for part in ("setup", "solve", "update"):
     tables = [len(n.attrs["values"]) for n in walk_program(lower_function(getattr(solver, part))) if n.op == ProgramOp.BUFFER and n.attrs.get("index_table")]
     print(problem, N, part, sorted(tables, reverse=True)[:4], flush=True)

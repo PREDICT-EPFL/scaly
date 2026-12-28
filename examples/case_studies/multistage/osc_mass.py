@@ -102,9 +102,9 @@ def _settings() -> Any:
 
 def _backend(name: str) -> Any:
   from piqp_scaly import SPARSE
-  from piqp_scaly.multistage import SPARSE_MULTISTAGE
+  from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS, MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA
 
-  return {"sparse": SPARSE, "sparse_multistage": SPARSE_MULTISTAGE}[name]
+  return {"sparse": SPARSE, "multistage_dense_blocks": MULTISTAGE_DENSE_BLOCKS, "multistage_dense_blocks_sparse_data": MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA}[name]
 
 
 def procedures(program: Any) -> dict[str, dict[str, Any]]:
@@ -188,7 +188,7 @@ def check(T: int, backend: str, masses: int = MASSES, seed: int = SEED) -> dict[
   flat = lambda tree: [leaf for part in tree for leaf in flat(part)] if isinstance(tree, tuple) else [tree]  # noqa: E731
   x = np.asarray(dict(zip(SOLUTION_FIELDS, flat(solution), strict=True))["x"])
   iters = int(np.asarray(dict(zip(INFO_FIELDS, flat(info), strict=True))["iter"]))
-  kkt = reference.SPARSE_MULTISTAGE if backend == "sparse_multistage" else reference.SPARSE_LDLT_COND
+  kkt = reference.SPARSE_MULTISTAGE if backend.startswith("multistage") else reference.SPARSE_LDLT_COND
   ref = reference.solve(**q, settings=_settings(), kkt_solver=kkt)
   return {
     "status": FROM_SCALY_STATUS[sc.ScalySolveStatus(int(status))].name,
@@ -227,7 +227,7 @@ def main() -> None:
   parser.add_argument("--T", default="5,20,76", help="horizons, comma separated")
   parser.add_argument("--masses", type=int, default=MASSES, help="number of masses")
   parser.add_argument("--seed", type=int, default=SEED, help="seed of the random Q, R and x_0")
-  parser.add_argument("--backend", default="sparse", choices=("sparse", "sparse_multistage"))
+  parser.add_argument("--backend", default="sparse", choices=("sparse", "multistage_dense_blocks", "multistage_dense_blocks_sparse_data"))
   parser.add_argument("--out", type=Path, default=ROOT / "benchmarks" / "results" / f"osc_mass_workspace_{datetime.date.today():%Y_%m_%d}")
   parser.add_argument("--check", action="store_true", help="also run the solver and compare it with PIQP")
   args = parser.parse_args()
