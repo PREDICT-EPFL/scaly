@@ -12,6 +12,7 @@ from scaly.ir.types import dtypes
 F64 = dtypes.float64
 X = param("x", 4, F64, "input")
 T = param("t", 4, F64, "private")
+U = param("u", 4, F64, "private")
 Y = param("y", 4, F64, "output")
 AXIS = range_(1, Dense(4))
 G = RangeGraph((X,), (Y,), (store(Y, AXIS, index(X, AXIS), (AXIS,)),))
@@ -92,6 +93,47 @@ def test_a_conditional_branch_takes_its_operands_size_and_dtype(formal: RangeNod
 def test_a_malformed_call_reports_its_boundary_rule(attrs: dict) -> None:
   with pytest.raises(VerifyError, match="call-operands"):
     verify_range((_write(_call(**attrs)),))
+
+
+@pytest.mark.parametrize(
+  "args,attrs,dtype,diagnostic",
+  [
+    ((const(0.0, F64),), {}, F64, "control inputs must be buffers or stored results"),
+    ((X,), {"callee": 3}, F64, "CALL requires a callee symbol"),
+    ((X,), {"outputs": ((0, T), (1.0, U))}, F64, "control outputs must pair distinct integer slots"),
+    (
+      (X,),
+      {"outputs": ((0, T), (1, RangeNode(RangeOp.PARAM, attrs={"kind": "private", "size": 4}, dtype=F64)))},
+      F64,
+      "control output buffers must have valid PARAM attributes",
+    ),
+    ((X,), {"output": 2}, F64, "control result must select one of the distinct output slots"),
+    ((X,), {"size": 3}, F64, "control result dtype and size must match its selected buffer"),
+    ((X,), {}, dtypes.float32, "control result dtype and size must match its selected buffer"),
+  ],
+  ids=["operands", "callee", "slot-type", "output-buffer", "result-slot", "result-size", "result-dtype"],
+)
+def test_invalid_second_call_result_keeps_its_diagnostic(args, attrs, dtype, diagnostic) -> None:
+  first = _call(outputs=((0, T), (1, U)))
+  second = RangeNode(first.op, args, {**first.attrs, "output": 1, **attrs}, dtype=dtype)
+  with pytest.raises(VerifyError, match=f"call-operands.*{diagnostic}"):
+    verify_range((_write(first), _write(second)))
+
+
+def test_second_conditional_result_checks_its_branch_arguments() -> None:
+  selector = param("flag", 1, dtypes.bool_, "input")
+  other = param("other", 4, F64, "output")
+  branch = replace(G, outputs=(Y, other), stores=(*G.stores, store(other, AXIS, index(X, AXIS), (AXIS,))))
+  first = RangeNode(
+    RangeOp.CALL,
+    (selector, X),
+    {**_call().attrs, "kind": "cond", "outputs": ((0, T), (1, U)), "branches": (branch,), "branch_symbols": ("only",)},
+    dtype=F64,
+  )
+  bad_branch = replace(branch, inputs=(param("wide", 8, F64, "input"),))
+  second = RangeNode(first.op, first.args, {**first.attrs, "output": 1, "branches": (bad_branch,)}, dtype=F64)
+  with pytest.raises(VerifyError, match="call-operands.*conditional branch arguments must match its operands in number, dtype and size"):
+    verify_range((_write(first), _write(second)))
 
 
 def test_a_carried_loop_rejects_a_mapped_domain() -> None:
