@@ -582,7 +582,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
       selected |= {r for r, sums in reducers.items() if all(splits(n, r) for n in sums)}
     offsets: dict[RangeNode, RangeNode] = {}
     for r, sums in reducers.items():
-      # A loaded origin belongs to the reduction that reads it. Other binders may have a different scope.
+      # A loaded origin can move to the loop only within the scope of the reduction that reads it.
       if len(sums) != 1 or r not in selected or not isinstance(domain_of(r), Carried) or not r.args:
         continue
       (n,) = sums
@@ -597,7 +597,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         terms, offset = linear(position)
         if terms.get(r) == 1 and not any(r in ranges(t) for t in terms if t is not r):
           origin = simplify(combine({t: c for t, c in terms.items() if t is not r}, offset))
-          if origin.op == RangeOp.INDEX:
+          if origin.op == RangeOp.INDEX and ranges(origin) <= ranges(n):
             offsets[r] = origin
             break
     rewritten: dict[RangeNode, RangeNode] = {}

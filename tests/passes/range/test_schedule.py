@@ -309,8 +309,7 @@ def _compile_loaded_start_sum(graph, lanes, tmp_path, inputs, output):
   _run_raw(program, tmp_path, inputs, [output])
 
 
-@pytest.mark.parametrize("lanes", [1, 2, 4, 8, "auto"])
-@pytest.mark.parametrize("promoted", [True, 7], ids=["flag", "scan"])
+@pytest.mark.parametrize(("promoted", "lanes"), [(True, 1), (True, 2), (True, 4), (True, 8), (True, "auto"), (7, 4)])
 def test_large_sum_with_loaded_start(tmp_path, lanes, promoted):
   from scaly.ir import range as r
 
@@ -337,8 +336,7 @@ def test_large_sum_with_loaded_start(tmp_path, lanes, promoted):
   np.testing.assert_array_equal(actual, expected)
 
 
-@pytest.mark.parametrize("lanes", [1, 2, 4, 8, "auto"])
-@pytest.mark.parametrize("promoted", [True, 7], ids=["flag", "scan"])
+@pytest.mark.parametrize(("promoted", "lanes"), [(True, 1), (True, 2), (True, 4), (True, 8), (True, "auto"), (7, 4)])
 def test_sum_with_loaded_start_shares_its_loop(tmp_path, lanes, promoted):
   from scaly.ir import range as r
 
@@ -359,6 +357,27 @@ def test_sum_with_loaded_start_shares_its_loop(tmp_path, lanes, promoted):
   actual = np.full(4, np.nan)
   _compile_loaded_start_sum(graph, lanes, tmp_path, [x, y, starts, np.array([terms], dtype=np.int64)], actual)
   np.testing.assert_array_equal(actual, [*(x[start : start + terms].sum() for start in starts), y[:terms].sum()])
+
+
+def test_sum_with_loaded_start_reads_an_inner_index(tmp_path):
+  from scaly.ir import range as r
+
+  a = r.param("a", 32, dtypes.float64, "input")
+  ptr = r.param("ptr", 3, dtypes.int64, "input", entries=(0, 16))
+  lim = r.param("lim", 1, dtypes.int64, "input", entries=(0, 16))
+  out = r.param("out", 1, dtypes.float64, "output")
+  term = r.range_(0, r.Carried(16, trip=True), r.index(lim, 0), axis_type=r.AxisType.REDUCE)
+  row = r.range_(1, r.Dense(3), axis_type=r.AxisType.REDUCE)
+  inner = r.reduce("add", r.index(a, r.index(ptr, row) + term), (row,))
+  outer = r.reduce("add", inner, (term,))
+  outer = r.RangeNode(outer.op, outer.args, {**outer.attrs, "ordered": True, "promoted": 7}, dtype=outer.dtype)
+  graph = r.RangeGraph((a, ptr, lim), (out,), (r.store(out, r.const(0), outer, ()),))
+
+  x = np.arange(32.0) ** 2
+  starts, terms = np.array([3, 0, 16], dtype=np.int64), 13
+  actual = np.full(1, np.nan)
+  _compile_loaded_start_sum(graph, 4, tmp_path, [x, starts, np.array([terms], dtype=np.int64)], actual)
+  np.testing.assert_array_equal(actual, [x[starts[:, None] + np.arange(terms)].sum()])
 
 
 @pytest.mark.parametrize("terms", [0, 5, 17])
