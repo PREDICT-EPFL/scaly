@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Container, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 import math
@@ -115,8 +115,8 @@ class _ScalarFacts:
 class _Budget:
   remaining: int | None
   work: int | None = WORK_LIMIT
-  longest: int | None = None  # the most terms of one sum
-  paid: set[RangeNode] = field(default_factory=set)
+  longest: int | None = None  # the most terms of one sum, and operations of a scan that became sums
+  paid: Container[RangeNode] = field(default_factory=set)
   seen: set[RangeNode] = field(default_factory=set)
 
   def __contains__(self, value: RangeNode) -> bool:
@@ -224,6 +224,7 @@ class _Evaluator:
     self.templates = templates
     self.arrays = dict(bindings or {})
     self.controls: dict[str, dict[int, _Buffer]] = {}
+    self.scans: dict[RangeNode, _Budget] = {}  # what is left for each scan that became sums, by its range
     self.store_buffer, self.has_unroll = store_buffer, has_unroll
     self.simplified = {} if simplified is None else simplified
     self.scalars: dict[bool | None, dict[RangeNode, RangeNode]] = {None: {}, False: {}, True: {}}
@@ -282,6 +283,10 @@ class _Evaluator:
       if not auto and not any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops):
         operands = tuple(self.value(a, env, False) if self.has_unroll(a) else a for a in (start, body))
         return rebuild(node, (*operands, *loops))
+    if (name := node.attrs.get("block")) is not None:
+      error = _Dynamic(f"a `.block()` hint keeps `{name}` as loops")
+      error.operation = f"`sc.scan` of `{name}`"
+      raise error
     result = self.value(start, env, auto) if auto is None or self.has_unroll(start) else start
     op = REDUCTIONS[node.attrs["kind"]]
     memo = self.simplified if auto is None else None
@@ -293,6 +298,8 @@ class _Evaluator:
       terms += result is not before and not is_const(result)
       if self.budget.longest is not None and terms > self.budget.longest:
         raise _OverBudget(_TOO_LARGE)
+    if node.attrs.get("promoted") and self.budget.longest is not None:
+      self.scans.setdefault(loops[0], _Budget(self.budget.longest - 1, paid=self.budget)).spend(result)
     return result
 
   def value(self, node: RangeNode, env: dict[RangeNode, RangeNode], auto: bool | None = None) -> RangeNode:

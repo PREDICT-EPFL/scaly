@@ -633,7 +633,12 @@ class _Rangeify:
         continue
       kind = _ASSOCIATIVE[operation]
       start = index(args[j], self.position(sibling, coords))
-      total = RangeNode(RangeOp.REDUCE, (start, value, r), {"kind": kind, "ordered": True, "promoted": True}, dtype=sibling.type.dtype)
+      total = RangeNode(
+        RangeOp.REDUCE,
+        (start, value, r),
+        {"kind": kind, "ordered": True, "promoted": True, "block": fun.name if fun._effective_lowering == "block" else None},
+        dtype=sibling.type.dtype,
+      )
       out[j] = self.simplify(store(param(self.private(), max(sibling.type.storage_size, 1), sibling.type.dtype, "private"), position, total, loops))
     return out
 

@@ -315,7 +315,9 @@ the loop and
 `passes/range/schedule.py`: 4096 scalar operations for the ranges one function
 writes out, where a value that several entries share counts once, and 256 for a
 fixed-length `sc.scan`, which is unrolled below that limit even in the entry
-point. A solver call also keeps its caller in loop form. A derivative built
+point. A scan that only accumulates a sum, a minimum or a maximum
+has the same limit in a called function, but stays a loop in the entry point.
+A solver call also keeps its caller in loop form. A derivative built
 from a hinted function inherits the hint, so a scalar stage model gets scalar
 derivative procedures too.
 

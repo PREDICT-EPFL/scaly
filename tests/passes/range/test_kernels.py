@@ -134,14 +134,17 @@ def test_a_tile_called_twice_stays_one_procedure() -> None:
   tile = _tile(32)
 
   @sc.function
-  def host(A: Annotated[sc.MatrixXd, (8, 32)], B: Annotated[sc.MatrixXd, (32, 4)]):
-    return tile(A[:4], B), tile(A[4:], B)
+  def difference(A: Annotated[sc.MatrixXd, (8, 32)], B: Annotated[sc.MatrixXd, (32, 4)]):
+    return tile(A[:4], B) - tile(A[4:], B)
 
-  program = render_c_module(host, vector_width=4).program
-  *_, entry = program.args
-  assert [proc.attrs["name"] for proc in program.args] == ["tile", "host"]
-  assert [n.attrs["callee"] for n in walk_program(entry) if n.op == ProgramOp.CALL] == ["tile", "tile"]
-  assert not _loops(entry) and not _scratch(program)
+  @sc.function
+  def host(A: Annotated[sc.MatrixXd, (8, 32)], B: Annotated[sc.MatrixXd, (32, 4)]):
+    return difference(A, B)
+
+  procedures = {proc.attrs["name"]: proc for proc in render_c_module(host, vector_width=4).program.args}
+  calls = {name: [n.attrs["callee"] for n in walk_program(proc) if n.op == ProgramOp.CALL] for name, proc in procedures.items()}
+  assert calls == {"tile": [], "difference": ["tile", "tile"], "host": ["difference"]}
+  assert len(_passes(procedures["tile"], 32)) == 1
 
 
 def test_a_cholesky_panel_is_straight_line_code(isolated_cache) -> None:

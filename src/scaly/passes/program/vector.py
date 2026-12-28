@@ -138,7 +138,8 @@ class LaneBuilder:
     for name, index in indices.items():
       inner = [substitute_var(n, name, index) for n in inner]
     vector = p.for_(lane_range, inner)
-    outer_range = p.range_(outer_name, start, stop, step=p.mul(p.const_int(max(1, len(registers))), width), kind=RangeKind.SERIAL)
+    groups = max(1, len(registers))
+    outer_range = p.range_(outer_name, start, stop, step=p.mul(p.const_int(groups), width), kind=RangeKind.SERIAL)
     result = p.for_(outer_range, [vector])
     return ProgramNode(
       result.op,
@@ -146,15 +147,10 @@ class LaneBuilder:
       {
         **result.attrs,
         "vector_helper": helper,
-        "vector_count": count // max(1, len(registers)),
+        "vector_count": count // groups,
         "vector_mapped": bool(rng.attrs.get("mapped")),
-        **(
-          {"vector_registers": len(registers)}
-          if registers
-          else {"vector_single": True}
-          if single_group and vector_width != "auto" and count == vector_width
-          else {}
-        ),
+        **({"vector_registers": len(registers)} if registers else {}),
+        **({"vector_single": True} if single_group and vector_width != "auto" and count == groups * cap else {}),
       },
       dtype=result.dtype,
     ), promoted
