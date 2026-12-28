@@ -19,10 +19,11 @@ jobs:
       matrix:
         machine: [1, 2, 3]
         setting:
+          - {name: gcc-4-lanes, cc: gcc, avx512: "0"}
           - {name: clang-4-lanes, cc: clang, avx512: "0"}
-          - {name: clang-8-lanes, cc: clang, avx512: ""}  # GCC 13.3 gets AVX-512 shuffles wrong, so Scaly gives it four lanes
         include:
-          - {machine: 4, setting: {name: clang-4-lanes, cc: clang, avx512: "0"}}
+          - {machine: 1, setting: {name: clang-8-lanes, cc: clang, avx512: ""}}
+          - {machine: 2, setting: {name: clang-8-lanes, cc: clang, avx512: ""}}
     env:
       SCALY_AVX512: ${{ matrix.setting.avx512 }}
     steps:
@@ -37,11 +38,13 @@ jobs:
       - uses: actions/checkout@v7
         with: {path: main, ref: efeea19f8eace8de5ae9971b1fc97881d6e746a7}
       - uses: actions/checkout@v7
-        with: {path: previous, ref: d8eb24fc1cfc3511b1aea006c5c6566e23681c3a}
+        with: {path: old, ref: d8eb24fc1cfc3511b1aea006c5c6566e23681c3a}
       - uses: actions/checkout@v7
-        with: {path: final, ref: baf3bb05d8bd3470fb137ced16b320de9b0e35f5}
-      - name: Give the last version the solver sources of the others, whose names the programs import
-        run: rm -r final/examples && cp -r previous/examples final/examples
+        with: {path: previous, ref: baf3bb05d8bd3470fb137ced16b320de9b0e35f5}
+      - uses: actions/checkout@v7
+        with: {path: final, ref: 093322feca66416fe1865fc1ce0c620cad748f5d}
+      - name: Give the last versions the solver sources of the others, whose names the programs import
+        run: for v in previous final; do rm -r $v/examples; cp -r old/examples $v/examples; done
 
       - uses: astral-sh/setup-uv@v10.2.0
         with:
