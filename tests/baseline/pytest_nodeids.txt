@@ -4119,6 +4119,7 @@ tests/ir/test_range_control.py::test_invalid_second_call_result_keeps_its_diagno
 tests/ir/test_range_control.py::test_invalid_second_call_result_keeps_its_diagnostic[result-size]
 tests/ir/test_range_control.py::test_invalid_second_call_result_keeps_its_diagnostic[result-slot]
 tests/ir/test_range_control.py::test_invalid_second_call_result_keeps_its_diagnostic[slot-type]
+tests/ir/test_range_control.py::test_range_spec_check_override_runs_for_each_result
 tests/ir/test_range_control.py::test_second_conditional_result_checks_its_branch_arguments
 tests/ir/test_range_spec.py::test_a_carried_store_loop_needs_a_trip_count[False]
 tests/ir/test_range_spec.py::test_a_carried_store_loop_needs_a_trip_count[True]

@@ -22,6 +22,7 @@ _STORAGE = frozenset({RangeOp.STORE, RangeOp.SPARSE_CONTRACT})
 _LOOP_AXES = frozenset({AxisType.LOOP, AxisType.VECTOR, AxisType.UNROLL})
 _REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
 _MISSING = object()
+_SPEC_CHECK = Spec.check
 
 type _CheckedControls = dict[str, tuple[RangeNode, dict[int, RangeNode]]]
 
@@ -58,7 +59,7 @@ def verify_range(
         "verify_range: node op=range failed rule 'range-attrs': a Carried range may be VECTOR only in an unordered REDUCE; a CARRIED_LOOP never splits"
       )
     control = node.op in CONTROL
-    result = _check_control(node, spec, controls) if control and type(spec) is Spec else spec.check(node)
+    result = _check_control(node, spec, controls) if control else spec.check(node)
     if result is not None:
       rule, diag = result
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule {rule.description!r}: {diag}")
@@ -72,6 +73,7 @@ def verify_range(
         if result is not None:
           rule, diag = result
           raise VerifyError(f"verify_range: node op=range failed rule {rule.description!r}: {diag}")
+  controls.clear()
   for node in roots:
     if node.op != RangeOp.STORE:
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'store-roots': root must be a STORE")
@@ -190,6 +192,8 @@ def _index_operands(n: RangeNode) -> str | None:
 
 
 def _check_control(n: RangeNode, spec: Spec, checked: _CheckedControls) -> tuple[Rule, str] | None:
+  if type(spec) is not Spec or Spec.check is not _SPEC_CHECK or "check" in vars(spec):
+    return spec.check(n)
   for rule in spec.candidates(n.op):
     diag = _control_operands(n, checked) if rule.check is _control_operands else rule.check(n)
     if diag is not None:

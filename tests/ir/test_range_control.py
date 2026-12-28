@@ -5,8 +5,8 @@ from dataclasses import replace
 import pytest
 
 from scaly.ir.range import AxisType, Carried, Dense, Mapped, RangeGraph, RangeNode, RangeOp, const, index, param, range_, store
-from scaly.ir.range_spec import verify_range
-from scaly.ir.spec import VerifyError
+from scaly.ir.range_spec import spec_range, verify_range
+from scaly.ir.spec import Rule, VerifyError
 from scaly.ir.types import dtypes
 
 F64 = dtypes.float64
@@ -134,6 +134,22 @@ def test_second_conditional_result_checks_its_branch_arguments() -> None:
   second = RangeNode(first.op, first.args, {**first.attrs, "output": 1, "branches": (bad_branch,)}, dtype=F64)
   with pytest.raises(VerifyError, match="call-operands.*conditional branch arguments must match its operands in number, dtype and size"):
     verify_range((_write(first), _write(second)))
+
+
+def test_range_spec_check_override_runs_for_each_result(monkeypatch: pytest.MonkeyPatch) -> None:
+  spec = spec_range.merge()
+  rule = Rule(RangeOp.CALL, "custom-call-check", lambda n: "second result rejected" if n.attrs["output"] == 1 else None)
+  check = spec.check
+  first, second = (_call(outputs=((0, T), (1, U)), output=i) for i in range(2))
+
+  def check_override(n: RangeNode) -> tuple[Rule, str] | None:
+    if rule.applies(n) and (diagnostic := rule.check(n)) is not None:
+      return rule, diagnostic
+    return check(n)
+
+  monkeypatch.setattr(spec, "check", check_override)
+  with pytest.raises(VerifyError, match="custom-call-check.*second result rejected"):
+    verify_range((_write(first), _write(second)), spec)
 
 
 def test_a_carried_loop_rejects_a_mapped_domain() -> None:
