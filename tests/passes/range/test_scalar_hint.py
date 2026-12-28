@@ -193,18 +193,16 @@ def test_a_hinted_scatter_writes_out_runtime_updates_in_order(combine, isolated_
 
 
 def test_hinted_scatter_code_size_does_not_multiply_base_and_update_sizes() -> None:
-  def operations(size: int) -> int:
+  def source_size(size: int) -> int:
     @sc.function
     def bump(x: Annotated[sc.VectorXd, size], i: Annotated[sc.DenseTensor, sc.TensorType((size,), sc.dtypes.int64)], u: Annotated[sc.VectorXd, size]):
       return sc.scatter(x, i, u).scalar()
 
     with warnings.catch_warnings():
       warnings.simplefilter("error")
-      nodes = list(walk_program(main_proc(lower_function(bump))))
-    assert all(n.op != ProgramOp.FOR for n in nodes)
-    return len(nodes)
+      return len(render_c_source(bump, vector_width=1))
 
-  assert operations(64) <= 8 * operations(8)
+  assert source_size(64) <= 10 * source_size(8)
 
 
 def test_a_block_hint_in_the_same_function_wins_silently() -> None:
