@@ -17,14 +17,14 @@ SIZES = (3, 10, 20)
 
 @cache
 def _solver(backend: str, n: int):
+  from examples.piqp_scaly import DENSE, MULTISTAGE_DENSE_BLOCKS, SPARSE, Settings, build_solver
   from examples.piqp_scaly.benchmark_problems import oscillating_masses
-  from scaly.solvers.generated.qp_ipm import DENSE, MULTISTAGE_DENSE_BLOCKS, QPSettings, SPARSE, build_qp_solver
 
   qp = oscillating_masses(n)._asdict()
-  settings = QPSettings()
+  settings = Settings()
   structure = {name: value for name, value in qp.items() if name not in ("c", "b")}
   selected = {"dense": DENSE, "sparse": SPARSE, "multistage": MULTISTAGE_DENSE_BLOCKS}[backend]
-  return build_qp_solver(**structure, settings=settings, backend=selected), qp, settings
+  return build_solver(**structure, settings=settings, backend=selected), qp, settings
 
 
 def build(backend: str, n: int):
@@ -33,9 +33,8 @@ def build(backend: str, n: int):
 
 
 def sample(backend: str, n: int, function) -> Sample:
-  from examples.piqp_scaly import reference
-  from scaly.solvers.generated.qp_ipm import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS, Status
-  from scaly.solvers.stats import ScalySolveStatus
+  from examples.piqp_scaly import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS, Status, reference
+  from scaly import ScalySolveStatus
 
   solver, qp, settings = _solver(backend, n)
   state = solver.setup(solver.values(**qp))

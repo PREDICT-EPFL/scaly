@@ -6,8 +6,7 @@ import contextlib
 import contextvars
 import copy
 import functools
-import itertools
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any
 
@@ -133,18 +132,24 @@ def all_finite(*vectors: Expr) -> Expr:
   return functools.reduce(lambda a, b: a & b, (sc_all(isfinite(v)) for v in vectors))
 
 
-_names: contextvars.ContextVar[Iterator[int]] = contextvars.ContextVar("_generated_solver_names", default=itertools.count())
+_names: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("_generated_solver_names", default=None)
 
 
 def unique_name(stem: str) -> str:
   """Return a Function name unique within the active ``fresh_names`` scope."""
-  return f"{stem}_{next(_names.get())}"
+  counter = _names.get()
+  if counter is None:
+    counter = [0]
+    _names.set(counter)
+  idx = counter[0]
+  counter[0] = idx + 1
+  return f"{stem}_{idx}"
 
 
 @contextlib.contextmanager
 def fresh_names() -> Generator[None]:
   """Reset `unique_name` numbering from zero so generated Functions have deterministic names for the JIT cache."""
-  token = _names.set(itertools.count())
+  token = _names.set([0])
   try:
     yield
   finally:

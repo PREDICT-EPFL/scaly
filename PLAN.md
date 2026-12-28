@@ -32,11 +32,13 @@ Everything except the solver iteration itself is shared under `src/scaly/solvers
   - Hooked into `sc.solver(problem, "qp_ipm", options=...)`, refusing derivatives through a solve (`CustomRules.refuse_derivative`), populating `SolverStats`
   - Moved algorithm out of `examples/piqp_scaly/` (leaving `dense_example.py`, `reference.py`, `benchmark_problems.py`, thin `__init__.py` shim), updated `benchmarks/problems/oscillating_masses.py` and existing tests
   - Verified exact PIQP iteration parity on `small_qp`, `masses10`, `masses40`, `oscillating_masses`, `scaled_cost`, `wrong_ok`, partial updates (`preconditioner_reuse_on_update=True`), and 98 tests + ruff + ty + smoke + byte-identical C snapshots passing
-- [in_progress] **M3: `nlp_ipm` (Fatrop's algorithm with restoration, clean-room)**
-  - Phase 3a: Filter IPM + restoration on dense/sparse LDL^T and shared Block Cholesky (`delta=1e-8` + iterative refinement)
-  - Phase 3b: General `Riccati` linear solver (`kkt/riccati.py`) and integration with `nlp_ipm`
-  - Verify against Fatrop/IPOPT on `hs71`, `cartpole20`, `cartpole60`, HoloHover `shot` (81 recorded solves), `scaled_cost`, `wrong_ok`, and restoration fixtures
-- [in_progress] **M4: `nlp_sqp` (laOPT SQP in Scaly with `qp_ipm` inside)** (delegated to `claude-opus-5-6` in isolated worktree)
+- [done] **M3: `nlp_ipm` (Fatrop's algorithm with restoration, clean-room)**
+  - Phase 3a: Clean-room WB06 + F23 + Fatrop BSD-2 filter IPM with monotone barrier update, inertia correction, SOC, soft restoration, and L1-elastic hard restoration (`src/scaly/solvers/generated/nlp_ipm/`) on dense Cholesky, sparse LDL^T (`sc.linalg.analyze`), and shared multistage block Cholesky (`MultistageKKT` + iterative refinement)
+  - Phase 3b: General stagewise Riccati recursion (`src/scaly/solvers/generated/kkt/riccati.py`) using `sc.scan` over identical stage segments + Woodbury-Cholesky soft dynamics for restoration, supporting both uniform `DiscreteOCP` and varying-shape stages (HoloHover `shot`)
+  - Verified on `hs71` (8 iters, exact `17.01401729` across dense/sparse/block), `cartpole20` (12 iters matching Fatrop on sparse/block/riccati, `max|z-zf| <= 1.5e-11`), `cartpole60` (12 iters vs Fatrop 14 on sparse/block/riccati, `max|z-zf| <= 3.3e-10`), `scaled_cost` (`1e-6`/`1`/`1e6` all `< 3e-9`), `wrong_ok` (`opening`/`opening_inf`/`crossed`), hard restoration (infeasible detection + recovery), and HoloHover `shot` (62/62 valid solves `OK` on both `riccati` at 1.19 ms/solve and `block` at 1.65 ms/solve; exact 19==19 iters at `tol=1e-8`, `max|xr-xf|=2.58e-6`)
+  - Fixed `test_determinism` (`itertools.count` removed from `common.py`) and `test_public_api` (`oscillating_masses.py`)
+  - 43 tests + ruff + ty + byte-identical C snapshots passing
+- [in_progress] **M4: `nlp_sqp` (laOPT SQP in Scaly with `qp_ipm` inside)** (completed by `claude-opus-5-6` at `0ba480ed`; integrating next)
   - Modified LDL^T / normal-space convexification in Scaly
   - SQP loop with `qp_ipm` setup + partial updates, filter and L1-merit/watchdog globalization
   - Verify against `scaly-sqp` on `hs71`, `cartpole20`, `cartpole60`, `scaled_cost`, `wrong_ok`

@@ -6,7 +6,7 @@ from typing import Any
 
 from ..problem import Problem
 
-GENERATED_BACKENDS: frozenset[str] = frozenset({"qp_ipm"})
+GENERATED_BACKENDS: frozenset[str] = frozenset({"qp_ipm", "nlp_ipm"})
 
 
 def is_generated_backend(name: str) -> bool:
@@ -18,4 +18,8 @@ def build_generated(problem: Problem[Any, Any], backend: str, *, name: str, opti
     from .qp_ipm import build_qp_ipm
 
     return build_qp_ipm(problem, name=name, options=options)
+  if backend == "nlp_ipm":
+    from .nlp_ipm import build_nlp_ipm
+
+    return build_nlp_ipm(problem, name=name, options=options)
   raise KeyError(f"unknown generated solver backend {backend!r}")
