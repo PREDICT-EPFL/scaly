@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
 
 import numpy as np
-from scipy.sparse import csr_array
 
 from ..function.concrete import ConcreteFunction, _JVP, _JVPMany, _VmapAdjoint
 from ..function.sugar import _loop_node, _mapped_call, _cond_node
@@ -33,6 +32,9 @@ from ..passes.expr import simplify_cse_fixpoint
 from .helpers import HelperKey, helper_name
 from .rules import _mask_of, _masked, _sample_stored, accumulate, activity, carry_masks, cotangent_mask, move_mask
 from .sparsity import _callee_mask, _depends_on, _incidence, _mask_sparsity, _prunable_support, _stored_slots, column_coloring
+
+if TYPE_CHECKING:
+  from scipy.sparse import csr_array
 
 _Pushforward = Callable[[Sequence[Expr], dict[Expr, Expr], int, str], tuple[Expr | None, ...]]
 _Pullback = Callable[[Sequence[Expr], Sequence[Expr], Sequence[Expr]], tuple[Expr, ...]]

@@ -3,6 +3,9 @@ from __future__ import annotations
 import ast
 import importlib.util
 import inspect
+import os
+import subprocess
+import sys
 from pathlib import Path
 from collections.abc import Sequence
 from typing import get_type_hints
@@ -30,6 +33,54 @@ from scaly.solvers.ocp import DiscreteOCP, StageConstraint
 from scaly.solvers.problem import NO_LB, NO_UB, Bounded, Problem, ProblemSpec
 from scaly.solvers.qp import NotQuadratic, QPData, qp_problem
 from scaly.solvers.solver import Solver
+
+
+def test_scipy_sparse_loads_on_demand(tmp_path: Path) -> None:
+  script = """\
+from __future__ import annotations
+
+import sys
+from typing import Annotated, get_args
+
+import numpy as np
+import scaly as sc
+from scaly.ir.layout import SparseArray
+
+assert "scipy.sparse" not in sys.modules
+
+type Vector = Annotated[sc.AnyTensor, sc.TensorType((3,))]
+
+@sc.function
+def dense(x: Vector) -> sc.Vector3d:
+  return x + sc.const(np.ones(3))
+
+@sc.function
+def negate(x: sc.SparseTensor) -> sc.SparseTensor:
+  return -x
+
+x = np.arange(3.0)
+np.testing.assert_array_equal(dense(x), x + 1)
+assert "scipy.sparse" not in sys.modules
+
+from scipy import sparse
+
+assert set(get_args(SparseArray.__value__)) == {sparse.coo_array, sparse.csr_array, sparse.csc_array}
+
+class SparseMatrix(sparse.coo_matrix):
+  pass
+
+class SparseArraySubclass(sparse.coo_array):
+  pass
+
+for constructor in (SparseMatrix, SparseArraySubclass):
+  value = constructor(([2.0, 3.0], ([0, 0], [1, 1])), shape=(1, 3))
+  np.testing.assert_array_equal(negate(value).toarray(), [[0.0, -5.0, 0.0]])
+  assert sc.const(value).type.pattern.nnz == 1
+"""
+  result = subprocess.run(
+    [sys.executable, "-c", script], env={**os.environ, "SCALY_CACHE_DIR": str(tmp_path)}, capture_output=True, text=True, timeout=300
+  )
+  assert result.returncode == 0, result.stderr
 
 
 def test_public_exports_are_canonical() -> None:

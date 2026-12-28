@@ -9,10 +9,9 @@ import inspect
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import numpy as np
-from scipy import sparse
 
 from ..ir.expr import Expr
-from ..ir.layout import bind_sparse
+from ..ir.layout import _is_scipy_sparse, bind_sparse
 from ..ir.types import CanonicalPattern, DType, TensorType, as_shape, dtypes
 from .concrete import ConcreteFunction, DerivSpec
 from .annotated import _read_spec
@@ -114,7 +113,7 @@ def _validate_skeleton(spec: _Spec, skeleton: Any, what: str) -> tuple[TensorTyp
 
 
 def _check_bare_leaf(value: Any, what: str) -> None:
-  if not isinstance(value, (Expr, np.ndarray, np.generic, int, float)) and not sparse.issparse(value):
+  if not isinstance(value, (Expr, np.ndarray, np.generic, int, float)) and not _is_scipy_sparse(value):
     raise TypeError(f"{what}: bare function leaves must be Expr, ndarray, SciPy sparse or numeric scalars; use np.asarray or annotate the parameter")
 
 
@@ -128,7 +127,7 @@ def _bound_dtype(value: Any) -> DType:
   """The dtype a dtype hole binds from an expression, a NumPy or SciPy array, or a Python value."""
   if isinstance(value, Expr):
     return value.type.dtype
-  return dtypes.from_name((value if sparse.issparse(value) else np.asarray(value)).dtype.name)
+  return dtypes.from_name((value if _is_scipy_sparse(value) else np.asarray(value)).dtype.name)
 
 
 def _mangle(
@@ -385,7 +384,7 @@ class Function[Parameters, Result]:
       decl = None if spec is None else spec.decls[0]
       name = "input" if spec is None else spec.names[0]
       infer_dtype = spec is None or _dtype_hole(decl)
-      if infer_dtype and not isinstance(value, Expr) and not sparse.issparse(value):
+      if infer_dtype and not isinstance(value, Expr) and not _is_scipy_sparse(value):
         value = np.asarray(value)
       dtype = _bound_dtype(value) if infer_dtype else TensorType(()).dtype if decl is None else decl.dtype
       if isinstance(value, Expr):
@@ -402,7 +401,7 @@ class Function[Parameters, Result]:
         raise ValueError(f"{what}: expected shape {decl.shape} for {name!r}, got {shape}")
       if spec is None or _pattern_hole(decl):
         pattern = value.type.pattern if isinstance(value, Expr) else None
-        if sparse.issparse(value):
+        if _is_scipy_sparse(value):
           pattern, value = bind_sparse(value, dtype.numpy())
           canonical.append(len(prepared))
         prepared.append(value)

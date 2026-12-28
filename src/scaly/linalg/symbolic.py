@@ -27,8 +27,6 @@ from hashlib import sha256
 from typing import Literal
 
 import numpy as np
-from scipy import sparse
-from scipy.sparse.csgraph import reverse_cuthill_mckee
 
 from scaly.ir.types import CanonicalPattern
 
@@ -123,17 +121,19 @@ def ldl(pattern: CanonicalPattern, ordering: Ordering = "amd") -> LDLSymbolic:
 
 
 def _analyze(pattern: CanonicalPattern, ordering: Ordering) -> LDLSymbolic:
+  from scipy.sparse import csr_array
+
   n = pattern.shape[0]
   rows, cols = np.asarray(pattern.rows, dtype=np.int64), np.asarray(pattern.cols, dtype=np.int64)
   off = rows != cols
-  adjacency = sparse.csr_array(
-    (np.ones(2 * int(off.sum())), (np.concatenate([rows[off], cols[off]]), np.concatenate([cols[off], rows[off]]))), shape=(n, n)
-  )
+  adjacency = csr_array((np.ones(2 * int(off.sum())), (np.concatenate([rows[off], cols[off]]), np.concatenate([cols[off], rows[off]]))), shape=(n, n))
   adjacency.sum_duplicates()
   adjacency.sort_indices()
   if ordering == "natural" or n == 0:  # SciPy's RCM refuses an empty graph
     perm = np.arange(n, dtype=np.int64)
   elif ordering == "rcm":
+    from scipy.sparse.csgraph import reverse_cuthill_mckee
+
     perm = np.asarray(reverse_cuthill_mckee(adjacency, symmetric_mode=True), dtype=np.int64)
   else:
     perm = np.asarray(_amd(n, adjacency.indptr.tolist(), adjacency.indices.tolist()), dtype=np.int64)

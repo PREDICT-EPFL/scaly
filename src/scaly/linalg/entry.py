@@ -6,10 +6,10 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-import scipy.sparse
 
 from ..function.model import Function
 from ..ir.expr import Expr, _operands, as_expr, promote_dtype
+from ..ir.layout import _is_scipy_sparse
 from ..ir.types import CanonicalPattern
 from . import dense, sparse
 from .dense import _general, _mapped, _positive, _symmetric, _system
@@ -55,7 +55,7 @@ def solve(K: Any, b: Any, *, assume: str, ordering: Ordering | None = None) -> t
   nonzero.
   """
   # A SciPy matrix becomes a sparse expression first, so that a Python ``b`` takes its dtype.
-  K, b = _operands(as_expr(K) if scipy.sparse.issparse(K) else K, b)
+  K, b = _operands(as_expr(K) if _is_scipy_sparse(K) else K, b)
   ordering = _ordering("solve", K, ordering)
   if ordering is not None:
     if assume not in ("pos", "sym"):
@@ -100,7 +100,7 @@ def solve_triangular(T: Any, b: Any, *, lower: bool, trans: bool = False, unit_d
   transposed matrix, and the forward derivative follows the substitution. A sparse ``T``'s
   derivative is on its stored entries that the solve reads.
   """
-  if scipy.sparse.issparse(T):
+  if _is_scipy_sparse(T):
     T = as_expr(T)
   T, b = _operands(T, b)
   if T.type.pattern is None:

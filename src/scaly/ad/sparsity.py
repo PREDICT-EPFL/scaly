@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from scipy import sparse
 
 from ..ir.expr import (
   _index_values,
@@ -41,6 +40,8 @@ from ..ir.types import SparsityPattern, TensorType, broadcast_shape, stored_indi
 from .rules import ELEMENTWISE, zero_partial
 
 if TYPE_CHECKING:
+  from scipy import sparse
+
   from ..function.concrete import ConcreteFunction
   from ..function.extern import _Extern
 
@@ -156,7 +157,9 @@ def color_groups(colors: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
 
 
 def _empty(shape: tuple[int, int]) -> sparse.coo_array:
-  return sparse.coo_array(shape, dtype=bool)
+  from scipy.sparse import coo_array
+
+  return coo_array(shape, dtype=bool)
 
 
 def _mask_sparsity(mask: sparse.coo_array) -> SparsityPattern:
@@ -171,17 +174,21 @@ def _or(x: sparse.coo_array, y: sparse.coo_array) -> sparse.coo_array:
 def _compose(outer: sparse.coo_array, inner: sparse.coo_array) -> sparse.coo_array:
   if not outer.nnz or not inner.nnz:
     return _empty((outer.shape[0], inner.shape[1]))
+  from scipy.sparse import csr_array
+
   rows, ri = np.unique(outer.row, return_inverse=True)
   cols, ci = np.unique(inner.col, return_inverse=True)
   domain, inverse = np.unique(np.concatenate((outer.col, inner.row)), return_inverse=True)
-  a = sparse.csr_array((outer.data, (ri, inverse[: outer.nnz])), shape=(len(rows), len(domain)))
-  b = sparse.csr_array((inner.data, (inverse[outer.nnz :], ci)), shape=(len(domain), len(cols)))
+  a = csr_array((outer.data, (ri, inverse[: outer.nnz])), shape=(len(rows), len(domain)))
+  b = csr_array((inner.data, (inverse[outer.nnz :], ci)), shape=(len(domain), len(cols)))
   product = (a @ b).tocoo()
   return _incidence((outer.shape[0], inner.shape[1]), rows[product.row], cols[product.col])
 
 
 def _incidence(shape: tuple[int, int], rows: np.ndarray, cols: np.ndarray) -> sparse.coo_array:
-  result = sparse.coo_array((np.ones(rows.size, dtype=bool), (rows, cols)), shape=shape)
+  from scipy.sparse import coo_array
+
+  result = coo_array((np.ones(rows.size, dtype=bool), (rows, cols)), shape=shape)
   result.sum_duplicates()
   return result
 
@@ -705,9 +712,11 @@ def _star_color_conflicts(vertex: int, color: int, colors: list[int], neighbors:
 
 def _symmetrize_sparsity(sparsity: SparsityPattern) -> SparsityPattern:
   """Return the undirected union of a square structural pattern and its transpose."""
+  from scipy.sparse import coo_array
+
   if sparsity.shape[0] != sparsity.shape[1]:
     raise ValueError(f"symmetric sparsity requires a square pattern, got {sparsity.shape}")
   rows = np.asarray(sparsity.rows, dtype=np.int64)
   cols = np.asarray(sparsity.cols, dtype=np.int64)
-  mask = sparse.coo_array((np.ones(rows.size, dtype=bool), (rows, cols)), shape=sparsity.shape)
-  return _mask_sparsity(_or(mask, sparse.coo_array(mask.T)))
+  mask = coo_array((np.ones(rows.size, dtype=bool), (rows, cols)), shape=sparsity.shape)
+  return _mask_sparsity(_or(mask, coo_array(mask.T)))

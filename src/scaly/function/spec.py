@@ -8,10 +8,9 @@ import inspect
 from typing import Any, Literal, cast
 
 import numpy as np
-from scipy import sparse
 
 from ..ir.expr import Expr, ExprOp, is_named_tuple, reads_differently
-from ..ir.layout import DenseLayout, Layout, LeafLayout, SparseArray, SparseLayout, sparse_layout
+from ..ir.layout import _is_scipy_sparse, DenseLayout, Layout, LeafLayout, SparseArray, SparseLayout, sparse_layout
 from ..ir.types import TensorType
 
 type LeafDecl = TensorType | None
@@ -278,7 +277,7 @@ class _Leaf(_Spec):
     layout = self.layouts[0]
     if isinstance(layout, SparseLayout):
       return (layout.numerical_values(value, self.shapes[0], dtype.numpy()),)
-    if sparse.issparse(value):
+    if _is_scipy_sparse(value):
       raise ValueError(f"{what}: sparse argument for dense leaf {self.names[0]!r}")
     array = np.asarray(value)
     if not np.can_cast(array.dtype, dtype.numpy(), "same_kind"):
