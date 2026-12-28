@@ -10,6 +10,8 @@ toolchain interfaces below support direct control of that process.
 
 `write_module` accepts a `Function` or a `Solver`. Other rendering functions and
 `workspace_size` take a `Function`. Pass `solve.function` when exporting a solver.
+`write_module` and `render_c_module` also take a list of functions and
+[export them in one module](../guide/codegen.md#several-functions-in-one-module).
 
 ## Rendering
 

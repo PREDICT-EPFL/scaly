@@ -48,7 +48,7 @@ def _lowered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
   """The names of the Functions lowered from now on."""
   lowered: list[str] = []
   lower = aot.lower_function
-  monkeypatch.setattr(aot, "lower_function", lambda fun, **kwargs: (lowered.append(fun.name), lower(fun, **kwargs))[1])
+  monkeypatch.setattr(aot, "lower_function", lambda funs, **kwargs: (lowered.extend(fun.name for fun in funs), lower(funs, **kwargs))[1])
   return lowered
 
 

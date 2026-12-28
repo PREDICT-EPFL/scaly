@@ -188,7 +188,9 @@ def inspect_function(
 
   recipe = BuildRecipe(vector_width=vector_width, reciprocal=reciprocal, frame_budget=frame_budget)
   start = 0.0 if work_counts else perf_counter()
-  ctx = _lower(fun, observe, observe_expr, recipe=recipe, observe_range=observe_range, timer=timer, observe_work=work.append if work_counts else None)
+  ctx = _lower(
+    (fun,), observe, observe_expr, recipe=recipe, observe_range=observe_range, timer=timer, observe_work=work.append if work_counts else None
+  )
   stages["c"] = source = timer.run("render_c", _render_source, ctx, casadi=False)
   seconds = {} if work_counts else {**timer.seconds, "total": perf_counter() - start}
   procs = ctx.prog.args[: int(ctx.prog.attrs["proc_count"])]

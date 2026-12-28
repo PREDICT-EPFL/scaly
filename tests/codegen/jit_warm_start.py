@@ -26,7 +26,7 @@ lower = aot.lower_function
 
 
 def counted(fun, *args, **kwargs):
-  lowered.append(fun.name)
+  lowered.extend(f.name for f in (fun if isinstance(fun, tuple) else (fun,)))
   return lower(fun, *args, **kwargs)
 
 

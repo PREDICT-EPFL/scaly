@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 import re
 import subprocess
@@ -14,6 +15,7 @@ import scaly as sc
 from scaly.codegen import CModule, render_c_module, write_module
 from scaly.codegen.aot import main
 from tests.compilers import c_compiler, cxx_compiler
+from tests.solvers.problem_helpers import build_qp
 
 type Cost = Annotated[sc.Tup[Annotated[sc.Matrix33d, "P"], Annotated[sc.Vector3d, "c"]], sc.CStruct]
 type Eq = Annotated[sc.Tup[Annotated[sc.MatrixXd, (2, 3), "A"], Annotated[sc.Vector2d, "b"]], sc.CStruct]
@@ -128,7 +130,7 @@ def refine(K: MATRIX, b: VECTOR) -> Annotated[VECTOR, "x"]:
   return x + factor_solve(K, b - K @ x)
 
 
-def _through_pointers(tmp_path: Path, module: CModule, calls: list[tuple[sc.Function, tuple[np.ndarray, ...]]]) -> None:
+def _through_pointers(tmp_path: Path, module: CModule, calls: Sequence[tuple[sc.Function[Any, Any], tuple[np.ndarray, ...]]]) -> None:
   """Each entry of ``module`` gives exactly what the Function gives when it is exported alone with the same options."""
   import ctypes
 
@@ -221,25 +223,30 @@ def test_the_module_needs_a_name_and_distinct_symbols():
     render_c_module([update_cost, solve])
   with pytest.raises(ValueError, match="at least one Function"):
     render_c_module([], name="qp")
-  with pytest.raises(ValueError, match="'solve' and 'solve' both declare"):
+  with pytest.raises(ValueError, match="'solve' clashes with another declaration"):
     render_c_module([solve, solve], name="qp")
   with pytest.raises(ValueError, match="'update_cost' and 'update' both declare 'update_cost_scale_t'"):
     render_c_module([update_cost, update], name="qp")
 
 
-def test_several_functions_have_the_c_interface_only():
-  for options in ({"casadi": True}, {"lang": "cpp"}):
-    with pytest.raises(ValueError, match="several Functions"):
-      render_c_module([update_cost, solve], name="qp", **options)
+def test_several_functions_have_the_c_interface_only(tmp_path):
+  with pytest.raises(ValueError, match="several Functions has only the C interface, not casadi=True"):
+    render_c_module([update_cost, solve], name="qp", casadi=True)
+  with pytest.raises(ValueError, match="several Functions has only the C interface, not lang="):
+    render_c_module([update_cost, solve], name="qp", lang="cpp")
+  qp = build_qp(P=np.eye(2), c=np.zeros(2), name="plugin_qp")
+  with pytest.raises(ValueError, match="several Functions cannot call a solver plugin"):
+    write_module([solve, qp], tmp_path, name="qp")
+  assert not any(tmp_path.iterdir())
 
 
 def test_the_command_line_takes_several_targets(tmp_path, monkeypatch, capsys):
   (tmp_path / "several_export.py").write_text(
     "import scaly as sc\n"
-    "@sc.function\ndef double(x: sc.Vector3d) -> sc.Vector3d:\n  return 2.0 * x\n"
-    "@sc.function\ndef triple(x: sc.Vector3d) -> sc.Vector3d:\n  return 3.0 * x\n"
+    "@sc.function\ndef twice(x: sc.Vector3d) -> sc.Vector3d:\n  return 2.0 * x\n"
+    "@sc.function\ndef thrice(x: sc.Vector3d) -> sc.Vector3d:\n  return 3.0 * x\n"
   )
   monkeypatch.syspath_prepend(str(tmp_path))
-  main(["several_export:double", "several_export:triple", "--name", "multiples", "-o", str(tmp_path / "out")])
+  main(["several_export:twice", "several_export:thrice", "--name", "multiples", "-o", str(tmp_path / "out")])
   assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["multiples.c", "multiples.h"]
-  assert "sz_w: double=0 triple=0" in capsys.readouterr().out
+  assert "sz_w: twice=0 thrice=0" in capsys.readouterr().out

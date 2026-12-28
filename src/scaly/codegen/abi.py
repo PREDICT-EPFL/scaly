@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator, Sequence
 
 from ..function.spec import _Spec, _Tuple
 from ..function.concrete import ConcreteFunction
@@ -28,6 +28,9 @@ ALIGNAS = [
   "#endif",
   "#endif",
 ]
+
+SPARSE_TABLES = ("shape", "rows", "cols", "csr_row_ptr", "csr_col_ind", "csc_col_ptr", "csc_row_ind")
+"""The suffixes of the index tables a header can declare for a sparse leaf."""
 
 # The status codes every generated entry returns (docs/how_it_works/generated_interface.md).
 ABI_STATUS = {
@@ -106,7 +109,45 @@ def wrapper_param_idents(
   return [names.allocate(n) for n in inputs], [names.allocate(n) for n in outputs], names.allocate("workspace")
 
 
-def grouped_wrapper(fun: ConcreteFunction) -> list[str]:
+class ModuleTypes:
+  """The C types of one module. In a module of several Functions, types of one format are one C type, whatever each Function calls it.
+
+  A buffer's format is its shape, dtype and layout, and a struct's is its name and fields.
+  """
+
+  def __init__(self, funs: Sequence[ConcreteFunction]) -> None:
+    self.names = NameScope(header=True)
+    self._several = len(funs) > 1
+    self._first: dict[Hashable, str] = {}
+    owners: dict[str, ConcreteFunction] = {}
+    for fun in funs:
+      for name in sorted(_declared_idents(fun)):
+        if name in owners:
+          raise ValueError(f"Functions {owners[name].name!r} and {fun.name!r} both declare {name!r} in one header; rename one of them")
+        owners[name] = fun
+    self.names.occupied.update(owners)
+
+  def typedef(self, name: str, format_: Hashable, *struct: str) -> list[str]:
+    """Define ``name`` as ``struct``, or as another name of the first type of its format."""
+    first = self._first.setdefault(format_ if self._several else name, name)
+    return [*struct[:-1], f"{struct[-1]} {name};"] if first == name else [f"typedef {first} {name};"]
+
+
+def _declared_idents(fun: ConcreteFunction) -> set[str]:
+  """What the C header of ``fun`` declares, apart from its grouped structs, which take names that are left."""
+  symbol = c_ident(fun.name)
+  inputs, outputs = buffer_idents(fun)
+  leaves = zip((*inputs, *outputs), (*fun.input_spec.layouts, *fun.output_spec.layouts), strict=True)
+  return {
+    symbol,
+    *(f"{symbol}_{suffix}" for suffix in ("abi", "call", "grouped", "workspace_t")),
+    *(f"{symbol}_{ident}_t" for ident in (*inputs, *outputs)),
+    *(name for name in header_macros_of(fun) if name.startswith(f"{symbol}_")),
+    *(f"{symbol}_{ident}_{table}" for ident, layout in leaves if isinstance(layout, SparseLayout) for table in SPARSE_TABLES),
+  }
+
+
+def grouped_wrapper(fun: ConcreteFunction, module_types: ModuleTypes) -> list[str]:
   """Expose named tuples on the exported C entry, reusing the flat buffers and pointer ABI."""
 
   def members(spec: _Spec) -> Iterator[_Spec]:
@@ -128,33 +169,34 @@ def grouped_wrapper(fun: ConcreteFunction) -> list[str]:
   records: dict[tuple, str] = {}
   signature: list[str] = []
 
-  def describe(spec: _Spec, ids: Iterator[str]) -> tuple[str, str, list[str]]:
+  def describe(spec: _Spec, ids: Iterator[str]) -> tuple[str, str, list[str], Hashable]:
     # Paths are relative to the member, in ABI order. Anonymous tuples splice into the enclosing level.
     if not isinstance(spec, _Tuple):
       ident = next(ids)
-      return spec.names[0], f"{symbol}_{ident}_t", ["data"]
+      return spec.names[0], f"{symbol}_{ident}_t", ["data"], (spec.types, spec.layouts)
     assert spec.struct is not None
     scope = types.child()
     fields, paths, keys = [], [], []
     parts = (part for child in spec.parts for part in members(child))
     for part, field_name in zip(parts, spec.fields, strict=True):
-      _, type_name, suffixes = describe(part, ids)
+      _, type_name, suffixes, format_ = describe(part, ids)
       field = scope.allocate(field_name)
       fields.append(f"  {type_name} {field};")
       paths.extend(f"{field}.{suffix}" for suffix in suffixes)
-      keys.append((field, type_name if isinstance(part, _Tuple) else (part.types, part.layouts)))
+      keys.append((field, format_))
     key = spec.struct, tuple(keys)
     if key not in records:
-      records[key] = types.allocate(f"{symbol}_{spec.struct}_t")
-      definitions.extend(["", "typedef struct {", *fields, f"}} {records[key]};"])
-    return spec.parameter, records[key], paths
+      records[key] = name = module_types.names.allocate(f"{symbol}_{spec.struct}_t")
+      types.occupied.add(name)
+      definitions.extend(["", *module_types.typedef(name, key, "typedef struct {", *fields, "}")])
+    return spec.parameter, records[key], paths, key
 
   # Allocate every typedef before a parameter can shadow one later in the signature.
   ids = iter((*in_ids, *out_ids))
   buffers = [describe(part, ids) for part in (*inputs, *outputs)]
   args: list[str] = []
   results: list[str] = []
-  for i, (name, type_name, suffixes) in enumerate(buffers):
+  for i, (name, type_name, suffixes, _) in enumerate(buffers):
     param = params.allocate(name)
     qualifier = "const " if i < len(inputs) else ""
     signature.append(f"{qualifier}{type_name} *{param}")
@@ -210,7 +252,7 @@ def workspace_members(layout: WorkspaceLayout) -> list[str]:
   ]
 
 
-def buffer_structs(fun: ConcreteFunction, layout: WorkspaceLayout) -> list[str]:
+def buffer_structs(fun: ConcreteFunction, layout: WorkspaceLayout, types: ModuleTypes) -> list[str]:
   """The same type definitions for standalone source and the C and C++ headers."""
   symbol = c_ident(fun.name)
   guard = f"SCALY_TYPES_{symbol}"
@@ -218,8 +260,18 @@ def buffer_structs(fun: ConcreteFunction, layout: WorkspaceLayout) -> list[str]:
     f"#ifndef {guard}",
     f"#define {guard}",
     *(
-      f"typedef struct {{ SCALY_ALIGNAS(16) {leaf_c_type(e.type.dtype)} data[{max(1, e.type.storage_size)}]; }} {symbol}_{ident}_t;"
-      for ident, e in zip(sum(buffer_idents(fun), []), (*fun.inputs, *fun.outputs), strict=True)
+      line
+      for ident, type_, order in zip(
+        sum(buffer_idents(fun), []),
+        (*fun.input_spec.types, *fun.output_spec.types),
+        (*fun.input_spec.layouts, *fun.output_spec.layouts),
+        strict=True,
+      )
+      for line in types.typedef(
+        f"{symbol}_{ident}_t",
+        ((type_,), (order,)),
+        f"typedef struct {{ SCALY_ALIGNAS(16) {leaf_c_type(type_.dtype)} data[{max(1, type_.storage_size)}]; }}",
+      )
     ),
     "typedef struct {",
     *workspace_members(layout),

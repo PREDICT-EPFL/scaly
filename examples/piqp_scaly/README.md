@@ -107,7 +107,7 @@ state = solver.setup(solver.values(P=P, c=c, A=A, b=b, G=G, h_l=h_l, h_u=h_u, x_
 status, solution, info = solver.solve(state)
 error, state = solver.update(state, solver.values(solver.update_inputs, P=P2, c=c2, ...))
 
-write_module(solver.solve, out_dir)  # my_qp_solve.c and my_qp_solve.h; the same for setup and update
+write_module([solver.setup, solver.solve, solver.update], out_dir, name="my_qp")  # my_qp.c and my_qp.h
 ```
 
 The generated code keeps nothing between calls, so the caller holds the solver's state, as a C

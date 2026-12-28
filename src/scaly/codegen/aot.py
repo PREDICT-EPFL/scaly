@@ -1,4 +1,4 @@
-"""Lower a Function once and package its generated C, header and external build requirements."""
+"""Lower the Functions of one module once and package their generated C, header and external build requirements."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import importlib
 import json
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -17,6 +18,7 @@ from scaly.codegen.toolchain import find_c_compiler, BuildRecipe, CPU_LEVELS, CD
 from scaly.codegen.abi import (
   ALIGNAS,
   BUFFER_CONTRACT,
+  ModuleTypes,
   abi_status_defines,
   buffer_idents,
   buffer_structs,
@@ -53,10 +55,12 @@ from scaly.codegen.solver import (
   solver_options_declarations,
 )
 from scaly.ir.layout import DenseLayout, SparseLayout
+from scaly.ir.program import ProgramNode, entry_procs
 from scaly.solvers.graph import solver_functions, solver_stats_symbols
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import Function, as_concrete
 from scaly.passes.range import lower_function, main_proc
+from scaly.passes.program._common import prune_procedures
 from scaly.passes.program import PassTimer, ProgramObserver
 from scaly.passes.range.functions import _WorkObserver
 from scaly.passes.program.pack_workspace import WorkspaceLayout
@@ -65,25 +69,26 @@ from scaly.solvers.solver import Solver
 from scaly.solvers.stats import stats_c_defs
 
 if TYPE_CHECKING:
-  from collections.abc import Callable, Sequence
+  from collections.abc import Callable
 
-  from scaly.ir.program import ProgramNode
   from scaly.ir.range import RangeNode
 
 
 @dataclass(frozen=True)
 class CModule:
-  """One rendered function: the header and the ``.c`` to write, plus what a consumer needs to
-  compile and call them. ``body`` is the translation unit. ``program`` is the optimized Program IR
-  that produced it. ``workspace_size`` is the caller's scratch capacity in bytes, and ``backends`` lists the
-  solver plugins that the function calls. ``lang`` picks the header language (``"c"`` or
+  """One rendered module: the header and the ``.c`` to write, plus what a consumer needs to
+  compile and call them. ``funs`` are its public entries and ``name`` the stem of its file names.
+  ``body`` is the translation unit. ``program`` is the optimized Program IR that produced it.
+  ``workspace_size`` is the caller's scratch capacity in bytes, enough for any one entry, and ``backends``
+  lists the solver plugins that the module calls. ``lang`` picks the header language (``"c"`` or
   ``"cpp"``), and ``casadi`` selects the CasADi-compatible interface.
 
   ``header``, ``source`` and ``link_flags`` are rendered on first access. The JIT compiles ``body``
   and asks for none of them. For a big sparse function the header alone is larger than the source.
   """
 
-  fun: ConcreteFunction
+  funs: tuple[ConcreteFunction, ...]
+  name: str
   header_name: str
   source_name: str
   body: str
@@ -95,6 +100,17 @@ class CModule:
   recipe: BuildRecipe = BuildRecipe()
 
   _libraries: tuple[CLibrary, ...] = ()
+
+  @property
+  def fun(self) -> ConcreteFunction:
+    """The Function of a module that has only one."""
+    (fun,) = self.funs
+    return fun
+
+  @property
+  def workspace_sizes(self) -> dict[str, int]:
+    """The scratch each entry needs in bytes, by Function name. The header reports it as ``<name>_WORKSPACE_BYTES``."""
+    return {fun.name: _workspace_bytes(proc) for fun, proc in zip(self.funs, entry_procs(self.program), strict=True)}
 
   @cached_property
   def _library_builds(self) -> tuple[LibraryBuild, ...]:
@@ -116,15 +132,7 @@ class CModule:
 
   @cached_property
   def header(self) -> str:
-    return self.recipe.comment(self.source_name) + _render_header(
-      self.fun,
-      self.backends,
-      main_proc(self.program).attrs["workspace_layout"],
-      self.workspace_size,
-      self.frame_bytes,
-      lang=self.lang,
-      casadi=self.casadi,
-    )
+    return self.recipe.comment(self.source_name) + _render_header(self.funs, self.backends, self.program, lang=self.lang, casadi=self.casadi)
 
   @cached_property
   def source(self) -> str:
@@ -167,9 +175,9 @@ def register_render_observer(begin: Callable[[ConcreteFunction], RenderObserver 
 
 @dataclass(frozen=True, slots=True)
 class _RenderCtx:
-  """One lowering of ``fun`` and the facts every artifact reads off it."""
+  """One lowering of ``funs`` and the facts every artifact reads off it."""
 
-  fun: ConcreteFunction
+  funs: tuple[ConcreteFunction, ...]
   prog: ProgramNode
   backends: tuple[str, ...]
   workspace_size: int
@@ -177,8 +185,12 @@ class _RenderCtx:
   libraries: tuple[CLibrary, ...]
 
 
+def _workspace_bytes(entry: ProgramNode) -> int:
+  return int(entry.attrs.get("sz_w", 0))
+
+
 def _lower(
-  fun: ConcreteFunction,
+  funs: tuple[ConcreteFunction, ...],
   observe: ProgramObserver | None = None,
   observe_expr: Callable[[str, ConcreteFunction], None] | None = None,
   *,
@@ -188,16 +200,27 @@ def _lower(
   timer: PassTimer | None = None,
   casadi: bool = False,
 ) -> _RenderCtx:
-  """Lower ``fun`` once and record its packed scratch capacity in bytes."""
-  backends = solver_backends_used(fun)
-  symbol = c_ident(fun.name)
-  macros = header_macros_of(fun, casadi=casadi)
+  """Lower ``funs`` once and record the packed scratch capacity in bytes."""
+  backends = tuple(dict.fromkeys(backend for fun in funs for backend in solver_backends_used(fun)))
+  macros = {macro for fun in funs for macro in header_macros_of(fun, casadi=casadi)}
   reserved = (
-    *(f"{symbol}_{suffix}" for suffix in ("abi", "abi_with_options")),
+    *(f"{c_ident(fun.name)}_{suffix}" for fun in funs for suffix in ("abi", "abi_with_options")),
     *macros,
-    *(f"{c_ident(fn.name)}_{suffix}" for fn in solver_functions(fun) for suffix in ("solve", "stats", "set_options", "default_options")),
+    *(
+      f"{c_ident(fn.name)}_{suffix}"
+      for fun in funs
+      for fn in solver_functions(fun)
+      for suffix in ("solve", "stats", "set_options", "default_options")
+    ),
   )
-  prepared, libraries = (timer or PassTimer()).run("solver_oracles", prepare_solver_calls, fun, recipe) if backends else (fun, libraries_of(fun))
+  prepared: tuple[ConcreteFunction, ...]
+  if backends:
+    if len(funs) > 1:
+      raise ValueError(f"a module of several Functions cannot call a solver plugin ({', '.join(backends)}); export that Function on its own")
+    host, libraries = (timer or PassTimer()).run("solver_oracles", prepare_solver_calls, funs[0], recipe)
+    prepared = (host,)
+  else:
+    prepared, libraries = funs, tuple(dict.fromkeys(library for fun in funs for library in libraries_of(fun)))
   prog = lower_function(
     prepared,
     reserved_names=reserved,
@@ -212,7 +235,7 @@ def _lower(
   )
   if clash := macros & {name for _, name in prog.attrs["function_symbols"]}:
     raise ValueError(f"external C symbol {min(clash)!r} clashes with a macro of the generated header; give it a distinct name")
-  return _RenderCtx(fun, prog, backends, int(main_proc(prog).attrs.get("sz_w", 0)), recipe, libraries)
+  return _RenderCtx(funs, prog, backends, max(map(_workspace_bytes, entry_procs(prog))), recipe, libraries)
 
 
 def _c_array(values: tuple[int, ...]) -> str:
@@ -283,13 +306,17 @@ def _frame_bytes(prog: ProgramNode) -> int:
   return max((int(pr.attrs["frame_bytes"]) for pr in prog.args), default=0)
 
 
-def _render_header(
-  fun: ConcreteFunction, backends: tuple[str, ...], layout: WorkspaceLayout, sz_w: int, frame_bytes: int, *, lang: str, casadi: bool
-) -> str:
+def _render_header(funs: tuple[ConcreteFunction, ...], backends: tuple[str, ...], prog: ProgramNode, *, lang: str, casadi: bool) -> str:
+  entries = entry_procs(prog)
+  layouts: list[WorkspaceLayout] = [proc.attrs["workspace_layout"] for proc in entries]
+  # Pruned to one entry, the program holds only the frames that entry reaches.
+  frames = [
+    _frame_bytes(prune_procedures(ProgramNode(prog.op, prog.args, {**prog.attrs, "entries": (proc.attrs["name"],)}, dtype=prog.dtype)))
+    for proc in entries
+  ]
   if lang == "cpp":
-    return render_cpp_header(fun, backends, layout, sz_w, frame_bytes, casadi=casadi)
-  symbol = c_ident(fun.name)
-  used_dtypes = {leaf.type.dtype for leaf in (*fun.inputs, *fun.outputs)} | {dtype for dtype, _ in layout}
+    return render_cpp_header(funs[0], backends, layouts[0], _workspace_bytes(entries[0]), frames[0], casadi=casadi)
+  used_dtypes = {leaf.type.dtype for fun in funs for leaf in (*fun.inputs, *fun.outputs)} | {dtype for layout in layouts for dtype, _ in layout}
   lines = [
     "#pragma once",
     "",
@@ -302,8 +329,19 @@ def _render_header(
     *(["", *casadi_defines()] if casadi else []),
     "",
     *ALIGNAS,
+  ]
+  types = ModuleTypes(funs)
+  for fun, proc, layout, frame_bytes in zip(funs, entries, layouts, frames, strict=True):
+    lines += _header_entry(fun, layout, types, _workspace_bytes(proc), frame_bytes, casadi=casadi)
+  return "\n".join(lines) + "\n"
+
+
+def _header_entry(fun: ConcreteFunction, layout: WorkspaceLayout, types: ModuleTypes, sz_w: int, frame_bytes: int, *, casadi: bool) -> list[str]:
+  """What the C header declares for one entry."""
+  symbol = c_ident(fun.name)
+  lines = [
     "",
-    *buffer_structs(fun, layout),
+    *buffer_structs(fun, layout, types),
     "",
     f"#define {symbol}_SZ_ARG {len(fun.inputs)}",
     f"#define {symbol}_SZ_RES {len(fun.outputs)}",
@@ -326,21 +364,20 @@ def _render_header(
   ]
   lines += _typed_wrappers(fun, symbol, casadi=casadi)
   if not casadi:
-    lines += grouped_wrapper(fun)
-  lines += _sparse_leaf_tables(fun, symbol)
-  return "\n".join(lines) + "\n"
+    lines += grouped_wrapper(fun, types)
+  return [*lines, *_sparse_leaf_tables(fun, symbol)]
 
 
 def _render_source(ctx: _RenderCtx, *, casadi: bool) -> str:
   return (
     _render_solver_bearing_source(ctx, casadi=casadi)
     if ctx.backends
-    else render_program_c(ctx.prog, ctx.fun, casadi=casadi, dialect=ctx.recipe.dialect, vector_libm=ctx.recipe.vector_libm)
+    else render_program_c(ctx.prog, *ctx.funs, casadi=casadi, dialect=ctx.recipe.dialect, vector_libm=ctx.recipe.vector_libm)
   )
 
 
 def _render_solver_bearing_source(ctx: _RenderCtx, *, casadi: bool) -> str:
-  fun, prog = ctx.fun, ctx.prog
+  (fun,), prog = ctx.funs, ctx.prog
   count = int(prog.attrs["proc_count"])
   solvers = solver_functions(fun)
   adapters, staging = casadi_extern_adapters(prog) if casadi else ([], 0)
@@ -349,7 +386,7 @@ def _render_solver_bearing_source(ctx: _RenderCtx, *, casadi: bool) -> str:
       ("#include <stdlib.h>",) if staging else (), prog=prog, dialect="c" if casadi else ctx.recipe.dialect, vector_libm=ctx.recipe.vector_libm
     ),
     "",
-    *entry_types(fun, main_proc(prog), casadi=casadi),
+    *entry_types(prog, fun, casadi=casadi),
     *abi_status_defines(),
     "",
     *stats_c_defs(),
@@ -419,12 +456,10 @@ def _render_solver_bearing_source(ctx: _RenderCtx, *, casadi: bool) -> str:
   return "\n".join(lines).rstrip() + "\n"
 
 
-def _render_observed(
-  fun: ConcreteFunction, *, casadi: bool, recipe: BuildRecipe = BuildRecipe(), source_name: str | None = None
-) -> tuple[_RenderCtx, str]:
-  """Lower and render ``fun`` under the registered observers: one lowering, one source, and the
+def _render_observed(funs: tuple[ConcreteFunction, ...], *, casadi: bool, recipe: BuildRecipe, source_name: str) -> tuple[_RenderCtx, str]:
+  """Lower and render ``funs`` under the registered observers: one lowering, one source, and the
   expression, Program, code, and outcome sequence ``scaly.viz`` records."""
-  observers = [obs for begin in _RENDER_OBSERVERS if (obs := begin(fun)) is not None]
+  observers = [obs for fun in funs for begin in _RENDER_OBSERVERS if (obs := begin(fun)) is not None]
 
   def observe(name: str, root: ProgramNode) -> None:
     for obs in observers:
@@ -436,9 +471,9 @@ def _render_observed(
 
   try:
     if casadi:
-      fun = casadi_layout(fun)
-    ctx = _lower(fun, observe if observers else None, observe_expr if observers else None, recipe=recipe, casadi=casadi)
-    source = recipe.comment(source_name or f"{c_ident(fun.name)}.c") + _render_source(ctx, casadi=casadi)
+      funs = tuple(map(casadi_layout, funs))
+    ctx = _lower(funs, observe if observers else None, observe_expr if observers else None, recipe=recipe, casadi=casadi)
+    source = recipe.comment(source_name) + _render_source(ctx, casadi=casadi)
   except Exception as exc:
     for obs in observers:
       obs.finish(error=repr(exc))
@@ -467,7 +502,7 @@ def render_c_source(
   """
   fun = as_concrete(fun)
   recipe = BuildRecipe(cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget)
-  return _render_observed(fun, casadi=casadi, recipe=recipe)[1]
+  return _render_observed((fun,), casadi=casadi, recipe=recipe, source_name=f"{c_ident(fun.name)}.c")[1]
 
 
 def _check_lang(lang: str) -> None:
@@ -495,20 +530,19 @@ def render_c_api_header(
   if casadi:
     fun = casadi_layout(fun)
   ctx = _lower(
-    fun,
+    (fun,),
     recipe=BuildRecipe(
       cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget
     ),
     casadi=casadi,
   )
-  return ctx.recipe.comment(f"{c_ident(fun.name)}.c") + _render_header(
-    ctx.fun, ctx.backends, main_proc(ctx.prog).attrs["workspace_layout"], ctx.workspace_size, _frame_bytes(ctx.prog), lang=lang, casadi=casadi
-  )
+  return ctx.recipe.comment(f"{c_ident(fun.name)}.c") + _render_header(ctx.funs, ctx.backends, ctx.prog, lang=lang, casadi=casadi)
 
 
 def render_c_module(
-  fun: Function | ConcreteFunction,
+  fun: Function | ConcreteFunction | Sequence[Function | ConcreteFunction],
   *,
+  name: str | None = None,
   header_name: str | None = None,
   source_name: str | None = None,
   lang: str = "c",
@@ -522,22 +556,37 @@ def render_c_module(
 ) -> CModule:
   """Render ``fun`` into its header / ``.c`` pair from a single lowering. The kernel is always C.
   ``lang`` picks the header a caller includes (``f.h`` or ``f.hpp``) and ``casadi`` adds the
-  CasADi 3.8 compatible symbols to both."""
-  fun = as_concrete(fun)
+  CasADi 3.8 compatible symbols to both.
+
+  A sequence of Functions becomes one module with every Function as a public entry. ``name`` is the stem
+  of its file names, by default the name of the Function when there is one. Procedures that the entries
+  share are defined once, and buffers or structs of one format are one C type under each Function's own
+  names. Such a module has only the C interface: ``lang="cpp"``, ``casadi=True`` and calls to solver
+  plugins raise ``ValueError``.
+  """
+  funs = tuple(map(as_concrete, fun if isinstance(fun, Sequence) else (fun,)))
   _check_lang(lang)
+  if not funs:
+    raise ValueError("a module needs at least one Function")
+  if len(funs) > 1 and (casadi or lang == "cpp"):
+    raise ValueError(f"a module of several Functions has only the C interface, not {'casadi=True' if casadi else 'lang="cpp"'}")
+  if len(funs) > 1 and name is None:
+    raise ValueError("a module of several Functions needs a name for its files; pass name=")
+  name = c_ident(funs[0].name if name is None else name)
+  source_name = f"{name}.c" if source_name is None else source_name
   ctx, body = _render_observed(
-    fun,
+    funs,
     casadi=casadi,
     recipe=BuildRecipe(
       cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget
     ),
     source_name=source_name,
   )
-  symbol = c_ident(fun.name)
   return CModule(
-    fun=ctx.fun,
-    header_name=f"{symbol}.{'hpp' if lang == 'cpp' else 'h'}" if header_name is None else header_name,
-    source_name=f"{symbol}.c" if source_name is None else source_name,
+    funs=ctx.funs,
+    name=name,
+    header_name=f"{name}.{'hpp' if lang == 'cpp' else 'h'}" if header_name is None else header_name,
+    source_name=source_name,
     body=body,
     program=ctx.prog,
     workspace_size=ctx.workspace_size,
@@ -567,7 +616,7 @@ def workspace_size(
   if casadi:
     fun = casadi_layout(fun)
   return _lower(
-    fun,
+    (fun,),
     recipe=BuildRecipe(
       cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget
     ),
@@ -576,9 +625,10 @@ def workspace_size(
 
 
 def write_module(
-  fun: Function | ConcreteFunction | Solver,
+  fun: Function | ConcreteFunction | Solver | Sequence[Function | ConcreteFunction | Solver],
   out_dir: Path,
   *,
+  name: str | None = None,
   lang: str = "c",
   casadi: bool = False,
   vector_width: VectorWidth = "auto",
@@ -588,11 +638,13 @@ def write_module(
   cpu: CpuLevel = "generic",
   frame_budget: int = 65536,
 ) -> CModule:
-  """Write ``fun``'s header / ``.c`` into ``out_dir`` and return the module. A ``Solver`` renders its ``function``."""
-  if isinstance(fun, Solver):
-    fun = fun.function
+  """Write ``fun``'s header / ``.c`` into ``out_dir`` and return the module. A ``Solver`` renders its ``function``.
+
+  A sequence of Functions becomes one header and one source called ``name``, as in ``render_c_module``.
+  """
   module = render_c_module(
-    fun,
+    [f.function if isinstance(f, Solver) else f for f in (fun if isinstance(fun, Sequence) else (fun,))],
+    name=name,
     lang=lang,
     casadi=casadi,
     vector_width=vector_width,
@@ -612,15 +664,21 @@ def write_module(
       "link": ["m", *(["mvec"] if module.recipe.vector_libm == "glibc" else [])],
       "libraries": export_libraries(module._libraries, out_dir),
     }
-    (out_dir / f"{c_ident(module.fun.name)}.build.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (out_dir / f"{module.name}.build.json").write_text(json.dumps(manifest, indent=2) + "\n")
   return module
 
 
 def main(argv: list[str] | None = None) -> None:
   parser = argparse.ArgumentParser(
-    prog="scaly_codegen", description="Render a ConcreteFunction to a header/source pair: a C kernel and a C or C++ header."
+    prog="scaly_codegen", description="Render one or several Functions to a header/source pair: a C kernel and a C or C++ header."
   )
-  parser.add_argument("target", help="module:attribute naming a Function, concrete instance or Solver, or a zero-argument factory returning one")
+  parser.add_argument(
+    "targets",
+    metavar="target",
+    nargs="+",
+    help="module:attribute naming a Function, concrete instance or Solver, or a zero-argument factory returning one; several share one module",
+  )
+  parser.add_argument("--name", help="stem of the file names, required with several targets (default: the function's name)")
   parser.add_argument("-o", "--out-dir", type=Path, default=Path(), help="directory to write into (default: cwd)")
   parser.add_argument(
     "--lang", choices=("c", "cpp"), default="c", help="header language: C structs and f_call (f.h), or C++ Buffer types in a namespace (f.hpp)"
@@ -637,18 +695,21 @@ def main(argv: list[str] | None = None) -> None:
   parser.add_argument("--reciprocal", action="store_true", help="allow reciprocal multiplication, including changed rounding and overflow")
   parser.add_argument("--frame-budget", type=int, default=65536, help="estimated frame budget in bytes; zero spills all buffers")
   args = parser.parse_args(argv)
-  module_name, _, attr = args.target.partition(":")
-  if not attr:
-    parser.error(f"target {args.target!r} is not module:attribute")
+  for target in args.targets:
+    if not target.partition(":")[2]:
+      parser.error(f"target {target!r} is not module:attribute")
   cwd = str(Path.cwd())
   sys.path.insert(0, cwd)
   try:
-    fun = getattr(importlib.import_module(module_name), attr)
-    if not isinstance(fun, Function | ConcreteFunction | Solver):
-      fun = fun()
+    funs = []
+    for target in args.targets:
+      module_name, _, attr = target.partition(":")
+      fun = getattr(importlib.import_module(module_name), attr)
+      funs.append(fun if isinstance(fun, Function | ConcreteFunction | Solver) else fun())
     module = write_module(
-      fun,
+      funs,
       args.out_dir,
+      name=args.name,
       lang=args.lang,
       casadi=args.casadi,
       cpu=args.cpu,
@@ -662,11 +723,12 @@ def main(argv: list[str] | None = None) -> None:
     sys.path.remove(cwd)
   print(args.out_dir / module.header_name)
   print(args.out_dir / module.source_name)
-  print(f"sz_w: {module.workspace_size}")
+  sizes = module.workspace_sizes
+  print(f"sz_w: {module.workspace_size if len(sizes) == 1 else ' '.join(f'{name}={size}' for name, size in sizes.items())}")
   print(f"frame_bytes: {module.frame_bytes}")
   print(module.recipe.comment(module.source_name).rstrip())
   if module._libraries:
-    print("build manifest: " + str(args.out_dir / f"{c_ident(module.fun.name)}.build.json"))
+    print("build manifest: " + str(args.out_dir / f"{module.name}.build.json"))
   flags = module.recipe.link_flags
   if flags:
     print("link flags: " + " ".join(flags))

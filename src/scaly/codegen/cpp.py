@@ -9,6 +9,7 @@ from __future__ import annotations
 from .abi import (
   ALIGNAS,
   BUFFER_CONTRACT,
+  ModuleTypes,
   abi_status_defines,
   buffer_idents,
   buffer_structs,
@@ -132,7 +133,7 @@ def render_cpp_header(fun: ConcreteFunction, backends: tuple[str, ...], layout: 
     f"#define {symbol}_FRAME_BYTES {frame_bytes}",
     "",
     *ALIGNAS,
-    *buffer_structs(fun, layout),
+    *buffer_structs(fun, layout, ModuleTypes((fun,))),
     "",
     BUFFER_TEMPLATE,
     *(["", COLUMN_MAJOR_BUFFER_TEMPLATE] if column_major else []),
