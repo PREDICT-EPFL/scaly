@@ -294,6 +294,8 @@ class CanonicalPattern:
     return self._combine(other, intersection=True)
 
   def _combine(self, other: CanonicalPattern, *, intersection: bool) -> CanonicalPattern:
+    if self is other:
+      return self
     if self.shape != other.shape:
       raise ValueError(f"pattern shapes differ: {self.shape} and {other.shape}")
     a, b = set(zip(self.rows, self.cols)), set(zip(other.rows, other.cols))

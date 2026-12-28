@@ -181,6 +181,26 @@ def test_static_coordinate_images_and_reduction() -> None:
   assert sc.sym("support_empty", (0, 3)).support == frozenset()
 
 
+def test_leading_integer_slice_support_only_visits_the_selected_window(monkeypatch) -> None:
+  from scaly.ir import support
+
+  mask = (np.arange(24 * 11 * 7).reshape(24, 11, 7) % 5) != 0
+  x = _masked("support_slice_window", mask)
+  work = 0
+  slice_entries = support.slice_entries
+
+  def count_entries(entries, shape, index):
+    nonlocal work
+    work += len(entries)
+    return slice_entries(entries, shape, index)
+
+  monkeypatch.setattr(support, "slice_entries", count_entries)
+  for i in range(-len(mask), 0):
+    assert x[i, 0:11, -7:7].support == _entries(mask[i])
+    assert x[i, -1, ::-2].support == _entries(mask[i, -1, ::-2])
+  assert work <= mask.sum()
+
+
 def test_matmul_support_is_boolean_product() -> None:
   rng = np.random.default_rng(40)
   for _ in range(20):
