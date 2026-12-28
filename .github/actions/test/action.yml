@@ -11,10 +11,10 @@ inputs:
     description: Platform name used in artifact names and cache keys
     required: true
   suite:
-    description: ci, smoke, verify, toolchain, python or benchmarks
+    description: ci, smoke, verify, toolchain, python, pytest or benchmarks
     default: ci
   pytest-tier:
-    description: default, platforms or nightly
+    description: default, platforms, nightly-matrix, nightly-fuzz or nightly-maros
     default: default
   python:
     description: Python version, or the repository default
@@ -114,6 +114,7 @@ runs:
 
     # The compiler fingerprint gives each Google Benchmark build its own key.
     - name: Locate Google Benchmark
+      if: inputs.suite != 'pytest'
       id: gbench
       shell: bash
       run: |
@@ -128,6 +129,7 @@ runs:
         key: ${{ steps.gbench.outputs.key }}
 
     - name: Prepare the benchmark driver
+      if: inputs.suite != 'pytest'
       shell: bash
       run: uv run python -c "from benchmarks.harness.gbench import gbench_flags; gbench_flags()"
 
@@ -148,7 +150,9 @@ runs:
         case "$PYTEST_TIER" in
           default) flags=() ;;
           platforms) flags=(-m "not nightly") ;;
-          nightly) flags=(-m=) ;;
+          nightly-matrix) flags=(-m "not (nightly_fuzz or nightly_maros)") ;;
+          nightly-fuzz) flags=(-m nightly_fuzz) ;;
+          nightly-maros) flags=(-m nightly_maros) ;;
           *) echo "Unknown pytest tier $PYTEST_TIER" >&2; exit 1 ;;
         esac
         uv run pytest -n=auto --dist=worksteal --durations=25 "${flags[@]}"

@@ -69,7 +69,7 @@ jobs:
     uses: ./.github/workflows/ci-test.yml
     with:
       suite: toolchain
-      pytest-tier: nightly
+      pytest-tier: nightly-matrix
       environments: >-
         [{"platform":"linux-x86_64","runner":"ubuntu-latest","label":"ubuntu-latest cc","save-cache":true},
          {"platform":"linux-x86_64","runner":"ubuntu-22.04","label":"ubuntu-22.04 gcc-11","cc":"gcc-11","cxx":"g++-11"},
@@ -91,8 +91,24 @@ jobs:
     uses: ./.github/workflows/ci-test.yml
     with:
       suite: python
-      pytest-tier: nightly
+      pytest-tier: nightly-matrix
       environments: ${{ needs.changes.outputs.python }}
+
+  fuzz:
+    needs: build
+    uses: ./.github/workflows/ci-test.yml
+    with:
+      suite: pytest
+      pytest-tier: nightly-fuzz
+      environments: '[{"platform":"linux-x86_64","runner":"ubuntu-latest"}]'
+
+  maros-meszaros:
+    needs: build
+    uses: ./.github/workflows/ci-test.yml
+    with:
+      suite: pytest
+      pytest-tier: nightly-maros
+      environments: '[{"platform":"linux-x86_64","runner":"ubuntu-latest"}]'
 
   benchmarks:
     needs: build
@@ -101,7 +117,7 @@ jobs:
       suite: benchmarks
 
   validated:
-    needs: [build, toolchain, python, benchmarks]
+    needs: [build, toolchain, python, fuzz, maros-meszaros, benchmarks]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -123,7 +139,7 @@ jobs:
   # A failing scheduled run on `main` files one issue and comments on it while it stays open, naming
   # the jobs that started or stopped failing; the first green run closes it.
   report:
-    needs: [changes, build, toolchain, python, benchmarks, validated]
+    needs: [changes, build, toolchain, python, fuzz, maros-meszaros, benchmarks, validated]
     if: always() && needs.changes.outputs.run == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:

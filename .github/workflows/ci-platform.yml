@@ -8,7 +8,7 @@ on:
         type: string
         default: ci
       pytest-tier:
-        description: default, platforms or nightly
+        description: default or platforms
         type: string
         default: default
       environments:

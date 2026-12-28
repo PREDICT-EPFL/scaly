@@ -181,7 +181,7 @@ def lower_vectors(prog: ProgramNode, reserved: Collection[str] = ()) -> ProgramN
       if not count or dtype is None:
         return p.for_(rng, inner)
       owners = {n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER and "values" not in n.attrs}
-      indices = {n.attrs["target"]: n.args[0] for n in nodes if n.op == ProgramOp.ASSIGN and n.dtype.is_integer and n.attrs.get("declare")}
+      definitions = {n.attrs["target"]: n.args[0] for n in nodes if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
       updated = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")}
       registers = stmt.attrs["registers"]
       axes = registers or (rng.attrs["name"],)
@@ -190,7 +190,7 @@ def lower_vectors(prog: ProgramNode, reserved: Collection[str] = ()) -> ProgramN
       def stride(node: ProgramNode) -> int | None:
         if node.op == ProgramOp.VAR:
           name = node.attrs["name"]
-          return 1 if name in axes else None if name in updated else stride(indices[name]) if name in indices else 0
+          return 1 if name in axes else None if name in updated else stride(definitions[name]) if name in definitions else 0
         if node.op == ProgramOp.VIEW and node.attrs["buffer"] in owners:
           return None
         steps = tuple(map(stride, node.args))

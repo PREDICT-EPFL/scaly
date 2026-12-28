@@ -3711,6 +3711,7 @@ tests/fuzz/test_random_programs.py::test_programs[_values-3]
 tests/fuzz/test_random_programs.py::test_programs_that_once_failed[gradient_of_a_choice]
 tests/fuzz/test_random_programs.py::test_programs_that_once_failed[reads_past_the_end]
 tests/fuzz/test_random_programs.py::test_programs_that_once_failed[result_computed_for_a_choice]
+tests/fuzz/test_random_programs.py::test_programs_that_once_failed[scatter_to_a_different_index_in_each_lane]
 tests/fuzz/test_random_programs.py::test_the_reference_gives_the_exact_maximum_of_five_ties
 tests/integration/test_acados_race_car.py::test_acados_race_car_straight_line
 tests/integration/test_call_support.py::test_chain_M9_hessian_seed_axis_support_matches_independent_jacobian_images

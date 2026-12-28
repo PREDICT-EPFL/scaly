@@ -30,11 +30,12 @@ def _hunt(test: Callable[[list[Program]], None], seeds: Iterable[int], *, smooth
   for batch in itertools.batched((draw(seed, smooth=smooth) for seed in seeds), 8):
     try:
       test(list(batch))
-    except Exception:
+    except Exception as error:
       for program in batch:
         if _failure(test, program):
           small = shrink(program, lambda p: _failure(test, p))
           pytest.fail(f"{small}\n{_failure(test, small, whole=True)}", pytrace=False)
+      error.add_note(f"Program seeds: {[program.seed for program in batch]}")
       raise
 
 
@@ -69,6 +70,7 @@ def test_programs(test: Callable[[list[Program]], None], shard: int) -> None:
 
 
 @pytest.mark.nightly
+@pytest.mark.nightly_fuzz
 @pytest.mark.parametrize("shard", range(4))
 @pytest.mark.parametrize("test", [_values, _addresses, _derivatives])
 def test_new_programs(test: Callable[[list[Program]], None], shard: int) -> None:
@@ -129,6 +131,19 @@ def program(x: T((40,), "float64"), y: T((40,), "float64")):
   seed=0,
   smooth=True,
 )
+_SCATTER_TO_A_DIFFERENT_INDEX_IN_EACH_LANE = Program(
+  """@sc.function
+def place(value: T((), "float64"), row: T((3,), "float64")):
+  return sc.scatter(row, value.cast("int64").abs(), value, axis=0, combine="set")
+
+
+@sc.function
+def program(values: T((2,), "float64")):
+  return sc.vmap(place, 2)(values, sc.const(np.zeros((2, 3), "float64")))""",
+  (Kind((2,), bound=2),),
+  (Kind((2, 3)),),
+  seed=834165668187,
+)
 
 
 @pytest.mark.parametrize(
@@ -137,6 +152,7 @@ def program(x: T((40,), "float64"), y: T((40,), "float64")):
     pytest.param(_addresses, _READS_PAST_THE_END, id="reads_past_the_end"),
     pytest.param(_values, _RESULT_COMPUTED_FOR_A_CHOICE, id="result_computed_for_a_choice"),
     pytest.param(_derivatives, _GRADIENT_OF_A_CHOICE, id="gradient_of_a_choice"),
+    pytest.param(_values, _SCATTER_TO_A_DIFFERENT_INDEX_IN_EACH_LANE, id="scatter_to_a_different_index_in_each_lane"),
   ],
 )
 def test_programs_that_once_failed(test: Callable[[list[Program]], None], program: Program) -> None:

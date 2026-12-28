@@ -152,5 +152,7 @@ norecursedirs = ["third_party", ".venv"]
 markers = [
   "slow: expanded coverage on Platforms and Nightly",
   "nightly: exhaustive or randomized coverage on Nightly",
+  "nightly_fuzz: fresh random programs that run once on Nightly",
+  "nightly_maros: exhaustive Maros–Mészáros cases that run once on Nightly",
   "solver(name): needs a loadable vendored solver; skipped without it, selected by CI's solver job",
 ]
