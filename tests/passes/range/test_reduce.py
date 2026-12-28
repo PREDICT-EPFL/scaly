@@ -299,11 +299,14 @@ def test_boolean_reductions_match_numpy(shape):
   def f(x: Annotated[sc.DenseTensor, sc.TensorType(shape, dtype=sc.dtypes.bool_)]):
     return tuple((sc.any(x, axis), x.all(axis, keepdims=True)) for axis in axes)
 
-  for data in (np.ones(shape, dtype=bool), np.arange(np.prod(shape, dtype=int)).reshape(shape) % 3 == 1):
+  mixed = np.zeros(shape, dtype=bool)
+  if mixed.ndim and mixed.size:
+    mixed[:, 0, :] = True
+    mixed[0, :, 0] = True
+  for data in (np.ones(shape, dtype=bool), mixed):
     for (some, every), axis in zip(f(data), axes, strict=True):
-      assert np.asarray(some).dtype == np.asarray(every).dtype == np.dtype(bool)
-      np.testing.assert_array_equal(some, np.any(data, axis=axis))
-      np.testing.assert_array_equal(every, np.all(data, axis=axis, keepdims=True))
+      np.testing.assert_array_equal(some, np.any(data, axis=axis), strict=True)
+      np.testing.assert_array_equal(every, np.all(data, axis=axis, keepdims=True), strict=True)
 
 
 @pytest.mark.parametrize("shape", [(4, 3), (4, 0), (0, 4, 3)])
@@ -321,8 +324,8 @@ def test_sparse_boolean_reductions_count_structural_zeros(shape):
   if pattern.nnz:
     dense[..., rows, cols] = values
   for (some, every), axis in zip(f(values), axes, strict=True):
-    np.testing.assert_array_equal(some, np.any(dense, axis=axis))
-    np.testing.assert_array_equal(every, np.all(dense, axis=axis))
+    np.testing.assert_array_equal(some, np.any(dense, axis=axis), strict=True)
+    np.testing.assert_array_equal(every, np.all(dense, axis=axis), strict=True)
 
 
 def test_boolean_reduction_conditions_in_while_loop_and_vmap():
