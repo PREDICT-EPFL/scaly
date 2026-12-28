@@ -293,6 +293,31 @@ def test_a_sum_leaves_a_loop_it_shares_with_grouped_outputs_out_of_lanes(tmp_pat
   np.testing.assert_array_equal(actual, [x[:4] @ y[j : j + 4] + x[:4].sum() for j in range(4)])
 
 
+@pytest.mark.parametrize("terms", [0, 5, 17])
+def test_a_copied_operand_follows_the_loaded_number_of_terms(tmp_path, terms):
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = dtypes.float64
+  a, b, out = (r.param(name, size, dtype, role) for name, size, role in (("a", 136, "input"), ("b", 680, "input"), ("out", 320, "output")))
+  count = r.param("count", 1, dtypes.int64, "input", entries=(0, 17))
+  row, column = r.range_(0, r.Dense(8)), r.range_(1, r.Dense(40))
+  term = r.range_(2, r.Carried(17, trip=True), r.index(count, 0), axis_type=r.AxisType.REDUCE)
+  value = r.reduce("add", r.index(a, 17 * row + term) * r.index(b, 17 * column + term), (term,))
+  graph = r.RangeGraph((a, b, count), (out,), (r.store(out, 40 * row + column, value, (row, column)),))
+  names = NameScope(("a", "b", "count", "out"))
+  scheduled = schedule(graph, ScheduleTarget(vector_width=4), names=names)
+  assert any("stage_read" in n.attrs for n in r.toposort(scheduled.stores))
+  params = {n.attrs["name"]: p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"],)) for n in (a, b, count, out)}
+  program = lower_vectors(p.program([p.proc("copied", list(params.values()), bufferize(scheduled.stores, names, params))]))
+  rng = np.random.default_rng(741)
+  x, y = rng.integers(-9, 10, size=(8, 17)).astype(float), rng.integers(-9, 10, size=(40, 17)).astype(float)
+  _run_raw(program, tmp_path, [x, y, np.array([terms], dtype=np.int64)], [actual := np.full((8, 40), np.nan)])
+  np.testing.assert_array_equal(actual, x[:, :terms] @ y[:, :terms].T)
+
+
 def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
   reductions = [
     n

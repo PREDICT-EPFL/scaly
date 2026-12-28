@@ -5532,6 +5532,9 @@ tests/passes/range/test_scalarize.py::test_sparse_factors_and_substitutions_shar
 tests/passes/range/test_scalarize.py::test_sparse_factors_and_substitutions_share_the_budget_boundary[sym-10-15]
 tests/passes/range/test_scalarize.py::test_sparse_stage_substitutions_stay_straight_line_at_every_horizon
 tests/passes/range/test_scalarize.py::test_the_budget_counts_reduction_work_at_every_output_point
+tests/passes/range/test_schedule.py::test_a_copied_operand_follows_the_loaded_number_of_terms[0]
+tests/passes/range/test_schedule.py::test_a_copied_operand_follows_the_loaded_number_of_terms[17]
+tests/passes/range/test_schedule.py::test_a_copied_operand_follows_the_loaded_number_of_terms[5]
 tests/passes/range/test_schedule.py::test_a_dot_inside_a_reduction_runs_once_per_point
 tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-1]
 tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-4]
