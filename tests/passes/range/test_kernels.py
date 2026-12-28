@@ -71,10 +71,77 @@ def test_a_tile_keeps_a_register_per_row(tmp_path, lanes) -> None:
   assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == (8 if lanes == 2 else 4)
   assert [loop for loop in _loops(module.program) if loop[0] == RangeKind.REDUCE] == [(RangeKind.REDUCE, 32, 1)]
   assert not _scratch(module.program)
+  if lanes != "auto":
+    kernel = module.source[module.source.index("void SCALY_KERNEL_tile(") :]
+    assert "for (" not in kernel[: kernel.index("\n}")], "the registers hold all four columns, so nothing loops over them"
   rng = np.random.default_rng(74)
   a, b = rng.integers(-9, 10, size=(4, 32)).astype(float), rng.integers(-9, 10, size=(32, 4)).astype(float)
   _run_raw(module.program, tmp_path, [a, b], [actual := np.empty((4, 4))])
   np.testing.assert_array_equal(actual, a @ b)
+
+
+def _repeated(terms: int, step_hint: str = "scalar", tile_hint: str = "auto"):
+  """Six products of tiles that share one operand, which the caller packs first."""
+
+  @sc.function
+  def hinted(c, a, b):
+    return (c + a.reshape((4, 1)) * b.reshape((1, 4))).with_lowering(step_hint)
+
+  @sc.function
+  def tile(a: Annotated[sc.MatrixXd, (terms, 4)], b: Annotated[sc.MatrixXd, (terms, 4)]) -> Annotated[sc.MatrixXd, (4, 4)]:
+    return sc.scan(hinted, sc.const(np.zeros((4, 4))), (a, b), length=terms)[0].with_lowering(tile_hint)
+
+  @sc.function
+  def repeated(
+    A: Annotated[sc.MatrixXd, (4, terms)], B: Annotated[sc.DenseTensor, sc.TensorType((6, terms, 4))]
+  ) -> Annotated[sc.DenseTensor, sc.TensorType((6, 4, 4))]:
+    return sc.vmap(tile, 6)(sc.broadcast(A.T), B)
+
+  return repeated
+
+
+@pytest.mark.parametrize("lanes", [1, 4])
+@pytest.mark.parametrize("terms", [32, 64])
+def test_a_repeated_tile_keeps_its_loop_and_reads_an_operand_packed_once(tmp_path, terms, lanes) -> None:
+  program = render_c_module(_repeated(terms), vector_width=lanes).program
+  (packed,) = _scratch(program)
+  assert packed.attrs["shape"] == (4 * terms,)
+  *packing, repeat = [n for n in program.args[-1].args if n.op == ProgramOp.FOR]
+  written = [{n.args[0].attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.STORE} for loop in (*packing, repeat)]
+  assert written == [{packed.attrs["name"]}, {"repeated_2"}]
+  (loop,) = _passes(repeat, terms)
+  assert len(_sums(loop)) == (16 if lanes == 1 else 4)
+  rng = np.random.default_rng(74)
+  a, b = rng.normal(size=(4, terms)), rng.normal(size=(6, terms, 4))
+  _run_raw(program, tmp_path, [a, b], [actual := np.empty((6, 4, 4))])
+  np.testing.assert_allclose(actual, a @ b, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+  ("step_hint", "tile_hint", "rolled"),
+  [("auto", "auto", False), ("scalar", "auto", False), ("block", "auto", True), ("auto", "block", True), ("scalar", "block", True)],
+)
+def test_a_short_repeated_tile_follows_the_hints_of_its_functions(step_hint, tile_hint, rolled) -> None:
+  program = render_c_module(_repeated(3, step_hint, tile_hint), vector_width=1).program
+  assert bool(_passes(program, 3)) == rolled
+
+
+def test_a_scalar_hint_writes_out_a_long_repeated_tile() -> None:
+  assert not _passes(render_c_module(_repeated(32, tile_hint="scalar"), vector_width=1).program, 32)
+
+
+def test_a_tile_called_twice_stays_one_procedure() -> None:
+  tile = _tile(32)
+
+  @sc.function
+  def host(A: Annotated[sc.MatrixXd, (8, 32)], B: Annotated[sc.MatrixXd, (32, 4)]):
+    return tile(A[:4], B), tile(A[4:], B)
+
+  program = render_c_module(host, vector_width=4).program
+  *_, entry = program.args
+  assert [proc.attrs["name"] for proc in program.args] == ["tile", "host"]
+  assert [n.attrs["callee"] for n in walk_program(entry) if n.op == ProgramOp.CALL] == ["tile", "tile"]
+  assert not _loops(entry) and not _scratch(program)
 
 
 def test_a_cholesky_panel_is_straight_line_code(isolated_cache) -> None:
