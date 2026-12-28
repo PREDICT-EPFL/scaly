@@ -1,0 +1,11 @@
+--- a/src/scaly/passes/range/bufferize.py
++++ b/src/scaly/passes/range/bufferize.py
+@@ -482,7 +482,7 @@
+     vector = r.attrs["axis_type"] == AxisType.VECTOR
+     register, steps = 2, [GROUP_REGISTERS]  # C compilers pair up scalar sums
+     if vector:
+-      register = 8 if r.attrs["vector_width"] == 8 else GROUP_WIDTH
++      register = GROUP_WIDTH
+       # Rows fill a group that has registers left. Without them, all the registers left over run together.
+       steps = [*(n * register for n in ((GROUP_REGISTERS, 1) if axis is None else (GROUP_REGISTERS, 4, 2, 1))), GROUP_WIDTH]
+     if isinstance(domain, Carried) and r.args:
