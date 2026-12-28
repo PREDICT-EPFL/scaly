@@ -148,8 +148,7 @@ prog.proc @f(%x: memref<3xfloat64>, %y: memref<1xfloat64>) {
 ```
 
 This is the level where memory is easy to manage: reusing a temporary buffer
-once its value is dead, moving a large one off the stack, pairing two adjacent
-stores.
+once its value is dead, or moving a large one off the stack.
 
 Each level is hard to reach from the one after it. Recovering "this is a sum"
 from an accumulator loop means rediscovering what the user already said, and

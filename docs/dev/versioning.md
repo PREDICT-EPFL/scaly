@@ -25,9 +25,10 @@ same commit, but equality has no compatibility meaning.
 
 Compatibility is enforced in two places:
 
-- Each plugin declares the supported core range in its package dependencies, `scaly>=0.1.0,<0.2`
-  for the `0.1.x` compatibility line. The exclusive upper bound also excludes every `0.2`
-  pre-release.
+- Each plugin declares the supported core range in its package dependencies, `scaly>=0.2.0a1,<0.3`
+  for the `0.2.x` compatibility line. The lower bound admits the pre-releases of `0.2.0`, and the
+  exclusive upper bound excludes every `0.3` pre-release. The core's solver extras bound each
+  plugin in the same way.
 - The solver registry checks the plugin protocol version at runtime. A breaking change to the plugin
   contract bumps that protocol version and requires coordinated releases of the affected official
   plugins.

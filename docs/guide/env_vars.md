@@ -99,7 +99,7 @@ for marked functions. It defaults to `$XDG_CACHE_HOME/scaly/viz`, otherwise
 
 ## Native solver builds
 
-`SCALY_BUILD_SOLVERS` controls the PIQP and IPOPT plugin build hooks when
+`SCALY_BUILD_SOLVERS` controls the PIQP, IPOPT and Fatrop plugin build hooks when
 installing from source. It does not rebuild libraries in an installed wheel.
 
 | Value | Behavior |
@@ -128,10 +128,12 @@ following settings select custom builds or help diagnose library discovery:
 | --- | --- |
 | `SCALY_SOLVER_INCLUDE_DIR` | Directory containing solver C headers |
 | `SCALY_SOLVER_LIB_DIR` | Directory containing solver shared libraries |
-| `SCALY_<NAME>_LIB` | Exact library path, such as `SCALY_PIQP_LIB` or `SCALY_IPOPT_LIB` |
+| `SCALY_<NAME>_LIB` | Absolute path of one solver's library, such as `SCALY_PIQP_LIB` or `SCALY_IPOPT_LIB` |
 
 The include and library overrides add locations before the plugin's locations.
 A custom library still needs matching headers and its own native dependencies.
-An exact library path alone does not supply those headers.
+An exact library path alone does not supply those headers. `scaly_toolchain`
+checks that exact file, and generated code links the library of the usual name
+from the same directory.
 `uv run scaly_toolchain` shows the resolved locations and whether the libraries
 can be loaded.

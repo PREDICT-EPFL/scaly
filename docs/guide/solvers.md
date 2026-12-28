@@ -538,7 +538,7 @@ decision variables. For the allocation problem, it solves the objective
 \(u^\top u-2r^\top u\), omitting \(r^\top r\). Consequently,
 `stats.obj` is `-0.68` at `target_value`, even though the declared squared-error
 cost is zero. Evaluating the model's cost at the returned variables gives the
-original objective value. IPOPT and Scaly SQP report that original value.
+original objective value. IPOPT, Scaly SQP and Fatrop report that original value.
 
 Other statistics include constraint violation and times in seconds. The
 available diagnostics depend on the backend. Fields that a backend cannot

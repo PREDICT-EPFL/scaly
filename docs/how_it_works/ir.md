@@ -129,11 +129,14 @@ Arity is the number of operands.
 | Indexing        | `slice`, `gather`, `scatter`                  | 1, 2 or 3 | Gather and scatter take int64 index operands |
 | Assembly        | `stack`, `concat`                             | Variable | Along one axis                            |
 | Linear algebra  | `matmul`                                      | 2 or 4   | NumPy's rules, leading axes broadcast, and a derivative's sampled sparse product adds a Boolean mask per operand |
-| Function calls  | `call`, `loop`                                | Variable | An ordinary call or a loop              |
+| Function calls  | `call`, `loop`, `cond`                        | Variable | An ordinary call, a loop or a branch      |
+| Sparse storage  | `pack`, `values`                              | 1        | Between a sparse matrix and its stored values |
+| Other           | `print`, `stop_gradient`                      | Variable | `sc.print` and `sc.stop_gradient`         |
 
 `dot`, `sumsqr`, `norm_1`, `norm_2`, `norm_inf`, `argmin`, `argmax`, `mean`,
-`diag` and `ravel` are builders that expand into these operations. There are no matrix decompositions
-or interpolation tables, and no `expm1` or `log1p`.
+`diag` and `ravel` are builders that expand into these operations, and so are the
+matrix decompositions and solves of [`scaly.linalg`](../guide/linalg.md). There
+are no interpolation tables, and no `expm1` or `log1p`.
 
 ### Calls and mapped calls
 
@@ -141,7 +144,7 @@ A symbolic call to a `Function` adds one `call` node, and `sc.vmap` adds one
 `loop` node without carries or a condition, whatever the size of the callee.
 Here a stage model like the one in
 [Getting started](../guide/getting_started.md) is mapped over ten stages and
-the last state goes through a terminal cost:
+the last state also goes through a terminal cost:
 
 ```python
 from typing import Annotated
@@ -160,9 +163,9 @@ def terminal(z: sc.Vector2d) -> Annotated[sc.DenseTensor, "cost"]:
 def stages(
     zs: Annotated[sc.VectorXd, 20],
     us: Annotated[sc.VectorXd, 10],
-) -> Annotated[sc.DenseTensor, "J"]:
+) -> sc.Tup[Annotated[sc.DenseTensor, "znexts"], Annotated[sc.DenseTensor, "J"]]:
     znexts = sc.vmap(model, 10)(zs.reshape((10, 2)), us.reshape((10, 1))).ravel()
-    return terminal(znexts[18:])
+    return znexts, terminal(znexts[18:])
 
 
 print(sc.render_expr_assembly(stages))
@@ -171,7 +174,7 @@ print(sc.render_expr_assembly(stages))
 The module lists `model` and `terminal` first. This is the part for `stages`:
 
 ```
-  expr.func @stages(%zs: tensor<20xfloat64 diff>, %us: tensor<10xfloat64 diff>) -> (%J: tensor<float64 diff>) {
+  expr.func @stages(%zs: tensor<20xfloat64 diff>, %us: tensor<10xfloat64 diff>) -> (%znexts: tensor<20xfloat64 diff>, %J: tensor<float64 diff>) {
     %0 = expr.input {lowering="auto", name="zs"} : tensor<20xfloat64 diff>
     %1 = expr.input {lowering="auto", name="us"} : tensor<10xfloat64 diff>
     %2 = expr.loop(%0, %1) {callee="model", cond=None, index=False, length=10, n_carry=0, output=0, reverse=False, starts=[0, 0], strides=[2, 1]} : tensor<20xfloat64 diff>
@@ -179,7 +182,7 @@ The module lists `model` and `terminal` first. This is the part for `stages`:
     %4 = expr.reshape(%3) {shape=[20]} : tensor<20xfloat64 diff>
     %5 = expr.slice(%4) {index=[slice(18, None, None)]} : tensor<2xfloat64 diff>
     %6 = expr.call(%5) {callee="terminal", output=0} : tensor<float64 diff>
-    expr.return %6
+    expr.return %4, %6
   }
 ```
 
@@ -187,8 +190,8 @@ Both nodes keep the callee as an attribute and select one of its outputs with
 `output`. The `loop` node records the leading-axis slicing as reads of the flat
 operands. Iteration `i` reads `zs[2i : 2i+2]` and `us[i : i+1]`, from `starts`
 and `strides`, and writes two values of the flat output. Outer operands
-of a mapped loop are always one-dimensional, so the reshapes in `stages` leave no
-node behind. The
+of a mapped loop are always one-dimensional, so the reshapes of `zs` and `us`
+leave no node behind. The
 [functions guide](../guide/functions.md#regular-repetition-vmap) covers the
 slicing rules. The [program dialect](#calls-and-loops-after-lowering) shows what
 these two nodes become.
@@ -314,7 +317,7 @@ with a true flag written as its name alone. A vector range shows the
 terms in order, and an `index` marked `stage_read=%r1` is copied into local
 storage along `%r1` before the loop that reads it. An arithmetic operation
 marked `strict` must be evaluated exactly as written. The other attributes,
-such as `outer_reduction` and `output_batch` on a store, name loop shapes that
+such as `reduction_schedule` on a store, name loop shapes that
 `bufferize` reads when it builds the program.
 
 ### Range verification
@@ -344,6 +347,7 @@ the listings below show the final program for each example.
 | `range`, `for`               | A loop domain and a loop over it                           |
 | `if`, `break_if`             | A choice between two blocks, and an early end of a loop    |
 | `call`                       | Call another procedure                                     |
+| `print`                      | Print values, from `sc.print`                              |
 | `const_int`, `const_float`, `var` | Scalar constants and variables                        |
 
 Scalar arithmetic reuses the expression dialect's elementwise operations, with
@@ -363,16 +367,15 @@ prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@termina
     %v1 = prog.assign prog.load %z[1] : float64 {declare=True}
     prog.store prog.add(prog.mul(%v0, %v0), prog.mul(%v1, %v1)), %cost[0] : float64
   }
-  prog.proc @stages(%zs: memref<20xfloat64>, %us: memref<10xfloat64>, %J: memref<1xfloat64>) {device=host, disjoint=[0, 1, 2], frame_bytes=4256, input_count=2, lowering="auto", sz_w=0, workspace_layout=[]} {
-    %s0 = prog.buffer : memref<20xfloat64, private>
+  prog.proc @stages(%zs: memref<20xfloat64>, %us: memref<10xfloat64>, %znexts: memref<20xfloat64>, %J: memref<1xfloat64>) {device=host, disjoint=[0, 1, 2, 3], frame_bytes=4096, input_count=2, lowering="auto", sz_w=0, workspace_layout=[]} {
     prog.for %it = 0 to 10 step 1 {kind=serial} {
       %v0 = prog.assign prog.mul(%it, 2) : int64 {declare=True}
       %v1 = prog.assign prog.add(%v0, 1) : int64 {declare=True}
       %v2 = prog.assign prog.load %zs[%v1] : float64 {declare=True}
-      prog.store prog.add(%v2, prog.mul(0.1, prog.load %us[%it])), %s0[%v1] : float64
-      prog.store prog.add(prog.load %zs[%v0], prog.mul(0.1, %v2)), %s0[%v0] : float64
+      prog.store prog.add(%v2, prog.mul(0.1, prog.load %us[%it])), %znexts[%v1] : float64
+      prog.store prog.add(prog.load %zs[%v0], prog.mul(0.1, %v2)), %znexts[%v0] : float64
     }
-    prog.call @terminal(%s0[18], %J) {n_in=1, n_out=1, workspace_offsets=[]}
+    prog.call @terminal(%znexts[18], %J) {n_in=1, n_out=1, workspace_offsets=[]}
   }
 }
 ```
@@ -380,20 +383,19 @@ prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@termina
 A mapped function has no procedure of its own. Its body is lowered inside the
 loop that maps it, where the `starts` and `strides` of the `loop` node became
 the index arithmetic on `%it`. An ordinary `call` keeps a procedure and passes
-it buffers. `terminal` takes two values, the end of `%s0`, so the call passes a
-view that starts at element 18, printed as `%s0[18]`. The C for
+it buffers. `terminal` takes two values, the end of `%znexts`, so the call passes a
+view that starts at element 18, printed as `%znexts[18]`. The C for
 `stages`, rendered with `vector_width=1`, follows the program line by line:
 
 ```c
-  double s0[20];
   for (long long it = 0; it < 10; ++it) {
     int64_t v0 = (it * 2);
     int64_t v1 = (v0 + 1);
     double v2 = zs[v1];
-    s0[v1] = (v2 + (0.10000000000000001 * us[it]));
-    s0[v0] = (zs[v0] + (0.10000000000000001 * v2));
+    znexts[v1] = (v2 + (0.10000000000000001 * us[it]));
+    znexts[v0] = (zs[v0] + (0.10000000000000001 * v2));
   }
-  terminal_raw((s0 + 18), J);
+  terminal_raw((znexts + 18), J);
 ```
 
 A function called from anywhere but the entry point can also be written out
@@ -441,7 +443,7 @@ the lanes of one group. With `vector_width=4`, the loop of `x.sin() * x` over 64
 elements becomes this (trimmed to the loop headers):
 
 ```
-prog.for %i_start = 0 to 64 step %SCALY_WIDTH_4 {kind=serial} {
+prog.for %i_start = 0 to 64 step prog.mul(1, %SCALY_WIDTH_4) {kind=serial} {
   prog.for %i_lane = 0 to prog.minimum(%SCALY_WIDTH_4, prog.sub(64, %i_start)) step 1 {kind=vector} {
 ```
 

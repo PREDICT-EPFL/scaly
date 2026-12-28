@@ -3,7 +3,7 @@
 A Python loop inside an `@sc.function` body runs when the function is traced. Each iteration adds
 another copy of its expressions to the graph. `sc.scan` and `sc.while_loop` instead record a loop
 whose body is a Scaly `Function`. The generated code repeats that body when the function is
-evaluated, keeping its size independent of the number of steps. Storage and evaluation work still
+evaluated, so its size need not grow with the number of steps. Storage and evaluation work still
 grow with the number of steps.
 
 ## A fixed number of steps

@@ -39,6 +39,17 @@ uses PIQP, so it needs them too. On an older processor, or in a virtual machine
 whose CPU model hides AVX2, these solvers crash with an illegal-instruction error. The
 IPOPT wheels run on any x86-64 processor.
 
+The commands above install the latest stable release. uv and pip install a
+pre-release, such as an alpha, only when the request names its version:
+
+```bash
+uv add "scaly[solvers]==0.2.0a1"
+# or
+pip install "scaly[solvers]==0.2.0a1"
+```
+
+The extras then select solver plugins compatible with that version.
+
 ## Compiler selection
 
 On Linux and macOS, Scaly normally uses `cc` from `PATH`. Apple's command-line
@@ -83,12 +94,12 @@ SCALY_CC=clang uv run scaly_toolchain
 
 ## Tested environments
 
-Scaly is tested every night in these environments, with Python 3.14 and, on Ubuntu 24.04, also 3.12.
-Other compilers and systems may work, but they are not tested.
+Scaly is tested every night in these environments with Python 3.14, and on x86-64 Ubuntu also
+with 3.12 and 3.13. Other compilers and systems may work, but they are not tested.
 
 | System | Architectures | C compilers |
 | --- | --- | --- |
-| Ubuntu 22.04 | x86-64, arm64 | GCC 11, and Clang 14 on x86-64 |
+| Ubuntu 22.04 | x86-64 | GCC 11 and Clang 14 |
 | Ubuntu 24.04 | x86-64, arm64 | GCC 13, and Clang 18 and `zig cc` 0.17 on x86-64 |
 | Ubuntu 26.04 | x86-64, arm64 | GCC 15, and Clang 22 on x86-64 |
 | macOS 15 | arm64 | Apple Clang 17 (Xcode 16.4), and `zig cc` 0.17 |
@@ -121,8 +132,8 @@ Scaly native toolchain
  * CPU baseline: host-local native CPU
  * vector_width=4, dialect=gnu, vector_libm=glibc, reciprocal=False, frame_budget=65536
  * Math library: glibc x86-64; tanh requires glibc >= 2.35
- * gcc -O3 -march=native -mno-avx512f -fno-math-errno -c module.c
- * clang -O3 -march=native -mno-avx512f -fno-math-errno -fveclib=libmvec -c module.c
+ * gcc -O3 -DNDEBUG -march=native -mno-avx512f -fno-math-errno -c module.c
+ * clang -O3 -DNDEBUG -march=native -mno-avx512f -fno-math-errno -fveclib=libmvec -c module.c
  * Link with: -lmvec -lm
  */
   solver source: plugin

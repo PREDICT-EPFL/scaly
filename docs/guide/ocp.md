@@ -2,7 +2,7 @@
 
 `sc.DiscreteOCP` states a discrete-time optimal control problem by the Functions of one stage: the
 dynamics, the costs, the constraints and the bounds. It writes the horizon out as an ordinary
-`sc.Problem`, which every solver backend in [Solvers](solvers.md) accepts, so the multiple-shooting
+`sc.Problem`, the form that every solver backend in [Solvers](solvers.md) takes, so the multiple-shooting
 bookkeeping of the [getting-started example](getting_started.md#bonus-repeated-stages-with-vmap) is
 done once, by the library.
 

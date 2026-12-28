@@ -58,8 +58,9 @@ uv run scaly_codegen model:energy -o generated/
 ```
 
 `model:energy` means import `model` and use its `energy` attribute. The module
-must be importable in the command's Python environment. A `model.py` in the
-current directory is one way to provide it.
+must be importable in the command's Python environment. For a `model.py` in the
+current directory, run `uv run -m scaly.codegen model:energy -o generated/`. It takes
+the same arguments and also imports from the current directory.
 
 ## The C header
 
@@ -268,8 +269,8 @@ An option array ends with a null `name`. Each entry has `name`, `kind`,
 kind `1` uses the `double` number, and kind `2` uses the string pointer.
 Names and string values must remain alive throughout the call.
 
-Each `<solver>_default_options()` accessor returns the backend's complete,
-read-only default array. Copy this array, including its terminator, before
+Each `<solver>_default_options()` accessor returns a read-only array of the
+defaults that Scaly sets for the backend. Copy this array, including its terminator, before
 changing entries. SQP's `globalization` and `hessian` entries use integers.
 Their value `1` selects `"l1"` and `"exact"`, respectively.
 Value `0` selects the other choice listed in the
@@ -803,8 +804,8 @@ off on AMD Zen 4 (where GCC's AVX-512 code computed wrong values), 256-bit-split
 and clock-throttling AVX-512 parts, and QEMU software emulation. `SCALY_AVX512=1`
 forces AVX-512 on and `SCALY_AVX512=0` forces it off for `native`, while
 `x86-64-v4` always includes it. Set `SCALY_AVX512=1` or choose `x86-64-v4` only
-with a processor and a compiler known to handle AVX-512 correctly: GCC 11 to 13.3
-and 14.2 generate wrong code for it. See
+with a processor and a compiler known to handle AVX-512 correctly: GCC before 13.4
+and GCC 14.0 to 14.2 generate wrong code for it. See
 [environment variables](env_vars.md#compiler-selection-and-optimization) for the
 allowlist and exact compiler flags, including the AVX10 handling.
 The other named targets are `x86-64-v3`, `x86-64-v4`, and `apple-m4`.

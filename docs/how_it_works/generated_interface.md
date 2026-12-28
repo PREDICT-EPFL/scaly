@@ -38,7 +38,8 @@ print(render_c_module(rollout, vector_width=1).source)
 ```
 
 `vector_width=1` turns off vectorization so the listing stays short. This is
-the part of the printed `rollout.c` that evaluates the function:
+the part of the printed `rollout.c` that evaluates the function, without the
+overlap checks that the two entries make in a build without `-DNDEBUG`:
 
 ```c
 static inline void terminal_raw(const double* __restrict z, double* __restrict cost) {
@@ -99,8 +100,8 @@ generated guards refuse to build at all. For a 64-element `sin` rendered with
 
 ```console
 $ cc -O3 -fno-math-errno -c waves.c
-waves.c:40:2: error: #error "vector_libm=glibc width 8 requires __AVX512F__ and -lmvec"
-$ cc -O3 -march=x86-64-v4 -fno-math-errno -c waves.c
+waves.c:43:2: error: #error "vector_libm=glibc width 8 requires __AVX512F__ and -lmvec"
+$ cc -O3 -DNDEBUG -march=x86-64-v4 -fno-math-errno -c waves.c
 ```
 
 The second command, with the recipe's flags, compiles. `-fno-math-errno` lets
@@ -123,10 +124,10 @@ instruction and removes this one source of difference.
 Every module has a main C source and one header. The source contains, in order:
 
 1. The recipe comment and, for a C header, `#include` of that header.
-2. System includes, vector typedefs and width macros, and the status codes.
-3. The input, output, and workspace type definitions.
+2. System includes, vector typedefs and width macros.
+3. The input, output, and workspace type definitions, and the status codes.
 4. One `static inline void <callee>_raw(...)` per retained callee, followed by the root kernel.
-5. The typed entry and the pointer-array entry.
+5. The pointer-array entry and the typed entry.
 
 Distinct functions may share a Python name. Scaly gives their internal C
 procedures distinct names and keeps each call attached to its own function.
@@ -186,7 +187,7 @@ a 64-byte offset within its dtype's member.
 
 ### C++ linkage
 
-The source wraps everything in `extern "C"` when compiled as C++, so the file
+The source wraps its functions in `extern "C"` when compiled as C++, so the file
 builds with either compiler and exports the same symbol. The C++ header
 declares the entry `extern "C"` inside a namespace of the same name, so
 `rollout::rollout` is the symbol a C caller reaches as `rollout`. With
@@ -313,14 +314,14 @@ On an AVX2 host the rendered recipe reads:
  * CPU baseline: host-local native CPU
  * vector_width=4, dialect=gnu, vector_libm=glibc, reciprocal=False, frame_budget=65536
  * Math library: glibc x86-64; tanh requires glibc >= 2.35
- * gcc -O3 -march=native -mno-avx512f -fno-math-errno -c energy.c
- * clang -O3 -march=native -mno-avx512f -fno-math-errno -fveclib=libmvec -c energy.c
+ * gcc -O3 -DNDEBUG -march=native -mno-avx512f -fno-math-errno -c energy.c
+ * clang -O3 -DNDEBUG -march=native -mno-avx512f -fno-math-errno -fveclib=libmvec -c energy.c
  * Link with: -lmvec -lm
  */
 ```
 
 The compiler commands in the recipe are for building an exported module
-ahead of time. The JIT itself compiles with `-O2 -march=native -fno-math-errno`, or with
+ahead of time. The JIT itself compiles with `-O2 -DNDEBUG -march=native -fno-math-errno`, or with
 `SCALY_CC_OPT` in place of `-O2`, then, with Clang or `zig cc` on x86-64, the flags that turn off
 vector gather loads where the compiler accepts them and `-fveclib=libmvec` when libmvec is
 selected, followed by `-fPIC -shared`, the solver include, library and `rpath` flags, `-lmvec` when
@@ -332,16 +333,16 @@ The key is a SHA-256 hash over, in order:
 
 - a cache version string in `src/scaly/codegen/jit.py`, raised whenever
   generated code or the cache layout changes
-- the pointer ABI signature
 - the function's name
-- the rendered translation unit, which includes the recipe comment
+- the rendered translation unit, which includes the recipe comment and the
+  entry signatures
 - a fingerprint of the compiler and host: the compiler command, the real path,
   size and modification time of its executable, its `--version` output, and
   the macros the host recipe probe prints, which name the CPU features and the
   compiler version
 - for external libraries, fingerprints of their sources, headers, compilation
   flags and resolved native dependencies
-- the full compile command apart from file paths: the optimization, CPU and
+- the full compile command apart from file paths: the optimization, `-DNDEBUG`, CPU and
   `-fno-math-errno` flags, `-fPIC -shared`, the link flags (solver paths,
   `-lmvec`) and `-lm`
 
@@ -376,7 +377,7 @@ a SHA-256 hash over:
   with each called `Function` taken by its own digest
 - a digest of the installed Scaly compiler and solver plugin source, with the
   Scaly, Python and NumPy versions
-- the cache version, the ABI signature, the host recipe, the compiler
+- the cache version, the host recipe, the compiler
   fingerprint, external-library fingerprints and the compile command, as
   in the cache key above, and the glibc version when glibc vector math is
   selected

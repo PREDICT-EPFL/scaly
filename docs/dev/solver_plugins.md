@@ -15,8 +15,8 @@ A plugin is a Python package that:
 1. depends on `scaly`;
 2. exposes a backend object through the `scaly.solvers` entry-point group;
 3. when it wraps its own native solver, bundles the vendored shared library under `<pkg>/lib/` and
-   its C headers under `<pkg>/include/`, built by a hatch build hook (`plugins/scaly-piqp` and
-   `plugins/scaly-ipopt` are the two reference implementations). `plugins/scaly-sqp` has no
+   its C headers under `<pkg>/include/`, built by a hatch build hook (`plugins/scaly-piqp`,
+   `plugins/scaly-ipopt` and `plugins/scaly-fatrop` are the reference implementations). `plugins/scaly-sqp` has no
    library of its own and generates C against `scaly-piqp`'s.
 
 ```toml
@@ -41,8 +41,8 @@ uses the library and header paths when it builds the generated code.
 | `kind` | `"qp"` or `"nlp"`, the descriptor family the solver accepts |
 | `protocol_version` | the `SOLVER_PLUGIN_PROTOCOL_VERSION` the plugin was written against (validated at load; mismatch is a hard error) |
 | `lib_stem` | shared-library stem: the file is `lib<stem>.dylib` / `lib<stem>.so` |
-| `link_flags` | linker flags, e.g. `("-lmysolver",)` |
-| `header` | C header path relative to `include_dir()`, e.g. `"mysolver/api.h"`; core emits `#include "<header>"` in solver-bearing translation units |
+| `link_flags` | linker flags, e.g. `("-lmysolver",)`. An entry that does not start with `-l` is passed to the compiler of the solver's wrapper |
+| `header` | C header path relative to `include_dir()`, e.g. `"mysolver/api.h"`; core emits `#include "<header>"` in the translation unit of the solver's wrapper |
 | `lib_dir()` / `include_dir()` | vendored library / header directories; they join the JIT's `-L`/`-I`/rpath search path |
 | `prepare_options(options)` | validate option names and types, supply defaults, and return `(compile_options, runtime_options)` dicts |
 | `render_wrapper(fun, ctx)` | the C wrapper template (below) |
@@ -99,20 +99,23 @@ With `I = len(desc.input_signature)` and `O = len(desc.output_signature)`:
 ```c
 static void <ctx.raw_symbol>(const double* in0, ..., const double* in{I-1},
                              double* out0, ..., double* out{O-1},
-                             double* w,
+                             <ctx.workspace_declarations>,
                              const scaly_solver_option* options) { ... }
 ```
 
-`w` is the caller's scratch workspace. Pass it after the output pointers of every oracle `_raw` call.
-An oracle that needs workspace cannot accept `NULL`. Do not use it for the
+`ctx.workspace_declarations` declares the caller's scratch workspace: one pointer for each data
+type the oracles need, such as `double* w_f64`, and none when they need no scratch. Pass
+`ctx.oracle_workspace(oracle)` after the output pointers of every oracle `_raw` call.
+An oracle that needs workspace cannot accept `NULL`. Do not use the workspace for the
 wrapper's own storage. Solver workspaces and O(n²) buffers belong in `static` locals, since the
 wrapper is non-reentrant by contract (see [the generated interface](../how_it_works/generated_interface.md)).
 
 ### Oracle calling convention
 
 Each descriptor `Function` has a bridge entry named by `ctx.raw_symbol_of(fn)`,
-with signature `static void <symbol>(const double* <in0>, ..., double* <out0>, ..., double* w)`,
-with inputs and outputs in the Function's declared order. External oracles retain
+with signature `static void <symbol>(const double* <in0>, ..., double* <out0>, ..., <workspace pointers>)`,
+with inputs and outputs in the Function's declared order, then the pointers that
+`ctx.oracle_workspace` returns for it. External oracles retain
 their declared flat-buffer interface ending in `double* w`.
 
 ### Statistics
@@ -141,7 +144,8 @@ which Scaly emits into every generated unit that contains a solver. Maintain
 in `t_qp`. An NLP backend that cannot separate its internal work reports it in `t_solver`.
 
 Map native statuses through the solver header's enum constants rather than integer literals.
-An upstream rename or renumbering then causes a compile error instead of an incorrect status.
+The mapping then follows an upstream renumbering, and a renamed constant causes a compile error
+instead of an incorrect status.
 
 Fatrop's C header supplies no return-status enum. Its wrapper maps the integer
 `FatropOcpCStats.return_flag` using the pinned Fatrop 1.2.0 `IpSolverReturnFlag`
@@ -168,8 +172,8 @@ matrix layout. Include only parameters with a useful call-time purpose in the
 runtime dict, such as convergence tolerances, iteration limits and diagnostics.
 
 Keep defaults in `prepare_options`. Core calls it with an empty dict when
-rendering the exported default arrays and the standard five-argument entry.
-This entry uses backend defaults. Configured Python and ahead-of-time calls use
+rendering the exported default arrays and the entries that take no options.
+These entries use backend defaults. Configured Python and ahead-of-time calls use
 the same `_with_options` path. Configurations with the same compilation choices
 share one source and cache key.
 
@@ -219,7 +223,7 @@ setup and on every update path. Do not make a wrapper depend on the identity of 
 - `desc.grad` has the same inputs and returns the dense objective gradient. `desc.jac` returns the compact sparse Jacobian of `g` in `desc.jac_sparsity` order.
 - `desc.hess` takes `(x, *params, lam:f[, lam:g])` and returns the compact Lagrangian Hessian in `desc.hess_sparsity` order.
 - `desc.bounds` takes only parameter leaves and returns `x_lb, x_ub[, l_ineq, u_ineq]`.
-- Core asks the backend for `hess_triangle` and hands the wrapper an oracle and pattern already cut to that layout. IPOPT selects lower, and scaly-sqp selects upper.
+- Core asks the backend for `hess_triangle` and hands the wrapper an oracle and pattern already cut to that layout. IPOPT and Fatrop select lower, and scaly-sqp selects upper.
 - Any NLP oracle may instead be an `ExternalOracle` with the same signature. Its source defines `raw_symbol` using the flat-buffer convention, and `workspace_size` contributes to root and nested workspace packing.
 - The bounds oracle emits IEEE infinities for absent bounds, and the wrapper converts them to the NLP solver's native convention.
 
@@ -234,7 +238,7 @@ order. `eq[k]` and `ineq[k]` hold stage-local rows in the original stacked
 The optional descriptor constructor field `_stage_layout` supplies a layout.
 Otherwise the property detects and checks one from the Jacobian and Lagrangian
 Hessian patterns on first access. Backends without a stage requirement need
-not read it. This is an additive descriptor field under protocol v8.
+not read it.
 
 The layout guarantees structurally diagonal next-state Jacobian blocks, not
 their numerical coefficients. The Fatrop wrapper normalizes each dynamics row
@@ -256,8 +260,7 @@ the stage and terminal Lagrangian Hessians, each followed by a gradient row.
 These rows exclude the incoming transition's linear `-xnext` term and box
 multipliers. The wrapper adds box multipliers and permutes local `[x, u]` order
 to Fatrop's `[u, x]` order. Dynamics already have coefficient `-1` on `xnext`.
-This optional descriptor field is additive under protocol v8. General problems
-continue to use the sparse-oracle contract above.
+General problems continue to use the sparse-oracle contract above.
 
 ## Versioning
 
@@ -288,6 +291,9 @@ History:
 - v9: core renders solver bridges with their oracles as external libraries using the
   module build recipe. Wrapper options use one pointer, and oracle calls end at `w`.
 
+- v10: typed workspaces. The wrapper and each oracle call take one scratch pointer for each data
+  type in place of the single `w`.
+
 ## What core owns
 
 Plugins must not duplicate any of this:
@@ -310,6 +316,6 @@ Plugins must not duplicate any of this:
    Use native enum constants for statuses and fill the statistics on every return path.
    Prefix static state with `ctx.symbol`.
 4. Add tests under `plugins/scaly-<name>/tests/`. Compare with analytic or reference solutions,
-   compile a nested solver call, and check the statistics. The PIQP and IPOPT suites provide examples.
+   compile a nested solver call, and check the statistics. The PIQP, IPOPT and Fatrop suites provide examples.
 5. Nothing in `src/scaly/` should need to change. If it does, the protocol is missing something.
    Raise it as a core issue instead of forking core.

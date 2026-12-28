@@ -17,8 +17,8 @@ uv sync
 Run commands through `uv run` so they use the project's pinned environment. For example, use
 `uv run pytest` for tests and `uv run benchmarks/run.py` for the benchmark script.
 
-Scaly itself is pure Python, but the `scaly-piqp` and `scaly-ipopt` plugins vendor their solvers
-and look first in the local solver cache, then in the newest PyPI release. A compatible release
+Scaly itself is pure Python, but the `scaly-piqp`, `scaly-ipopt` and `scaly-fatrop` plugins vendor
+their solvers and look first in the local solver cache, then in the newest PyPI release. A compatible release
 wheel supplies its libraries, headers and licenses when its recorded native-input hash matches
 the checkout. The hook verifies the download against PyPI's SHA-256 before copying any files.
 An offline machine, a missing platform wheel or a different hash falls back to a source build.
@@ -60,15 +60,15 @@ supply the libraries. The default `auto` lets an editable install skip them inst
 solver tests then skip. `SCALY_BUILD_SOLVERS=skip` skips native preparation entirely.
 
 To force compilation even when cached or released libraries match, use
-`SCALY_BUILD_SOLVERS=source uv sync --reinstall-package scaly-piqp --reinstall-package scaly-ipopt`.
+`SCALY_BUILD_SOLVERS=source uv sync --reinstall-package scaly-piqp --reinstall-package scaly-ipopt --reinstall-package scaly-fatrop`.
 The Monday nightly uses the same forcing value. Releases use the ordinary lookup order, so their
 native libraries remain byte-identical until the recipe changes.
 
-In the two vendoring plugins (`scaly-piqp`, `scaly-ipopt`), a new vendored dependency needs an entry
-in `src/scaly_*/build_config.json`, which pins its version, and a row in the
-`_write_third_party_notices` call of that plugin's `native_build.py`, which copies its license texts
-into the wheel. The `test_*_notices.py` test in each of those plugins fails when a pinned dependency
-has no license directory.
+In the three vendoring plugins (`scaly-piqp`, `scaly-ipopt`, `scaly-fatrop`), a new vendored
+dependency needs an entry in `src/scaly_*/build_config.json`, which pins its version, and a row
+where that plugin's `native_build.py` writes `THIRD_PARTY_NOTICES.md`, which copies its license
+texts into the wheel. A test in each of those plugins fails when a pinned dependency has no
+license directory: `test_*_notices.py` for PIQP and IPOPT, and `test_fatrop_build.py` for Fatrop.
 
 ## Run the checks
 
@@ -124,7 +124,7 @@ A test that needs a built solver carries a marker:
 def test_something(): ...
 ```
 
-The root `conftest.py` skips those when the library is absent; CI installs both solver wheels and
+The root `conftest.py` skips those when the library is absent; CI installs every solver wheel and
 requires every solver. Never hand-roll a "is the solver loadable" skip condition.
 
 ## Tests for a generated solver
@@ -214,7 +214,7 @@ default and slow tests and the nightly cases that benefit from several environme
 
 Nightly compile caches and Google Benchmark builds start cold. The nightly saves native
 libraries and Google Benchmark builds on main so pull requests can reuse them. On Mondays the
-native builds also start without a cache and compile both solver plugins from source. A manual
+native builds also start without a cache and compile the vendored solvers from source. A manual
 nightly run accepts `rebuild-native` to exercise this source build on another day.
 Scheduled runs skip an unchanged main except on Mondays.
 

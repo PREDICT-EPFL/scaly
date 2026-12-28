@@ -84,6 +84,8 @@ uv add "scaly[ipopt]"
 uv add "scaly[solvers]"
 ```
 You can of course also use pip by replacing `uv add` with `pip install`.
+These commands install the latest stable release. A pre-release is installed
+only when you name its version, as in `uv add "scaly[solvers]==0.2.0a1"`.
 
 See [Installation](https://github.com/PREDICT-EPFL/scaly/blob/main/docs/guide/installation.md) for more details.
 
