@@ -41,12 +41,30 @@ solvers, appear in the tree with the workspace they ask for.
 passes `rangeify`, `inline_stores`, `stages`, `fuse`, `scalarize` and `schedule`, then `lowered`
 and the program passes, and finally `c`. The [IR page](../how_it_works/ir.md) describes the three listings.
 
+Set `work_counts=True` to see how much work normalization does for each function it reaches.
+
+```python
+report = inspect_function(scaled, vector_width=4, work_counts=True)
+print(report.summary())
+```
+
+Each row covers one phase of one round. The input node count follows all the results together.
+The result node count follows each result separately, so a shared node can appear in several
+results. Visits count the nodes the phase processes, including nodes introduced by replacements.
+Revisits count repeated processing across walks of that phase. Matcher attempts count the rules
+tested, and rewrites count accepted replacements or merged subexpressions. Each callee has one set
+of rows even when several call sites use it.
+
+Work counts take the place of timings in this run. Use the default mode for pass times and
+measure peak memory on a normal compilation. Inspection holds the stage snapshots in memory.
+
 The same report is available from the command line. The target names a `Function` as
 `module:attribute`, as for `scaly_codegen`. With the example above saved as `models.py` in the
 current directory:
 
 ```bash
 PYTHONPATH=. uv run scaly_inspect models:scaled --vector-width 4
+PYTHONPATH=. uv run scaly_inspect models:scaled --vector-width 4 --work-counts
 PYTHONPATH=. uv run scaly_inspect models:scaled --vector-width 4 --diff scalarize schedule
 PYTHONPATH=. uv run scaly_inspect models:scaled --listing prepare_scalar
 ```
@@ -56,3 +74,5 @@ PYTHONPATH=. uv run scaly_inspect models:scaled --listing prepare_scalar
 ::: scaly.inspect.Report
 
 ::: scaly.inspect.Procedure
+
+::: scaly.inspect.PassWork

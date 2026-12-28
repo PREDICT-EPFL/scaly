@@ -57,6 +57,7 @@ from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import Function, as_concrete
 from scaly.passes.range import lower_function, main_proc
 from scaly.passes.program import PassTimer, ProgramObserver
+from scaly.passes.range.functions import _WorkObserver
 from scaly.passes.program.pack_workspace import WorkspaceLayout
 from scaly.solvers.graph import solver_backends_used
 from scaly.solvers.solver import Solver
@@ -182,6 +183,7 @@ def _lower(
   *,
   recipe: BuildRecipe = BuildRecipe(),
   observe_range: Callable[[str, Sequence[RangeNode]], None] | None = None,
+  observe_work: _WorkObserver | None = None,
   timer: PassTimer | None = None,
   casadi: bool = False,
 ) -> _RenderCtx:
@@ -201,6 +203,7 @@ def _lower(
     observe=observe,
     observe_expr=observe_expr,
     observe_range=observe_range,
+    observe_work=observe_work,
     timer=timer,
     reciprocal=recipe.reciprocal,
     vector_width=recipe.vector_width,

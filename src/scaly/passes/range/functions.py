@@ -3,20 +3,68 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 
 from ...function.concrete import ConcreteFunction
 from ...function.extern import _Extern
 from ...function.spec import flat_spec
-from ...ir.expr import ExprOp, callees_of
+from ...ir.expr import Expr, ExprOp, callees_of, topo
 from ...ir.layout import sparse_layout
-from ...ir.match import Pattern, rewrite
+from ...ir.match import Pattern, _CountingMatcher, rewrite
 from ...ir.program import ProgramNode, ProgramOp
 from ...ir.types import DType, dtypes
 from ...utils.names import NameScope
-from ..expr import cse_many, simplify
+from ..expr import SIMPLIFY_PATTERNS, _cse_many, _simplify, simplify
 
 
 ExprObserver = Callable[[str, ConcreteFunction], None]
+
+
+@dataclass(frozen=True)
+class PassWork:
+  """Deterministic work for a compiler pass phase and function.
+
+  ``function`` gives the allocated symbol or a report label for a body created during lowering.
+
+  ``input_nodes`` counts distinct nodes reachable from the phase's results at entry.
+  ``result_nodes`` sums the reachable count for each result separately. ``visits`` counts nodes
+  processed by the phase, including newly visited replacements. ``revisits`` is the part of
+  that total spent processing the same node again in another walk of this phase.
+  ``matcher_attempts`` counts candidate rules tested. ``rewrites`` counts replacements accepted
+  by the matcher or nodes merged by common-subexpression elimination.
+
+  Normalization uses round 0 to strip stop-gradient markers and rounds 1 onward for
+  simplification and common-subexpression elimination.
+  """
+
+  pass_name: str
+  function: str
+  phase: str
+  round: int
+  input_nodes: int
+  result_nodes: int
+  visits: int
+  revisits: int
+  matcher_attempts: int
+  rewrites: int
+
+
+_WorkObserver = Callable[[PassWork], None]
+
+
+def _rewrite_work(symbol: str, phase: str, round_: int, roots: tuple[Expr, ...], matcher: _CountingMatcher[Expr]) -> PassWork:
+  return PassWork(
+    "normalize",
+    symbol,
+    phase,
+    round_,
+    len(topo(roots)),
+    sum(len(topo((root,))) for root in roots),
+    matcher.visits,
+    matcher.visits - len(matcher.seen),
+    matcher.attempts,
+    matcher.rewrites,
+  )
 
 
 class LoweringError(NotImplementedError):
@@ -33,12 +81,30 @@ def main_proc(program_node: ProgramNode) -> ProgramNode:
   return program_node.args[pc - 1]
 
 
-def _normalize_function(fun: ConcreteFunction, *, residuals: bool = False) -> ConcreteFunction:
+def _normalize_function(
+  fun: ConcreteFunction, *, residuals: bool = False, observe_work: _WorkObserver | None = None, symbol: str = ""
+) -> ConcreteFunction:
   """Simplify the body and drop its derivative rules; a called procedure also writes its residuals."""
   results = fun.results if residuals else fun.outputs
-  outputs = tuple(rewrite(out, (Pattern(ExprOp.STOP_GRADIENT, lambda e: True, lambda e: e.args[0]),), revisit=True) for out in results)
-  for _ in range(4):
-    normalized = cse_many(simplify(output) for output in outputs)
+  strip = (Pattern[Expr](ExprOp.STOP_GRADIENT, lambda e: True, lambda e: e.args[0]),)
+  strip_matcher = strip if observe_work is None else _CountingMatcher(strip)
+  outputs = tuple(rewrite(out, strip_matcher, revisit=True) for out in results)
+  if observe_work is not None and isinstance(strip_matcher, _CountingMatcher):
+    observe_work(_rewrite_work(symbol, "strip_stop_gradient", 0, results, strip_matcher))
+    strip_matcher.seen.clear()
+  for round_ in range(1, 5):
+    if observe_work is None:
+      normalized = _cse_many(simplify(output) for output in outputs)
+    else:
+      matcher = _CountingMatcher(SIMPLIFY_PATTERNS)
+      simplified = tuple(_simplify(output, matcher) for output in outputs)
+      observe_work(_rewrite_work(symbol, "simplify", round_, outputs, matcher))
+      matcher.seen.clear()
+      result_nodes = sum(len(topo((root,))) for root in simplified)
+      normalized = _cse_many(
+        simplified,
+        lambda visits, merges: observe_work(PassWork("normalize", symbol, "cse", round_, visits, result_nodes, visits, 0, 0, merges)),
+      )
     if all(new is old for new, old in zip(normalized, outputs, strict=True)):
       break
     outputs = normalized

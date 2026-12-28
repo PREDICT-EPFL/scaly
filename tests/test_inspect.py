@@ -100,6 +100,24 @@ def test_work_report_does_not_keep_intermediate_expressions_alive(monkeypatch: p
   assert report.work
 
 
+def test_work_report_labels_a_merged_map_body_separately() -> None:
+  @sc.function
+  def above(x: sc.Vector2d) -> sc.Vector2d:
+    return x.sin() + 1
+
+  @sc.function
+  def below(x: sc.Vector2d) -> sc.Vector2d:
+    return x.sin() - 1
+
+  @sc.function
+  def mapped(x: Annotated[sc.MatrixXd, (3, 2)]) -> Annotated[sc.MatrixXd, (3, 2)]:
+    return sc.vmap(above, 3)(x) + sc.vmap(below, 3)(x)
+
+  report = inspect_function(mapped, work_counts=True)
+  assert report.source == inspect_function(mapped).source
+  assert [row.function for row in report.work if row.round == 0] == ["mapped", "above", "below", "above_merged"]
+
+
 @pytest.mark.parametrize(
   ("fun", "vector_width", "counts"),
   [
@@ -148,6 +166,11 @@ def test_the_command_line_prints_a_summary_a_listing_or_a_diff(capsys: pytest.Ca
   target = ["tests.test_inspect:_scaled", "--vector-width", "4"]
   main(target)
   assert capsys.readouterr().out.startswith("scaled: vector_width=4\n")
+  main([*target, "--work-counts"])
+  counted = capsys.readouterr().out
+  assert "matcher attempts" in counted
+  assert "strip_stop_gradient" in counted
+  assert "ms" not in counted.splitlines()[2].split()
   main([*target, "--listing", "schedule"])
   assert capsys.readouterr().out.startswith("range.func @scaled(")
   main([*target, "--diff", "scalarize", "schedule"])
