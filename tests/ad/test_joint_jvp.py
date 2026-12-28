@@ -105,8 +105,8 @@ def test_call_helpers_are_cached_on_their_callee() -> None:
 
   callee = stage.instantiate()
   helpers = {
-    _call_jvp_many_function(callee, 0, (0,), 1, (None,), pushforward=_pushforward)[0],
-    _call_jvp_many_function(callee, 0, (0,), 2, (None,), pushforward=_pushforward)[0],
+    _call_jvp_many_function(callee, (0,), (0,), 1, (None,), pushforward=_pushforward)[0],
+    _call_jvp_many_function(callee, (0,), (0,), 2, (None,), pushforward=_pushforward)[0],
     _vmap_adj_function(callee, 0, (0, 1), pullback=vjp)[0],
   }
   cached = set()
@@ -116,7 +116,7 @@ def test_call_helpers_are_cached_on_their_callee() -> None:
   assert cached == helpers
   assert not [name for name in (*vars(calls), *vars(forward), *vars(reverse)) if name.endswith("_CACHE")]
   copy = callee._replace(name="memo_stage_copy")
-  assert _call_jvp_many_function(copy, 0, (0,), 1, (None,), pushforward=_pushforward)[0] not in helpers
+  assert _call_jvp_many_function(copy, (0,), (0,), 1, (None,), pushforward=_pushforward)[0] not in helpers
 
 
 @pytest.mark.parametrize("matrix", [False, True])

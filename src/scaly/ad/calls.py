@@ -192,7 +192,7 @@ def _is_zero_const(expr: Expr) -> bool:
 
 def _call_jvp_many_function(
   callee: ConcreteFunction[Any, Any],
-  output_index: int,
+  output_indices: tuple[int, ...],
   formal_indices: tuple[int, ...],
   nseed: int,
   constants: tuple[np.ndarray | None, ...],
@@ -203,7 +203,7 @@ def _call_jvp_many_function(
   key = HelperKey.of(
     callee,
     "forward",
-    (output_index,),
+    output_indices,
     formal_indices,
     nseed=nseed,
     constants=tuple(None if value is None else (value.dtype.str, value.tobytes()) for value in constants),
@@ -233,19 +233,26 @@ def _call_jvp_many_function(
     masks = {i: Expr(ExprOp.INPUT, type=TensorType(seeds[i].type.storage_shape, dtypes.bool_), name=mask_names[i]) for i in masked}
     masked_seeds = {i: _masked_seed(seed, masks[i]) if i in masks else seed for i, seed in seeds.items()}
     single_constant = len(formal_indices) == 1 and constants[0] is not None
-    (deriv,) = body_tangents(callee, (output_index,), masked_seeds, len(active), pushforward)
-    assert deriv is not None
-    deriv = callee._inherit_lowering(simplify_cse_fixpoint(deriv))
-    outputs = [deriv]
-    carries_mask = _mask_of(deriv) is not None
-    if carries_mask:
-      outputs.append(stop_gradient(cast_expr(values(activity(deriv)), dtypes.bool_)))
+    outputs = []
+    output_names = []
+    for i, deriv in zip(output_indices, body_tangents(callee, output_indices, masked_seeds, len(active), pushforward), strict=True):
+      assert deriv is not None
+      deriv = callee._inherit_lowering(simplify_cse_fixpoint(deriv))
+      output_name = f"fwd:{callee.result_names[i]}"
+      if single_constant:
+        output_name += f":{callee.input_names[formal_indices[0]]}"
+      outputs.append(deriv)
+      output_names.append(output_name)
+      if _mask_of(deriv) is not None:
+        outputs.append(stop_gradient(cast_expr(values(activity(deriv)), dtypes.bool_)))
+        output_names.append(f"mask:{output_name}")
     outputs, residuals = _residual_inputs(callee, outputs, names)
-    deriv = outputs[0]
     dep_memo: dict[tuple[int, int], bool] = {}
     used = tuple(i for i, inp in enumerate(callee.inputs) if any(_depends_on(out, inp, dep_memo) for out in outputs))
     arg_indices = used + tuple(residuals)
-    seed_indices = tuple(i for i, value in zip(formal_indices, constants, strict=True) if value is None and _depends_on(deriv, seeds[i], dep_memo))
+    seed_indices = tuple(
+      i for i, value in zip(formal_indices, constants, strict=True) if value is None and any(_depends_on(out, seeds[i], dep_memo) for out in outputs)
+    )
     inputs = tuple(callee.inputs[i] for i in used) + tuple(residuals.values()) + tuple(seeds[i] for i in seed_indices)
     input_names = (
       tuple(callee.input_names[i] for i in used)
@@ -254,15 +261,12 @@ def _call_jvp_many_function(
     )
     inputs += tuple(masks.values())
     input_names += tuple(mask_names.values())
-    output_name = f"fwd:{callee.result_names[output_index]}"
-    if single_constant:
-      output_name += f":{callee.input_names[formal_indices[0]]}"
     fn = ConcreteFunction._from_exprs(
       helper_name(callee, key),
       inputs,
       outputs,
       input_names,
-      [output_name, *([f"mask:{output_name}"] if carries_mask else [])],
+      output_names,
       role="forward",
     )
     cache[key] = (fn, arg_indices, seed_indices, active)
@@ -371,7 +375,7 @@ def _call_jvp_many_const_function(
 ) -> _JVP:
   """Specialize the joint JVP helper for one formal with a constant seed."""
   fn, arg_indices, seed_indices, active = _call_jvp_many_function(
-    callee, output_index, (formal_index,), seed_value.shape[0], (seed_value,), pushforward=pushforward
+    callee, (output_index,), (formal_index,), seed_value.shape[0], (seed_value,), pushforward=pushforward
   )
   assert not seed_indices
   return fn, arg_indices, active
@@ -607,6 +611,54 @@ def _loop_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
   return move_mask(tangent, lambda t: t.reshape((length, nseed, width)).transpose((1, 0, 2)).reshape((nseed, *expr.shape)))
 
 
+def _map_seed_buffer(expr: Expr, formal: int, tangent: Expr, nseed: int) -> Expr:
+  width = expr.attrs["callee"].inputs[formal].type.storage_size
+  start, stride = expr.attrs["starts"][formal], expr.attrs["strides"][formal]
+  iterations = np.arange(expr.attrs["length"], dtype=np.int64)[:, None, None]
+  seeds = np.arange(nseed, dtype=np.int64)[None, :, None]
+  entries = np.arange(width, dtype=np.int64)[None, None, :]
+  indices = (seeds * expr.args[formal].size + start + iterations * stride + entries).reshape(-1)
+  return move_mask(tangent, lambda t: gather(t, indices))
+
+
+def _runtime_map_helper(
+  expr: Expr, outputs: tuple[int, ...], seeds: dict[int, Expr], nseed: int, pushforward: _Pushforward
+) -> tuple[ConcreteFunction[Any, Any], list[tuple[Expr, int, int]]]:
+  callee = expr.attrs["callee"]
+  formals = tuple(seeds)
+  masked = tuple(i for i, t in seeds.items() if _mask_of(t) is not None)
+  fn, primal_arg_indices, seed_indices, _ = _call_jvp_many_function(
+    callee, outputs, formals, nseed, (None,) * len(formals), pushforward=pushforward, masked=masked
+  )
+  specs = [map_window(expr, i) for i in primal_arg_indices]
+  specs.extend((seeds[i], 0, nseed * callee.inputs[i].type.storage_size) for i in seed_indices)
+  specs.extend((stop_gradient(cast_expr(values(activity(seeds[i])), dtypes.bool_)), 0, nseed * callee.inputs[i].type.storage_size) for i in masked)
+  return fn, specs
+
+
+def _vmap_jvp_outputs(
+  expr: Expr, outputs: tuple[int, ...], tangents: Sequence[Expr | None], nseed: int, *, pushforward: _Pushforward
+) -> dict[int, Expr]:
+  """Differentiate sibling results together using one seed window and one helper invocation."""
+  seeds = {i: _map_seed_buffer(expr, i, t, nseed) for i, t in enumerate(tangents) if t is not None and not _is_zero_const(t)}
+  if not seeds:
+    return {}
+  fn, specs = _runtime_map_helper(expr, outputs, seeds, nseed, pushforward)
+  length = expr.attrs["length"]
+  results = {}
+  position = 0
+  for i in outputs:
+    width = expr.attrs["callee"].results[i].type.storage_size
+    mapped = _mapped_call(fn, length, specs, position)
+    position += 1
+    if position < len(fn.outputs) and fn.outputs[position].type.dtype.is_bool:
+      condition = _mapped_call(fn, length, specs, position)
+      mapped = where(condition, mapped, zeros_like(mapped))
+      position += 1
+    results[i] = move_mask(mapped, lambda t, width=width: t.reshape((length, nseed, width)).transpose((1, 0, 2)).reshape((nseed, length * width)))
+  return results
+
+
 def _vmap_jvp_many(
   expr: Expr,
   tangents: Sequence[Expr | None],
@@ -747,24 +799,10 @@ def _vmap_jvp_many(
         ret = contribution if ret is None else _accumulate(ret, contribution)
       continue
 
-    it_arr = np.arange(length, dtype=np.int64)[:, None, None]
-    c_arr = np.arange(nseed, dtype=np.int64)[None, :, None]
-    j_arr = np.arange(formal_size, dtype=np.int64)[None, None, :]
-    tile_indices = (c_arr * outer_size + start + it_arr * stride + j_arr).reshape(-1)
-    seed_buffer = move_mask(actual_tan, lambda t: gather(t, tile_indices))
-    generic_seeds[formal_idx] = seed_buffer
+    generic_seeds[formal_idx] = _map_seed_buffer(expr, formal_idx, actual_tan, nseed)
   if generic_seeds:
-    formals = tuple(generic_seeds)
-    masked = tuple(i for i, t in generic_seeds.items() if _mask_of(t) is not None)
-    inner_fn, primal_arg_indices, seed_indices, _ = _call_jvp_many_function(
-      callee, output_idx, formals, nseed, (None,) * len(formals), pushforward=pushforward, masked=masked
-    )
-    primal_specs = [map_window(expr, i) for i in primal_arg_indices]
-    seed_specs = [(generic_seeds[i], 0, nseed * callee.inputs[i].type.storage_size) for i in seed_indices]
-    seed_specs.extend(
-      (stop_gradient(cast_expr(values(activity(generic_seeds[i])), dtypes.bool_)), 0, nseed * callee.inputs[i].type.storage_size) for i in masked
-    )
-    mapped_flat = mapped_call(inner_fn, length, [*primal_specs, *seed_specs])
+    inner_fn, specs = _runtime_map_helper(expr, (output_idx,), generic_seeds, nseed, pushforward)
+    mapped_flat = mapped_call(inner_fn, length, specs)
     term = move_mask(mapped_flat, lambda t: t.reshape((length, nseed, slice_size)).transpose((1, 0, 2)).reshape((nseed, length * slice_size)))
     ret = term if ret is None else _accumulate(ret, term)
   ret = Expr.const(np.zeros((nseed, *expr.shape), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype) if ret is None else ret
@@ -782,7 +820,7 @@ def _call_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
   masked = tuple(i for i, t in active_tangents.items() if _mask_of(t) is not None)
   constants = tuple(values(t).value if values(t).op == ExprOp.CONST else None for t in active_tangents.values())
   fn, arg_indices, seed_indices, active = _call_jvp_many_function(
-    expr.attrs["callee"], expr.attrs["output"], formals, nseed, constants, pushforward=pushforward, masked=masked
+    expr.attrs["callee"], (expr.attrs["output"],), formals, nseed, constants, pushforward=pushforward, masked=masked
   )
   if not active:
     return _stored_result(
