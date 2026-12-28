@@ -7,7 +7,232 @@ import pytest
 from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 import scaly as sc
-from scaly.ir.expr import is_map
+from scaly.ir.expr import invocation_key, is_map
+
+
+def test_forward_groups_used_map_outputs_in_one_invocation() -> None:
+  @sc.function
+  def pair(x: sc.Vector2d) -> sc.Tup[Annotated[sc.Vector2d, "vector"], Annotated[sc.Scalar64, "total"]]:
+    return sc.tup(x.sin().block(), (x.cos() * x).sum().block())
+
+  @sc.function
+  def scalar(xs: Annotated[sc.MatrixXd, (5, 2)]) -> sc.Scalar64:
+    a, b = sc.vmap(pair, 5)(xs)
+    return a.sum() + (b * b).sum()
+
+  forward = sc.forward(scalar)
+  xs = np.linspace(-0.9, 0.8, 10).reshape(5, 2)
+  seed = np.linspace(0.7, -0.5, 10).reshape(5, 2)
+
+  def reference(x):
+    return np.sin(x).sum() + np.square((np.cos(x) * x).sum(axis=1)).sum()
+
+  step = 1e-5
+  expected = (reference(xs + step * seed) - reference(xs - step * seed)) / (2 * step)
+  np.testing.assert_allclose(forward(xs, seed), expected, atol=1e-8, rtol=1e-8)
+
+  primal = as_concrete(pair)
+  helpers = [node for node in as_concrete(forward).nodes if is_map(node) and node.attrs["callee"] is not primal]
+  assert len({invocation_key(node) for node in helpers}) == 1, [(node.attrs["callee"].name, node.attrs["output"]) for node in helpers]
+
+
+def test_forward_skips_a_mapped_output_with_no_active_direction() -> None:
+  @sc.function
+  def pair(x: sc.Scalar64, p: sc.Scalar64):
+    return x.sin(), p.sqrt()
+
+  @sc.function(bare=True)
+  def pair_jvp(x, p, dx, dp):
+    return x.cos() * dx, sc.where(p > 0, dp / (2 * p.sqrt()), sc.const(np.nan))
+
+  ruled = sc.custom_derivative(pair, jvp=pair_jvp)
+
+  @sc.function
+  def scalar(x: sc.Vector4d, p: sc.Vector4d):
+    a, b = sc.vmap(ruled, 4)(x, p)
+    return a.sum() + b.sum()
+
+  x = np.linspace(0.2, 0.8, 4)
+  np.testing.assert_allclose(sc.forward(scalar, wrt="x")(x, np.zeros(4), np.ones(4)), np.cos(x).sum())
+
+
+@pytest.mark.parametrize("boundary", ["body", "cond", "jvp", "tangent", "masked"])
+def test_forward_mapped_outputs_preserve_inactive_seed_windows(boundary: str) -> None:
+  @sc.function
+  def pair(x: sc.Scalar64):
+    root = sc.cond(x >= 0, (lambda v: v, lambda v: v.sqrt()), x) if boundary == "cond" else x.sqrt()
+    return x.sin(), root
+
+  @sc.function(bare=True)
+  def rule(x, dx):
+    return x.cos() * dx, dx / (2 * x.sqrt())
+
+  @sc.function(bare=True)
+  def save_input(x):
+    return pair(x), x
+
+  if boundary in ("jvp", "masked"):
+    stage = sc.custom_derivative(pair, jvp=rule)
+  elif boundary == "tangent":
+    stage = sc.custom_derivative(pair, fwd=save_input, tangent=rule)
+  else:
+    stage = pair
+
+  @sc.function
+  def derivative(x: Annotated[sc.VectorXd, 6]):
+    a, b = sc.vmap(stage, 6)(x)
+    if boundary == "masked":
+      return sc.jvp_many(a.sum() + b.sum(), x, sc.where(x > 0, sc.const(np.ones((2, 6))), 0.0))
+    return sc.jvp(a.sum() + b.sum(), x, sc.const([0.0, 1.0, 0.0, 1.0, 0.0, 1.0]))
+
+  x = np.array([0.0, 0.7, 0.0, 1.2, 0.0, 2.8])
+  active = x[1::2]
+  np.testing.assert_allclose(derivative(x), (np.cos(active) + 0.5 / np.sqrt(active)).sum())
+
+
+def test_joint_mapped_forward_specializes_periodic_seed_components() -> None:
+  @sc.function
+  def pair(x: sc.Vector2d):
+    return (x * x).sum(), x.sqrt().sum()
+
+  @sc.function(bare=True)
+  def rule(x, dx):
+    return (2 * x * dx).sum(), (dx / (2 * x.sqrt())).sum()
+
+  ruled = sc.custom_derivative(pair, jvp=rule)
+
+  @sc.function
+  def derivative(x: Annotated[sc.MatrixXd, (4, 2)]):
+    a, b = sc.vmap(ruled, 4)(x)
+    return sc.jvp(a.sum() + b.sum(), x, sc.const(np.tile([[0.0, 1.0], [1.0, 0.0]], (2, 1))))
+
+  x = np.array([[0.0, 0.1], [0.3, 0.0], [0.0, 0.5], [0.7, 0.0]])
+  active = x[x != 0]
+  np.testing.assert_allclose(derivative(x), (2 * active + 0.5 / np.sqrt(active)).sum())
+  primal = as_concrete(ruled)
+  helpers = [node for node in as_concrete(derivative).nodes if is_map(node) and node.attrs["callee"] is not primal]
+  assert len({invocation_key(node) for node in helpers}) == 1
+  assert all(len(node.attrs["branches"]) <= 2 for node in helpers[0].attrs["callee"].nodes if node.op == sc.ExprOp.COND)
+
+
+def _extern_identity():
+  library = sc.CLibrary(
+    "mapped_identity",
+    sources={"identity.c": "void mapped_identity(const double *x, double *y, double *w) { *y = *x; (void)w; }"},
+  )
+  return sc.extern(library, "mapped_identity", inputs=(sc.Scalar64,), outputs=sc.Scalar64)
+
+
+def test_joint_mapped_forward_skips_a_seed_outside_the_window() -> None:
+  identity = _extern_identity()
+
+  @sc.function
+  def stage(a: sc.Scalar64, b: sc.Scalar64):
+    return a.sin(), identity(b)
+
+  @sc.function
+  def derivative(x: sc.Vector4d):
+    a, b = sc.vmap(stage, 3)(sc.broadcast(x[0]), sc.window(x, 1, 1))
+    return sc.jvp(a.sum() + b.sum(), x, sc.const([1.0, 0.0, 0.0, 0.0]))
+
+  np.testing.assert_allclose(derivative(np.zeros(4)), 3.0)
+
+
+@pytest.mark.parametrize("nseed", [1, 2])
+@pytest.mark.parametrize("nested", [False, True])
+def test_higher_derivative_reads_only_the_selected_helper_result(nseed: int, nested: bool) -> None:
+  identity = _extern_identity()
+
+  @sc.function
+  def stage(x: sc.Scalar64, p: sc.Scalar64):
+    return x * x, x * p
+
+  @sc.function
+  def layer(xs: sc.Vector2d, p: sc.Scalar64):
+    a, b = sc.vmap(stage, 2)(xs, sc.broadcast(p))
+    return a.sum(), b.sum()
+
+  p = sc.sym("p")
+  if nested:
+    x = sc.sym("x", (4, 2))
+    a, b = sc.vmap(layer, 4)(x, x[:, 0] + identity(p))
+  else:
+    x = sc.sym("x", 4)
+    a, b = sc.vmap(stage, 4)(x, x + identity(p))
+  tangent = sc.jvp_many(a.sum() + 0.0 * b.sum(), x, sc.sym("seed", (nseed, *x.shape)))
+  second = sc.jvp(sc.simplify(tangent), p, sc.const(1.0))
+  np.testing.assert_array_equal(sc.simplify(second).value, np.zeros(nseed))
+
+
+def test_joint_mapped_jacobian_keeps_local_seed_width() -> None:
+  length = 128
+
+  @sc.function
+  def pair(x: sc.Scalar64):
+    return x.sin().block(), x.cos().block()
+
+  @sc.function
+  def scalar(xs: Annotated[sc.VectorXd, length]):
+    a, b = sc.vmap(pair, length)(xs)
+    return (a + b).sum()
+
+  jac = sc.jacobian(scalar)
+  xs = np.linspace(-0.9, 0.8, length)
+  np.testing.assert_allclose(np.asarray(jac(xs)).ravel(), np.cos(xs) - np.sin(xs))
+
+  helpers = [node for node in as_concrete(jac).nodes if is_map(node) and node.attrs["callee"] is not as_concrete(pair)]
+  assert len({invocation_key(node) for node in helpers}) == 1
+  assert max(node.size for node in helpers) <= length
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_joint_mapped_jacobian_keeps_constant_seeds_inside_the_helper(sparse: bool) -> None:
+  @sc.function
+  def pair(x: sc.Vector2d):
+    return x.sin().block(), (x.cos() * x).sum().block()
+
+  @sc.function
+  def rows(xs: Annotated[sc.MatrixXd, (5, 2)]):
+    a, b = sc.vmap(pair, 5)(xs)
+    return a.sum(axis=1) + b
+
+  jac = sc.sparse_jacobian(rows) if sparse else sc.jacobian(rows)
+  xs = np.linspace(-0.9, 0.8, 10).reshape(5, 2)
+  expected = np.zeros((5, 10))
+  for i, x in enumerate(xs):
+    expected[i, 2 * i : 2 * i + 2] = 2 * np.cos(x) - x * np.sin(x)
+  actual = jac(xs)
+  np.testing.assert_allclose(actual if isinstance(actual, np.ndarray) else actual.toarray(), expected)
+
+  primal = as_concrete(pair)
+  helpers = [node for node in as_concrete(jac).nodes if is_map(node) and node.attrs["callee"] is not primal]
+  assert len({invocation_key(node) for node in helpers}) == 1
+  assert all(node.attrs["callee"].input_names == primal.input_names for node in helpers)
+
+
+def test_joint_mapped_sparse_jacobian_restores_inactive_seed_rows_outside_the_helper() -> None:
+  @sc.function
+  def stage(x: sc.Vector2d, u: sc.Vector2d):
+    return (x.sin() + u.exp()).block(), (x * x + u).sum().block()
+
+  @sc.function
+  def rows(z: Annotated[sc.VectorXd, 20]):
+    a, b = sc.vmap(stage, 5)(sc.window(z, 0, 4), sc.window(z, 2, 4))
+    return a.sum(axis=1) + b
+
+  jac = sc.sparse_jacobian(rows)
+  z = np.linspace(-0.5, 0.7, 20)
+  expected = np.zeros((5, 20))
+  for i, row in enumerate(z.reshape(5, 4)):
+    x, u = row[:2], row[2:]
+    expected[i, 4 * i : 4 * i + 4] = np.concatenate((np.cos(x) + 2 * x, np.exp(u) + 1))
+  actual = jac(z)
+  np.testing.assert_allclose(actual if isinstance(actual, np.ndarray) else actual.toarray(), expected)
+
+  primal = as_concrete(stage)
+  helpers = [node for node in as_concrete(jac).nodes if is_map(node) and node.attrs["callee"] is not primal]
+  assert len({invocation_key(node) for node in helpers}) == 1
+  assert all(set(node.attrs["callee"].input_names) == set(primal.input_names) for node in helpers)
 
 
 def test_grad_factory_over_vmap_matches_unrolled_and_finite_difference() -> None:

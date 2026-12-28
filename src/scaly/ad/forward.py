@@ -18,6 +18,7 @@ from ..ir.expr import (
   concat,
   from_dense,
   gather,
+  invocation_key,
   matmul,
   pack,
   sampled_conditions,
@@ -28,7 +29,7 @@ from ..ir.expr import (
 )
 from ..ir.types import CanonicalPattern, TensorType, stored_indices
 from ..passes.expr import simplify_cse_fixpoint
-from .calls import _call_jvp_many, _cond_jvp_many, _is_zero_const, _loop_jvp_many, forward_call, read_args
+from .calls import _call_jvp_many, _cond_jvp_many, _is_zero_const, _loop_jvp_many, _vmap_jvp_outputs, forward_call, read_args
 from .rules import (
   ELEMENTWISE,
   Mask,
@@ -101,24 +102,47 @@ def _reshape_tangent(tangent: Expr, primal: Expr, nseed: int) -> Expr:
   return move_mask(tangent, lambda t: t.reshape((nseed, *primal.shape)))
 
 
+def _forward_graph(
+  outputs: Sequence[Expr],
+) -> tuple[dict[int, tuple[Expr, tuple[Expr, ...]]], dict[int, tuple[int, tuple[int, ...]]]]:
+  """Read derivative dependencies and group the reachable selections of each map."""
+  graph: dict[int, tuple[Expr, tuple[Expr, ...]]] = {}
+  maps: dict[object, list[int]] = {}
+  pending = list(outputs)
+  while pending:
+    result = pending.pop()
+    if result.id in graph or not result.type.dtype.is_floating:
+      continue
+    mapped = is_map(result)
+    expr = forward_call(result) if result.op == ExprOp.CALL or mapped else result
+    args = read_args(expr)
+    graph[result.id] = (expr, args)
+    pending.extend(args)
+    if mapped and len(expr.attrs["callee"].results) > 1:
+      maps.setdefault(invocation_key(expr), []).append(result.id)
+
+  shared = {}
+  for siblings in maps.values():
+    indices = tuple(sorted({graph[node][0].attrs["output"] for node in siblings}))
+    if len(indices) > 1:
+      args = tuple(dict.fromkeys(arg for node in siblings for arg in graph[node][1]))
+      for node in siblings:
+        graph[node] = (graph[node][0], args)
+        shared[node] = (siblings[0], indices)
+  return graph, shared
+
+
 def _pushforward(outputs: Sequence[Expr], seeds: dict[Expr, Expr], nseed: int, callee: str = "<top-level>") -> tuple[Expr | None, ...]:
   """Keep floating zeros implicit internally; nonfloating outputs have no tangent."""
+  graph, shared_maps = _forward_graph(outputs) if nseed else ({}, {})
+  map_tangents: dict[int, dict[int, Expr]] = {}
   tangents: dict[int, Expr | None] = {}
   pending = [(out, False) for out in reversed(outputs)]
   while pending:
     result, visited = pending.pop()
     if result.id in tangents:
       continue
-    expr = forward_call(result) if result.op == ExprOp.CALL or is_map(result) else result
-    args = (
-      ()
-      if expr.op == ExprOp.STOP_GRADIENT
-      else expr.args[:1]
-      if expr.op == ExprOp.PRINT
-      else read_args(expr)
-      if expr.op in (ExprOp.CALL, ExprOp.COND) or is_map(expr)
-      else expr.args
-    )
+    expr, args = graph.get(result.id, (result, ()))
     if expr.type.dtype.is_floating and nseed and args and not visited:
       pending.append((result, True))
       pending.extend((arg, False) for arg in reversed(args) if arg.id not in tangents)
@@ -136,10 +160,18 @@ def _pushforward(outputs: Sequence[Expr], seeds: dict[Expr, Expr], nseed: int, c
       elif expr.op == ExprOp.EXTERN:
         raise NotImplementedError(f"active derivative through extern {expr.attrs['callee'].name!r} needs sc.custom_derivative on a wrapping Function")
       elif callees_of(expr):
-        read = {arg.id for arg in args}
-        call_tangents = [simplify_cse_fixpoint(t) if arg.id in read and (t := tangents[arg.id]) is not None else None for arg in expr.args]
-        rule = {ExprOp.CALL: _call_jvp_many, ExprOp.LOOP: _loop_jvp_many, ExprOp.COND: _cond_jvp_many}[expr.op]
-        tangent = rule(expr, call_tangents, nseed, pushforward=_pushforward)
+        group, indices = shared_maps.get(result.id, (result.id, ()))
+        if group in map_tangents:
+          tangent = map_tangents[group].get(expr.attrs["output"])
+        else:
+          read = {arg.id for arg in args}
+          call_tangents = [simplify_cse_fixpoint(t) if arg.id in read and (t := tangents[arg.id]) is not None else None for arg in expr.args]
+          if indices:
+            map_tangents[group] = _vmap_jvp_outputs(expr, indices, call_tangents, nseed, pushforward=_pushforward)
+            tangent = map_tangents[group].get(expr.attrs["output"])
+          else:
+            rule = {ExprOp.CALL: _call_jvp_many, ExprOp.LOOP: _loop_jvp_many, ExprOp.COND: _cond_jvp_many}[expr.op]
+            tangent = rule(expr, call_tangents, nseed, pushforward=_pushforward)
       elif expr.op in ELEMENTWISE:
         if ELEMENTWISE[expr.op].partials is None:
           raise NotImplementedError(f"JVP for nonsmooth op {expr.op!r} in callee {callee!r} is not implemented")

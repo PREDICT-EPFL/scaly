@@ -22,6 +22,7 @@ from ..ir.expr import (
   stack,
   stop_gradient,
   substitute,
+  substitute_many,
   topo,
   values,
   where,
@@ -108,17 +109,35 @@ def _reads(callee: ConcreteFunction[Any, Any], output: int) -> tuple[bool, ...]:
   """Which input tangents the derivative of ``callee``'s result ``output`` reads."""
   rule = None if output >= len(callee.outputs) else _forward_rule(callee)
   if rule is None:
-    return (True,) * len(callee.inputs)
+    if callee.role != "forward":
+      return (True,) * len(callee.inputs)
+    seen: set[int] = set()
+    pending = [callee.results[output]]
+    while pending:
+      node = pending.pop()
+      if node.id in seen or not node.type.dtype.is_floating:
+        continue
+      seen.add(node.id)
+      if node.op == ExprOp.CALL or is_map(node):
+        node = forward_call(node)
+      pending.extend(read_args(node))
+    return tuple(inp.id in seen for inp in callee.inputs)
   memo: dict[tuple[int, int], bool] = {}
   return tuple(_depends_on(rule.outputs[output], tangent, memo) for tangent in rule.inputs[len(rule.inputs) - len(callee.inputs) :])
 
 
 def read_args(expr: Expr) -> tuple[Expr, ...]:
-  """The arguments of a call or map whose tangents its callee's derivative reads."""
+  """The arguments whose tangents can affect the derivative of ``expr``."""
+  if expr.op == ExprOp.STOP_GRADIENT:
+    return ()
+  if expr.op == ExprOp.PRINT:
+    return expr.args[:1]
   if expr.op == ExprOp.COND:
     reads = tuple(any(items) for items in zip(*(_reads(branch, expr.attrs["output"]) for branch in expr.attrs["branches"]), strict=True))
     return tuple(arg for arg, read in zip(expr.args[1:], reads, strict=True) if read)
-  return tuple(arg for arg, read in zip(expr.args, _reads(expr.attrs["callee"], expr.attrs["output"]), strict=True) if read)
+  if expr.op == ExprOp.CALL or is_map(expr):
+    return tuple(arg for arg, read in zip(expr.args, _reads(expr.attrs["callee"], expr.attrs["output"]), strict=True) if read)
+  return expr.args
 
 
 def body_cotangents(callee: ConcreteFunction[Any, Any], output: int, wrts: Sequence[int], cotangent: Expr, pullback: _Pullback) -> tuple[Expr, ...]:
@@ -192,7 +211,7 @@ def _is_zero_const(expr: Expr) -> bool:
 
 def _call_jvp_many_function(
   callee: ConcreteFunction[Any, Any],
-  output_index: int,
+  output_indices: tuple[int, ...],
   formal_indices: tuple[int, ...],
   nseed: int,
   constants: tuple[np.ndarray | None, ...],
@@ -203,7 +222,7 @@ def _call_jvp_many_function(
   key = HelperKey.of(
     callee,
     "forward",
-    (output_index,),
+    output_indices,
     formal_indices,
     nseed=nseed,
     constants=tuple(None if value is None else (value.dtype.str, value.tobytes()) for value in constants),
@@ -233,19 +252,26 @@ def _call_jvp_many_function(
     masks = {i: Expr(ExprOp.INPUT, type=TensorType(seeds[i].type.storage_shape, dtypes.bool_), name=mask_names[i]) for i in masked}
     masked_seeds = {i: _masked_seed(seed, masks[i]) if i in masks else seed for i, seed in seeds.items()}
     single_constant = len(formal_indices) == 1 and constants[0] is not None
-    (deriv,) = body_tangents(callee, (output_index,), masked_seeds, len(active), pushforward)
-    assert deriv is not None
-    deriv = callee._inherit_lowering(simplify_cse_fixpoint(deriv))
-    outputs = [deriv]
-    carries_mask = _mask_of(deriv) is not None
-    if carries_mask:
-      outputs.append(stop_gradient(cast_expr(values(activity(deriv)), dtypes.bool_)))
+    outputs = []
+    output_names = []
+    for i, deriv in zip(output_indices, body_tangents(callee, output_indices, masked_seeds, len(active), pushforward), strict=True):
+      assert deriv is not None
+      deriv = callee._inherit_lowering(simplify_cse_fixpoint(deriv))
+      output_name = f"fwd:{callee.result_names[i]}"
+      if single_constant:
+        output_name += f":{callee.input_names[formal_indices[0]]}"
+      outputs.append(deriv)
+      output_names.append(output_name)
+      if _mask_of(deriv) is not None:
+        outputs.append(stop_gradient(cast_expr(values(activity(deriv)), dtypes.bool_)))
+        output_names.append(f"mask:{output_name}")
     outputs, residuals = _residual_inputs(callee, outputs, names)
-    deriv = outputs[0]
     dep_memo: dict[tuple[int, int], bool] = {}
     used = tuple(i for i, inp in enumerate(callee.inputs) if any(_depends_on(out, inp, dep_memo) for out in outputs))
     arg_indices = used + tuple(residuals)
-    seed_indices = tuple(i for i, value in zip(formal_indices, constants, strict=True) if value is None and _depends_on(deriv, seeds[i], dep_memo))
+    seed_indices = tuple(
+      i for i, value in zip(formal_indices, constants, strict=True) if value is None and any(_depends_on(out, seeds[i], dep_memo) for out in outputs)
+    )
     inputs = tuple(callee.inputs[i] for i in used) + tuple(residuals.values()) + tuple(seeds[i] for i in seed_indices)
     input_names = (
       tuple(callee.input_names[i] for i in used)
@@ -254,15 +280,12 @@ def _call_jvp_many_function(
     )
     inputs += tuple(masks.values())
     input_names += tuple(mask_names.values())
-    output_name = f"fwd:{callee.result_names[output_index]}"
-    if single_constant:
-      output_name += f":{callee.input_names[formal_indices[0]]}"
     fn = ConcreteFunction._from_exprs(
       helper_name(callee, key),
       inputs,
       outputs,
       input_names,
-      [output_name, *([f"mask:{output_name}"] if carries_mask else [])],
+      output_names,
       role="forward",
     )
     cache[key] = (fn, arg_indices, seed_indices, active)
@@ -371,14 +394,14 @@ def _call_jvp_many_const_function(
 ) -> _JVP:
   """Specialize the joint JVP helper for one formal with a constant seed."""
   fn, arg_indices, seed_indices, active = _call_jvp_many_function(
-    callee, output_index, (formal_index,), seed_value.shape[0], (seed_value,), pushforward=pushforward
+    callee, (output_index,), (formal_index,), seed_value.shape[0], (seed_value,), pushforward=pushforward
   )
   assert not seed_indices
   return fn, arg_indices, active
 
 
-def _pack_jvp_maps(callee: ConcreteFunction[Any, Any], result: Expr, maps: list[Expr]) -> Expr:
-  """Share specialized tangent bodies through one mapped result, preserving each seed layout."""
+def _pack_jvp_maps(callee: ConcreteFunction[Any, Any], maps: list[Expr], *, separate_results: bool = False) -> dict[Expr, Expr]:
+  """Share specialized tangent bodies in one mapped invocation, preserving each seed layout."""
   groups: list[tuple[int, dict[Expr, tuple[Expr, int, int]], list[Expr]]] = []
   for mapped in maps:
     fn = mapped.attrs["callee"]
@@ -399,15 +422,17 @@ def _pack_jvp_maps(callee: ConcreteFunction[Any, Any], result: Expr, maps: list[
     inputs = tuple(bindings)
     selected = tuple(member.attrs["output"] for member in members)
     selected_outputs = tuple(fn.outputs[index] for fn, index in zip(functions, selected, strict=True))
-    output_groups = tuple(dict.fromkeys(out.type.dtype.is_bool for out in selected_outputs))
-    key = HelperKey.of(callee, "forward", selected if any(selected) else (), (), members=functions)
+    output_groups = tuple(dict.fromkeys(out.type.dtype for out in selected_outputs))
+    key = HelperKey.of(callee, "forward", selected if any(selected) else (), (), members=functions, separate_results=separate_results)
     if key not in cache:
-      packed = [
-        callee._inherit_lowering(
-          simplify_cse_fixpoint(concat([values(out).ravel() for out in selected_outputs if out.type.dtype.is_bool == is_mask]))
-        )
-        for is_mask in output_groups
-      ]
+      packed = (
+        selected_outputs
+        if separate_results
+        else [
+          callee._inherit_lowering(simplify_cse_fixpoint(concat([values(out).ravel() for out in selected_outputs if out.type.dtype == dtype])))
+          for dtype in output_groups
+        ]
+      )
       names = {inp: name for fn in functions for inp, name in zip(fn.inputs, fn.input_names, strict=True)}
       output_names = ["fwd", *(f"fwd:{i}" for i in range(1, len(packed)))]
       cache[key] = ConcreteFunction._from_exprs(
@@ -415,15 +440,18 @@ def _pack_jvp_maps(callee: ConcreteFunction[Any, Any], result: Expr, maps: list[
       )
     fn = cast(ConcreteFunction[Any, Any], cache[key])
     mapped_outputs = [_mapped_call(fn, length, list(bindings.values()), i) for i in range(len(fn.outputs))]
+    if separate_results:
+      replacements.update(zip(members, mapped_outputs, strict=True))
+      continue
     offsets = [0] * len(fn.outputs)
     for member, out in zip(members, selected_outputs, strict=True):
-      group = output_groups.index(out.type.dtype.is_bool)
+      group = output_groups.index(out.type.dtype)
       width = fn.outputs[group].size
       size = out.type.storage_size
       indices = (np.arange(length)[:, None] * width + offsets[group] + np.arange(size)).reshape(-1)
       replacements[member] = gather(mapped_outputs[group], indices)
       offsets[group] += size
-  return substitute(result, replacements) if replacements else result
+  return replacements
 
 
 def _periodic_seed_tiles(
@@ -440,15 +468,25 @@ def _periodic_seed_tiles(
   return None if period is None else (tiles, period)
 
 
-def _local_seed_colors(callee: ConcreteFunction[Any, Any], output: int, formal: int, nseed: int) -> tuple[csr_array, tuple[int, ...]] | None:
+def _local_seed_colors(
+  callee: ConcreteFunction[Any, Any], outputs: tuple[int, ...], formal: int, nseed: int
+) -> tuple[tuple[csr_array, ...], tuple[int, ...]] | None:
   if nseed <= 1:
     return None
-  mask = _callee_mask(callee, output, formal, {})
-  out, inp = callee.results[output], callee.inputs[formal]
-  if out.type.pattern is not None or inp.type.pattern is not None:
-    mask = _incidence((out.type.storage_size, inp.type.storage_size), _stored_slots(out.type, mask.row), _stored_slots(inp.type, mask.col))
-  colors = column_coloring(_mask_sparsity(mask)) if mask.nnz else ()
-  return (mask.tocsr(), colors) if colors and max(colors) + 1 < nseed else None
+  from scipy.sparse import vstack
+
+  inp = callee.inputs[formal]
+  masks = []
+  memo = {}
+  for i in outputs:
+    mask = _callee_mask(callee, i, formal, memo)
+    out = callee.results[i]
+    if out.type.pattern is not None or inp.type.pattern is not None:
+      mask = _incidence((out.type.storage_size, inp.type.storage_size), _stored_slots(out.type, mask.row), _stored_slots(inp.type, mask.col))
+    masks.append(mask)
+  combined = masks[0] if len(masks) == 1 else vstack(masks, format="coo")
+  colors = column_coloring(_mask_sparsity(combined)) if combined.nnz else ()
+  return (tuple(mask.tocsr() for mask in masks), colors) if colors and max(colors) + 1 < nseed else None
 
 
 def _accumulate(total: Expr, tangent: Expr) -> Expr:
@@ -607,6 +645,264 @@ def _loop_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
   return move_mask(tangent, lambda t: t.reshape((length, nseed, width)).transpose((1, 0, 2)).reshape((nseed, *expr.shape)))
 
 
+def _map_seed_buffer(expr: Expr, formal: int, tangent: Expr, nseed: int) -> Expr:
+  width = expr.attrs["callee"].inputs[formal].type.storage_size
+  start, stride = expr.attrs["starts"][formal], expr.attrs["strides"][formal]
+  iterations = np.arange(expr.attrs["length"], dtype=np.int64)[:, None, None]
+  seeds = np.arange(nseed, dtype=np.int64)[None, :, None]
+  entries = np.arange(width, dtype=np.int64)[None, None, :]
+  indices = (seeds * expr.args[formal].size + start + iterations * stride + entries).reshape(-1)
+  return move_mask(tangent, lambda t: gather(t, indices))
+
+
+def _map_reads_tangent(expr: Expr, formal: int, tangent: Expr) -> bool:
+  length = expr.attrs["length"]
+  width = expr.attrs["callee"].inputs[formal].type.storage_size
+  if not length or not width:
+    return False
+  support = _prunable_support(values(tangent))
+  if support is None or len(support) == tangent.size:
+    return True
+  outer_size = expr.args[formal].size
+  positions = {i % outer_size for i in support}
+  start, stride = expr.attrs["starts"][formal], expr.attrs["strides"][formal]
+  return bool(positions) and any(start + k * stride + j in positions for k in range(length) for j in range(width))
+
+
+def _runtime_map_helper(
+  expr: Expr, outputs: tuple[int, ...], seeds: dict[int, Expr], nseed: int, pushforward: _Pushforward
+) -> tuple[ConcreteFunction[Any, Any], list[tuple[Expr, int, int]]]:
+  callee = expr.attrs["callee"]
+  formals = tuple(seeds)
+  masked = tuple(i for i, t in seeds.items() if _mask_of(t) is not None)
+  fn, primal_arg_indices, seed_indices, _ = _call_jvp_many_function(
+    callee, outputs, formals, nseed, (None,) * len(formals), pushforward=pushforward, masked=masked
+  )
+  specs = [map_window(expr, i) for i in primal_arg_indices]
+  specs.extend((seeds[i], 0, nseed * callee.inputs[i].type.storage_size) for i in seed_indices)
+  specs.extend((stop_gradient(cast_expr(values(activity(seeds[i])), dtypes.bool_)), 0, nseed * callee.inputs[i].type.storage_size) for i in masked)
+  return fn, specs
+
+
+def _periodic_map_helper(
+  expr: Expr, outputs: tuple[int, ...], formal: int, tiles: np.ndarray, pushforward: _Pushforward
+) -> tuple[ConcreteFunction[Any, Any], list[tuple[Expr, int, int]]]:
+  """Select a constant-seed specialization inside the map, so individual zero entries stay structural."""
+  callee = expr.attrs["callee"]
+  period, nseed, _ = tiles.shape
+  shape = (nseed, *callee.inputs[formal].type.storage_shape)
+  phases = [_call_jvp_many_function(callee, outputs, (formal,), nseed, (tile.reshape(shape),), pushforward=pushforward) for tile in tiles]
+  key = HelperKey.of(callee, "forward", outputs, (formal,), nseed=nseed, members=tuple(fn for fn, _, _, _ in phases), conditional=True)
+  cache = callee._memo.helpers
+  if key not in cache:
+    bindings = {i: x for fn, indices, _, _ in phases for i, x in zip(indices, fn.inputs, strict=True)}
+    inputs = tuple(bindings.values())
+    names = tuple(cast(str, x.name) for x in inputs)
+    taken = {*callee.input_names, *(x.name for x in callee.inputs)}
+    phase_name = f"phase:{formal}"
+    while phase_name in taken:
+      phase_name = f"phase:{phase_name}"
+    phase = Expr(ExprOp.INPUT, type=TensorType((), dtypes.int64), name=phase_name)
+    name = helper_name(callee, key)
+    branches = []
+    result_names = tuple(label for i in outputs for label in (f"fwd:{callee.result_names[i]}", f"mask:{callee.result_names[i]}"))
+    for r, (fn, indices, _, active) in enumerate(phases):
+      selected = fn._call(tuple(bindings[i] for i in indices))
+      results = []
+      positions = (pos for pos, out in enumerate(selected) if not out.type.dtype.is_bool)
+      for i, pos in zip(outputs, positions, strict=True):
+        value = selected[pos]
+        if pos + 1 < len(selected) and selected[pos + 1].type.dtype.is_bool:
+          value = _masked_seed(value, selected[pos + 1])
+        value = move_mask(value, lambda t: values(t).ravel())
+        if len(active) != nseed:
+          width = callee.results[i].type.storage_size
+          slots = (np.asarray(active, dtype=np.int64)[:, None] * width + np.arange(width)).reshape(-1)
+          value = move_mask(value, lambda t: _scatter_zero(t, slots, (nseed * width,)))
+        results.extend((value, stop_gradient(cast_expr(activity(value), dtypes.bool_))))
+      branches.append(ConcreteFunction._from_exprs(f"{name}_{r}", inputs, results, names, result_names, role="forward"))
+    selectors = tuple(_cond_node(tuple(branches), (phase, *inputs), i) for i in range(len(result_names)))
+    fn = ConcreteFunction._from_exprs(name, (*inputs, phase), selectors, (*names, phase_name), result_names, role="forward")
+    cache[key] = (fn, tuple(bindings), (), tuple(range(nseed)))
+  fn, indices, _, _ = cast(_JVPMany, cache[key])
+  phase_spec = (Expr.const(np.arange(expr.attrs["length"], dtype=np.int64) % period, dtype=dtypes.int64), 0, 1)
+  return fn, [*(map_window(expr, i) for i in indices), phase_spec]
+
+
+def _mapped_tangent(fn: ConcreteFunction[Any, Any], length: int, specs: list[tuple[Expr, int, int]], position: int, maps: list[Expr]) -> Expr:
+  mapped = _mapped_call(fn, length, specs, position)
+  maps.append(mapped)
+  if position + 1 < len(fn.outputs) and fn.outputs[position + 1].type.dtype.is_bool:
+    condition = _mapped_call(fn, length, specs, position + 1)
+    maps.append(condition)
+    mapped = where(condition, mapped, zeros_like(mapped))
+  return mapped
+
+
+def _mapped_tangents(fn: ConcreteFunction[Any, Any], length: int, specs: list[tuple[Expr, int, int]], maps: list[Expr]) -> Iterable[Expr]:
+  return (_mapped_tangent(fn, length, specs, pos, maps) for pos, out in enumerate(fn.outputs) if not out.type.dtype.is_bool)
+
+
+def _local_seed_basis(formal: Expr, colors: tuple[int, ...]) -> np.ndarray:
+  width = formal.type.storage_size
+  seeds = np.zeros((max(colors) + 1, width), dtype=formal.type.dtype.numpy())
+  seeds[list(colors), np.arange(width)] = 1.0
+  return seeds.reshape((-1, *formal.type.storage_shape))
+
+
+def _recover_local_jvp(
+  expr: Expr,
+  formal: int,
+  tangent: Expr,
+  nseed: int,
+  mapped: Expr,
+  mask: csr_array,
+  colors: tuple[int, ...],
+  active: tuple[int, ...],
+  total: Expr | None,
+) -> Expr | None:
+  """Gather the one input coefficient per output row and local color, then restore the caller's seed order."""
+  length = expr.attrs["length"]
+  start, stride = expr.attrs["starts"][formal], expr.attrs["strides"][formal]
+  outer_size = expr.args[formal].size
+  width = mask.shape[0]
+  rows, cols = mask.nonzero()
+  color = np.asarray(colors)[cols]
+  unique_j = np.zeros((max(colors) + 1, width), dtype=np.int64)
+  unique_j[color, rows] = cols
+  c_arr = np.arange(nseed, dtype=np.int64).reshape(nseed, 1, 1)
+  it_arr = np.arange(length, dtype=np.int64).reshape(1, length, 1)
+  if tangent.op == ExprOp.CONST and tangent.value is not None:
+    local_support = np.zeros(unique_j.shape, dtype=bool)
+    local_support[color, rows] = True
+    indices = c_arr[..., None] * outer_size + start + it_arr[..., None] * stride + unique_j[list(active)][None, None, :, :]
+    coefficients = tangent.value.reshape(-1)[indices]
+    coefficients = np.where(local_support[list(active)][None, None, :, :], coefficients, 0)
+    chosen = coefficients != 0
+    if not chosen.any():
+      return total
+    sources = np.broadcast_to(np.arange(length * len(active) * width).reshape(1, length, len(active), width), chosen.shape)[chosen]
+    targets = np.broadcast_to(np.arange(nseed * length * width).reshape(nseed, length, 1, width), chosen.shape)[chosen]
+    weights = None if (coefficients[chosen] == 1).all() else Expr.const(coefficients[chosen], dtype=mapped.type.dtype)
+    term = move_mask(
+      mapped,
+      lambda t: _scatter_zero(gather(t, sources) if weights is None else weights * gather(t, sources), targets, (nseed, length * width)),
+    )
+    return term if total is None else _accumulate(total, term)
+
+  mapped_3d = move_mask(mapped, lambda t: t.reshape((length, len(active), width)))
+  for pos, c_local in enumerate(active):
+    flat_idx = (c_arr * outer_size + start + it_arr * stride + unique_j[c_local].reshape(1, 1, width)).reshape(-1)
+    gathered = move_mask(tangent, lambda t: gather(t, flat_idx).reshape((nseed, length, width)))
+    if _prunable_support(gathered) == frozenset():
+      continue
+    mapped_slice = move_mask(mapped_3d, lambda t: t[:, pos, :].reshape((1, length, width)))
+    contribution = move_mask(
+      _masked(gathered, lambda coefficient: _masked(mapped_slice, lambda inner: cast_expr(coefficient, mapped.type.dtype) * inner)),
+      lambda t: t.reshape((nseed, length * width)),
+    )
+    total = contribution if total is None else _accumulate(total, contribution)
+  return total
+
+
+def _vmap_jvp_outputs(
+  expr: Expr, outputs: tuple[int, ...], tangents: Sequence[Expr | None], nseed: int, *, pushforward: _Pushforward
+) -> dict[int, Expr]:
+  """Differentiate sibling results together in one helper invocation."""
+  active = {i: t for i, t in enumerate(tangents) if t is not None and _map_reads_tangent(expr, i, t)}
+  callee = expr.attrs["callee"]
+  reads = {i: _reads(callee, i) for i in outputs}
+  outputs = tuple(i for i, used in reads.items() if any(used[j] for j in active))
+  if not outputs:
+    return {}
+  if len(outputs) == 1:
+    (i,) = outputs
+    selected = tuple(active.get(j) if used else None for j, used in enumerate(reads[i]))
+    return {i: _vmap_jvp_many(_sibling(expr, i), selected, nseed, pushforward=pushforward)}
+  length = expr.attrs["length"]
+  maps: list[Expr] = []
+  results: dict[int, Expr] = {}
+  unmasked: dict[int, Expr] = {}
+  runtime_groups: list[tuple[dict[int, Expr], Expr | None]] = []
+
+  def add_tangents(
+    indices: tuple[int, ...],
+    fn: ConcreteFunction[Any, Any],
+    specs: list[tuple[Expr, int, int]],
+    *,
+    guard: Expr | None = None,
+    rows: tuple[int, ...] | None = None,
+  ) -> None:
+    count = nseed if rows is None else len(rows)
+    for i, mapped in zip(indices, _mapped_tangents(fn, length, specs, maps), strict=True):
+      width = callee.results[i].type.storage_size
+      if guard is not None:
+        aligned = move_mask(mapped, lambda t: t.reshape((length, count, width)))
+        mapped = where(guard, aligned, zeros_like(aligned))
+      term = move_mask(mapped, lambda t: t.reshape((length, count, width)).transpose((1, 0, 2)).reshape((count, length * width)))
+      if rows is not None and count != nseed:
+        slots = (np.asarray(rows)[:, None] * length * width + np.arange(length * width)).reshape(-1)
+        term = move_mask(term, lambda t: _scatter_zero(t.ravel(), slots, (nseed, length * width)))
+      results[i] = _accumulate(results[i], term) if i in results else term
+
+  for formal, tangent in active.items():
+    indices = tuple(i for i in outputs if reads[i][formal])
+    if not indices:
+      continue
+    inp = callee.inputs[formal]
+    if inp.type.storage_size > 1:
+      periodic = _periodic_seed_tiles(
+        tangent, nseed, expr.args[formal].size, expr.attrs["starts"][formal], expr.attrs["strides"][formal], inp.type.storage_size, length
+      )
+      if periodic is not None:
+        tiles, period = periodic
+        tiles = tiles[:period]
+        nonzero = tiles != 0
+        if np.any(nonzero.any(axis=2) & ~nonzero.all(axis=2)):
+          if period == 1:
+            seed = tiles[0].reshape((nseed, *inp.type.storage_shape))
+            fn, args, _, rows = _call_jvp_many_function(callee, indices, (formal,), nseed, (seed,), pushforward=pushforward)
+            add_tangents(indices, fn, [map_window(expr, i) for i in args], rows=rows)
+          else:
+            fn, specs = _periodic_map_helper(expr, indices, formal, tiles, pushforward)
+            add_tangents(indices, fn, specs)
+          continue
+    local = _local_seed_colors(callee, indices, formal, nseed)
+    if local is not None:
+      masks, colors = local
+      basis = _local_seed_basis(inp, colors)
+      fn, args, _, present = _call_jvp_many_function(callee, indices, (formal,), basis.shape[0], (basis,), pushforward=pushforward)
+      specs = [map_window(expr, i) for i in args]
+      for i, mask, mapped in zip(indices, masks, _mapped_tangents(fn, length, specs, maps), strict=True):
+        recovered = _recover_local_jvp(expr, formal, tangent, nseed, mapped, mask, colors, present, results.get(i))
+        if recovered is not None:
+          results[i] = recovered
+      continue
+
+    seed = _map_seed_buffer(expr, formal, tangent, nseed)
+    compact = values(tangent)
+    if compact.op == ExprOp.CONST and compact.support is not None and len(compact.support) < compact.size:
+      # Runtime windows must guard the zeros that constant-seed specialization would fold away.
+      seed = where(cast_expr(seed, dtypes.bool_), seed, zeros_like(seed))
+    if _mask_of(seed) is None:
+      unmasked[formal] = seed
+    else:
+      # Custom rules and conditionals consume numeric seeds. Guard wholly inactive directions on return.
+      width = inp.type.storage_size
+      guard = cast_expr(values(activity(seed)), dtypes.bool_).reshape((length, nseed, width)).any(axis=2, keepdims=True)
+      runtime_groups.append(({formal: seed}, guard))
+  if unmasked:
+    runtime_groups.append((unmasked, None))
+  for seeds, guard in runtime_groups:
+    indices = tuple(i for i in outputs if any(reads[i][j] for j in seeds))
+    fn, specs = _runtime_map_helper(expr, indices, seeds, nseed, pushforward)
+    add_tangents(indices, fn, specs, guard=guard)
+  if len({mapped.attrs["callee"] for mapped in maps}) > 1:
+    replacements = _pack_jvp_maps(callee, maps, separate_results=True)
+    return dict(zip(results, substitute_many(tuple(results.values()), replacements), strict=True))
+  return results
+
+
 def _vmap_jvp_many(
   expr: Expr,
   tangents: Sequence[Expr | None],
@@ -622,15 +918,6 @@ def _vmap_jvp_many(
   slice_size = callee.results[output_idx].type.storage_size
 
   maps: list[Expr] = []
-
-  def mapped_call(fn: ConcreteFunction[Any, Any], count: int, specs: list[tuple[Expr, int, int]]) -> Expr:
-    mapped = _mapped_call(fn, count, specs)
-    maps.append(mapped)
-    if len(fn.outputs) > 1:
-      condition = _mapped_call(fn, count, specs, 1)
-      maps.append(condition)
-      mapped = where(condition, mapped, zeros_like(mapped))
-    return mapped
 
   generic_seeds: dict[int, Expr] = {}
   ret: Expr | None = None
@@ -666,7 +953,7 @@ def _vmap_jvp_many(
           parts.append(Expr.const(np.zeros((nseed, n, slice_size), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype))
           continue
         primal_specs = [map_window(expr, i, r, period) for i in primal_arg_indices]
-        mapped_3d = move_mask(mapped_call(inner_fn, n, primal_specs), lambda t: t.reshape((n, len(active), slice_size)))
+        mapped_3d = move_mask(_mapped_tangent(inner_fn, n, primal_specs, 0, maps), lambda t: t.reshape((n, len(active), slice_size)))
         if len(active) == nseed:
           parts.append(move_mask(mapped_3d, lambda t: t.transpose((1, 0, 2))))
         else:
@@ -685,91 +972,25 @@ def _vmap_jvp_many(
     # size O(c_f) instead of O(nseed). The global compressed JVP is then assembled back by, for
     # each local color `c_local`, gathering the unique nonzero column of `actual_tan` for each
     # output row and multiplying with the per-iter compressed-JVP slice.
-    local = _local_seed_colors(callee, output_idx, formal_idx, nseed)
+    local = _local_seed_colors(callee, (output_idx,), formal_idx, nseed)
     if local is not None:
-      local_mask, local_colors = local
-      c_f = max(local_colors) + 1
-      seed_f = np.zeros((c_f, formal_size), dtype=formal.type.dtype.numpy())
-      for j, c in enumerate(local_colors):
-        seed_f[c, j] = 1.0
-      seed_f_shaped = seed_f.reshape((c_f, *formal.type.storage_shape))
-      inner_fn, primal_arg_indices, active = _call_jvp_many_const_function(callee, output_idx, formal_idx, seed_f_shaped, pushforward=pushforward)
-      active_count = len(active)
-      if active_count == 0:
-        continue
-      # For each local color, pick a representative formal column j whose Jacobian row k has a
-      # nonzero. By the coloring property, that nonzero j is unique within the color group, so the
-      # column's value in actual_tan is the full contribution at row k. If no j in the color group
-      # has a nonzero at row k, the per-iter JVP entry is zero and the choice of j is irrelevant.
-      local_colors_arr = np.asarray(local_colors, dtype=np.int64)
-      unique_j = np.zeros((c_f, slice_size), dtype=np.int64)
-      local_support = np.zeros((c_f, slice_size), dtype=bool)
-      for c in range(c_f):
-        cols = np.flatnonzero(local_colors_arr == c)
-        for k in range(slice_size):
-          for j in cols:
-            if local_mask[k, j]:
-              unique_j[c, k] = int(j)
-              local_support[c, k] = True
-              break
+      (mask,), colors = local
+      basis = _local_seed_basis(formal, colors)
+      inner_fn, primal_arg_indices, active = _call_jvp_many_const_function(callee, output_idx, formal_idx, basis, pushforward=pushforward)
       primal_specs = [map_window(expr, i) for i in primal_arg_indices]
-      mapped_flat = mapped_call(inner_fn, length, primal_specs)
-      mapped_3d = move_mask(mapped_flat, lambda t: t.reshape((length, active_count, slice_size)))
-      c_arr = np.arange(nseed, dtype=np.int64).reshape(nseed, 1, 1)
-      it_arr = np.arange(length, dtype=np.int64).reshape(1, length, 1)
-      if actual_tan.op == ExprOp.CONST and actual_tan.value is not None:
-        indices = c_arr[..., None] * outer_size + start + it_arr[..., None] * stride + unique_j[list(active)][None, None, :, :]
-        coefficients = actual_tan.value.reshape(-1)[indices]
-        coefficients = np.where(local_support[list(active)][None, None, :, :], coefficients, 0)
-        chosen = coefficients != 0
-        if not chosen.any():
-          continue
-        sources = np.broadcast_to(np.arange(length * active_count * slice_size).reshape(1, length, active_count, slice_size), chosen.shape)[chosen]
-        targets = np.broadcast_to(np.arange(nseed * length * slice_size).reshape(nseed, length, 1, slice_size), chosen.shape)[chosen]
-        weights = None if (coefficients[chosen] == 1).all() else Expr.const(coefficients[chosen], dtype=expr.type.dtype)
-        term = move_mask(
-          mapped_flat,
-          lambda t: _scatter_zero(gather(t, sources) if weights is None else weights * gather(t, sources), targets, (nseed, length * slice_size)),
-        )
-        ret = term if ret is None else _accumulate(ret, term)
-        continue
-      for pos, c_local in enumerate(active):
-        uj_arr = unique_j[c_local].reshape(1, 1, slice_size)
-        flat_idx = (c_arr * outer_size + start + it_arr * stride + uj_arr).reshape(-1)
-        gathered = move_mask(actual_tan, lambda t: gather(t, flat_idx).reshape((nseed, length, slice_size)))
-        if _prunable_support(gathered) == frozenset():
-          continue
-        mapped_slice = move_mask(mapped_3d, lambda t: t[:, pos, :].reshape((1, length, slice_size)))
-        contribution = move_mask(
-          _masked(gathered, lambda coefficient: _masked(mapped_slice, lambda inner: cast_expr(coefficient, expr.type.dtype) * inner)),
-          lambda t: t.reshape((nseed, length * slice_size)),
-        )
-        ret = contribution if ret is None else _accumulate(ret, contribution)
+      mapped = _mapped_tangent(inner_fn, length, primal_specs, 0, maps)
+      ret = _recover_local_jvp(expr, formal_idx, actual_tan, nseed, mapped, mask, colors, active, ret)
       continue
 
-    it_arr = np.arange(length, dtype=np.int64)[:, None, None]
-    c_arr = np.arange(nseed, dtype=np.int64)[None, :, None]
-    j_arr = np.arange(formal_size, dtype=np.int64)[None, None, :]
-    tile_indices = (c_arr * outer_size + start + it_arr * stride + j_arr).reshape(-1)
-    seed_buffer = move_mask(actual_tan, lambda t: gather(t, tile_indices))
-    generic_seeds[formal_idx] = seed_buffer
+    generic_seeds[formal_idx] = _map_seed_buffer(expr, formal_idx, actual_tan, nseed)
   if generic_seeds:
-    formals = tuple(generic_seeds)
-    masked = tuple(i for i, t in generic_seeds.items() if _mask_of(t) is not None)
-    inner_fn, primal_arg_indices, seed_indices, _ = _call_jvp_many_function(
-      callee, output_idx, formals, nseed, (None,) * len(formals), pushforward=pushforward, masked=masked
-    )
-    primal_specs = [map_window(expr, i) for i in primal_arg_indices]
-    seed_specs = [(generic_seeds[i], 0, nseed * callee.inputs[i].type.storage_size) for i in seed_indices]
-    seed_specs.extend(
-      (stop_gradient(cast_expr(values(activity(generic_seeds[i])), dtypes.bool_)), 0, nseed * callee.inputs[i].type.storage_size) for i in masked
-    )
-    mapped_flat = mapped_call(inner_fn, length, [*primal_specs, *seed_specs])
+    inner_fn, specs = _runtime_map_helper(expr, (output_idx,), generic_seeds, nseed, pushforward)
+    mapped_flat = _mapped_tangent(inner_fn, length, specs, 0, maps)
     term = move_mask(mapped_flat, lambda t: t.reshape((length, nseed, slice_size)).transpose((1, 0, 2)).reshape((nseed, length * slice_size)))
     ret = term if ret is None else _accumulate(ret, term)
   ret = Expr.const(np.zeros((nseed, *expr.shape), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype) if ret is None else ret
-  ret = _pack_jvp_maps(callee, ret, maps)
-  return ret
+  replacements = _pack_jvp_maps(callee, maps)
+  return substitute(ret, replacements) if replacements else ret
 
 
 def _call_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, pushforward: _Pushforward) -> Expr:
@@ -782,7 +1003,7 @@ def _call_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
   masked = tuple(i for i, t in active_tangents.items() if _mask_of(t) is not None)
   constants = tuple(values(t).value if values(t).op == ExprOp.CONST else None for t in active_tangents.values())
   fn, arg_indices, seed_indices, active = _call_jvp_many_function(
-    expr.attrs["callee"], expr.attrs["output"], formals, nseed, constants, pushforward=pushforward, masked=masked
+    expr.attrs["callee"], (expr.attrs["output"],), formals, nseed, constants, pushforward=pushforward, masked=masked
   )
   if not active:
     return _stored_result(

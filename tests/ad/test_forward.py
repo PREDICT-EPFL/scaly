@@ -244,7 +244,7 @@ def test_runtime_callee_seeds_use_one_body_traversal():
 
   counts = []
   for nseed in (1, 7):
-    helper, _, _, _ = _call_jvp_many_function(stage.instantiate(), 0, (0, 1), nseed, (None, None), pushforward=_pushforward)
+    helper, _, _, _ = _call_jvp_many_function(stage.instantiate(), (0,), (0, 1), nseed, (None, None), pushforward=_pushforward)
     nodes = topo(helper.outputs)
     assert not any(node.op in {ExprOp.SLICE, ExprOp.STACK} for node in nodes)
     assert sum(node.op == ExprOp.COS for node in nodes) == 1
