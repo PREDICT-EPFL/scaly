@@ -313,8 +313,8 @@ Merging or queueing a pull request, pushing to the default branch, and running a
 deployment workflow each need the maintainer's explicit consent, given for that action. Consent
 for one merge does not cover the next. Nothing technical asks for that consent. The repository's
 ruleset for `main` requires the merge queue and the `ci` check but no approval from a maintainer,
-and no deny rule in an agent's settings blocks these actions. That is the maintainers' choice, so the rule holds only
-because `AGENTS.md` states it and every agent follows it.
+and no deny rule in an agent's settings blocks these actions. That is the maintainers' choice, so
+the rule holds only because `AGENTS.md` states it and every agent follows it.
 
 ## Rules that came from incidents
 
