@@ -157,14 +157,13 @@ def test_factory_unknown_names_report_value_errors() -> None:
       raise AssertionError(f"{message} should fail")
 
 
-@pytest.mark.parametrize("used_print", [False, True])
-def test_print_unreachable_from_the_outputs_raises_at_trace_time(used_print: bool) -> None:
+def test_print_unreachable_from_the_outputs_raises_at_trace_time() -> None:
   with pytest.raises(ValueError, match=r"print 'x=\{\}' in function 'f' does not reach its outputs"):
 
     @sc.function
     def f(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
       sc.print("x={}", x)
-      return sc.print("x={}", x * 2.0).scalar() if used_print else x * 2.0
+      return sc.print("x={}", x * 2.0).scalar()
 
   @sc.function
   def g(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:

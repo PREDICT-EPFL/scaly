@@ -1,7 +1,7 @@
 # scaly-fatrop
 
 The `"fatrop"` Scaly backend solves nonlinear programs with stage structure.
-Install it through the Scaly extra:
+Install the Scaly extra with `uv`.
 
 ```bash
 uv add "scaly[fatrop]"
