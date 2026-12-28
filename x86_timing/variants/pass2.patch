@@ -1,0 +1,11 @@
+--- a/src/scaly/passes/range/schedule.py
++++ b/src/scaly/passes/range/schedule.py
+@@ -92,7 +92,7 @@
+ 
+ GROUP_WIDTH = 4  # the most lanes one register of a group holds
+ GROUP_REGISTERS = 8  # A register waits for its last addition, so a group keeps others busy meanwhile.
+-COPY_PASSES = 4  # the passes over its terms, one per group, that pay for copying an operand
++COPY_PASSES = 2  # the passes over its terms, one per group, that pay for copying an operand
+ 
+ 
+ def _steps(r: RangeNode) -> int:

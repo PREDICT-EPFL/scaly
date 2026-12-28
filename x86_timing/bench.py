@@ -24,6 +24,7 @@ SETS = {
            "race_cars/hess/scaly:10", "race_cars/jac/scaly:10", "npmpc/hess/scaly:6,12", "npmpc/jac/scaly:6,12", "npmpc_decoder/hess/scaly:64",
            "npmpc_decoder/jac/scaly:64", "chain/hess/scaly:5", "chain/jac/scaly:5", "unbumpercars/hess/scaly:3", "micro_tile:32", "micro_panel:8", "micro_triple:12",
            "micro_outer:5", "micro_gram:24"],
+  "dense": ["dense_*/product/scaly"],
   "stages": ["stages_distances/*/scaly:20", "stages_ellipsoids/*/scaly:20", "product/*/scaly:1,2,3"],
   "rest": ["tinympc_safety_filter/solve/scaly:10,30", "oscillating_masses/solve/scaly_dense:3,10,20", "oscillating_masses/solve/scaly_sparse:3,10,20",
            "oscillating_masses/solve/scaly_multistage:3,20", "cholesky/factor/scaly:4,32", "race_cars/jac/scaly:10", "npmpc/hess/scaly:12", "npmpc/jac/scaly:6,12",
@@ -32,7 +33,7 @@ SETS = {
   "heldout": ["piqp_random_mpc/solve/scaly_multistage:4", "tinympc_random/solve/scaly:15", "unbumpercars/hess/scaly:2,4", "chain/hess/scaly:3,9",
               "chain/jac/scaly:3,9", "race_cars/hess/scaly:5,25", "race_cars/jac/scaly:5,25", "shot_nipm/solve/scaly:21"],
 }
-MODULES = ["micro", "stages", "shot_nipm", "oscillating_masses", "piqp_random_mpc", "quadcopter_tracking", "tinympc_random", "tinympc_safety_filter", "cholesky",
+MODULES = ["micro", "stages", "dense", "shot_nipm", "oscillating_masses", "piqp_random_mpc", "quadcopter_tracking", "tinympc_random", "tinympc_safety_filter", "cholesky",
            "chain", "race_cars", "npmpc", "unbumpercars"]
 ZIG = ["zig", "cc", "-target", "aarch64-linux-musl"]
 TARGETS = {
@@ -177,6 +178,9 @@ def timing(args):
   arms = [args.ref, *args.arms]; selectors = args.cells or ["quick"]
   cells = [c for c in cells_in(args.ref, selectors) if all((SCRATCH / "arms" / a / c / "meta.json").exists() for a in arms)]
   machine, target = args.machine, args.cpu
+  if args.changed:
+    text = lambda a, c: (lambda d: (d / json.loads((d / "meta.json").read_text())["source"]).read_text())(SCRATCH / "arms" / a / c)
+    cells = [c for c in cells if any(text(a, c) != text(args.changed, c) for a in arms if a not in (args.ref, "again"))]
   name = args.out or f"{machine}-{'-'.join(arms)}-{time.strftime('%m%d-%H%M%S')}"
   rows, rng = [], random.Random(1)
   for cell in cells:
@@ -278,7 +282,7 @@ def main():
   g = sub.add_parser("gen"); g.add_argument("arm"); g.add_argument("checkout"); g.add_argument("cells", nargs="*"); g.add_argument("--env", action="append", default=[]); g.add_argument("--jobs", type=int, default=6)
   g.add_argument("--force", action="store_true"); g.add_argument("--targets", type=lambda s: s.split(","), default=["gcc", "clang"]); g.add_argument("--unlock", action="store_true")
   t = sub.add_parser("time"); t.add_argument("machine", choices=("mac", "radxa")); t.add_argument("ref"); t.add_argument("arms", nargs="+"); t.add_argument("--cells", nargs="+"); t.add_argument("--rounds", type=int, default=3)
-  t.add_argument("--out"); t.add_argument("--cpu", default="a55"); t.add_argument("--warm", type=int); t.add_argument("--calls", type=int); t.add_argument("--unlock", action="store_true")
+  t.add_argument("--out"); t.add_argument("--cpu", default="a55"); t.add_argument("--warm", type=int); t.add_argument("--calls", type=int); t.add_argument("--unlock", action="store_true"); t.add_argument("--changed")
   b = sub.add_parser("table"); b.add_argument("ref"); b.add_argument("arms", nargs="*"); b.add_argument("--cells", nargs="+"); b.add_argument("--unlock", action="store_true")
   l = sub.add_parser("relink"); l.add_argument("arms", nargs="+"); l.add_argument("--jobs", type=int, default=8)
   r = sub.add_parser("report"); r.add_argument("name"); r.add_argument("--ref")
