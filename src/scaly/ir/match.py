@@ -97,14 +97,8 @@ def _combined_lowering(own: Lowering, children: Iterable[Lowering]) -> Lowering:
 def _apply_lowering(expr: Expr, lowering: Lowering, *, preserve_identity: bool = False) -> Expr:
   if lowering == "auto" or expr.lowering == lowering:
     return expr
-  if expr.op == ExprOp.INPUT or preserve_identity and expr.op != ExprOp.CONST:
-    return Expr(
-      ExprOp.RESHAPE,
-      (expr,),
-      expr.type,
-      attrs={"shape": expr.shape, "lowering_identity": True},
-      lowering=lowering,
-    )
+  if preserve_identity and expr.op != ExprOp.CONST:
+    return expr._lowering_identity(lowering)
   return expr.with_lowering(lowering)
 
 

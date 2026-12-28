@@ -591,7 +591,6 @@ def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monke
       cc.unlink()
       cc.symlink_to(second)
   elif change == "executable":
-    second.write_text("19\n")
     second.replace(first)
   elif change == "environment":
     monkeypatch.setenv("MACOSX_DEPLOYMENT_TARGET", "14.0")

@@ -847,8 +847,12 @@ def intervals(axis: RangeNode, conditions: Sequence[RangeNode], size: int, limit
 
 
 def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
-  """Replace nodes in a scalar expression, then simplify."""
-  return simplify(replace_ranges(node, mapping), memo)
+  """Replace nodes in a scalar expression, then simplify without rebinding its free ranges."""
+  result = replace_ranges(node, mapping)
+  free = frozenset().union(*(ranges(arg) for arg in result.args)) if result.op == RangeOp.RANGE else ranges(result)
+  kept = {axis: axis for axis in free if axis.args}
+  # A shared memo may already contain the result of simplifying a range's bounds.
+  return simplify(result, kept or memo)
 
 
 def simplify(node: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:

@@ -16,6 +16,7 @@ from scaly.codegen.aot import render_c_source
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.range import (
   AxisType,
+  Carried,
   Compressed,
   Dense,
   RangeGraph,
@@ -33,13 +34,14 @@ from scaly.ir.range import (
   table,
   toposort,
 )
+from scaly.ir.range_spec import verify_range
 from scaly.ir.types import dtypes
 from scaly.passes.range import lower_function
 from scaly.passes.range.index_map import runs
 from scaly.passes.range.inline_stores import inline_stores
 from scaly.passes.range.split_stores import split_stores
 from scaly.passes.range.scalarize import _Budget, _Evaluator
-from scaly.passes.range.symbolic import _EVAL, evaluate, from_box, is_table, scalar_args, simplify, values
+from scaly.passes.range.symbolic import _EVAL, evaluate, from_box, is_table, scalar_args, simplify, substitute, values
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
 from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
@@ -47,6 +49,18 @@ from tests.passes.range.test_rangeify import needs_cc
 
 def _split(root: RangeNode) -> RangeNode:
   return split_stores(RangeGraph((), (), (root,))).roots[0]
+
+
+def test_substituting_a_store_value_keeps_its_loop_bound() -> None:
+  a = param("a", 1, dtypes.int64, "input")
+  b = param("b", 1, dtypes.int64, "input")
+  axis = range_(0, Carried(5, trip=True), index(a, 0) + 0)
+  memo = {}
+  simplify(axis + 2, memo)
+  value = substitute(axis + index(b, 0), {index(b, 0): const(2)}, memo=memo)
+  verify_range((store(param("out", 5, dtypes.int64, "output"), axis, value, (axis,)),))
+  points = np.arange(3, dtype=np.int64)
+  np.testing.assert_array_equal(evaluate(value, {axis: points}), points + 2)
 
 
 def test_affine_runs_compare_differences_without_integer_overflow() -> None:

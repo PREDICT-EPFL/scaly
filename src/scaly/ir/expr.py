@@ -733,7 +733,12 @@ class Expr(Generic[_Storage]):
     return format_expr(self)
 
   def with_lowering(self, lowering: Lowering) -> Expr:
+    if self.op == ExprOp.INPUT and lowering not in ("auto", self.lowering):
+      return self._lowering_identity(lowering)
     return Expr(self.op, self.args, self.type, self.name, self.value, self.attrs, lowering)
+
+  def _lowering_identity(self, lowering: Lowering) -> Expr:
+    return Expr(ExprOp.RESHAPE, (self,), self.type, attrs={"shape": self.shape, "lowering_identity": True}, lowering=lowering)
 
   def scalar(self) -> Expr:
     """Return this expression with a hint to expand its procedure into straight-line scalar code.

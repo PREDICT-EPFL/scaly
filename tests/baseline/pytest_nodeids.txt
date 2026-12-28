@@ -3353,6 +3353,7 @@ tests/function/test_digest.py::test_the_digest_changes_with[the name]
 tests/function/test_digest.py::test_the_digest_changes_with[the sign of zero]
 tests/function/test_digest.py::test_the_source_digest_reads_the_files_contents
 tests/function/test_digest.py::test_unchecked_bytecode_of_another_source_gives_no_digest
+tests/function/test_digest.py::test_viz_web_edits_keep_the_compiler_source_digest
 tests/function/test_dtype_holes.py::test_a_dtype_hole_can_have_a_fixed_shape
 tests/function/test_dtype_holes.py::test_a_name_records_which_leaf_bound_each_dtype
 tests/function/test_dtype_holes.py::test_an_integer_binding_matches_a_concrete_integer_leaf
@@ -3440,6 +3441,13 @@ tests/function/test_loop.py::test_inactive_slices_and_grouped_params
 tests/function/test_loop.py::test_long_scan_matches_numpy
 tests/function/test_loop.py::test_loop_inside_a_map_body[scan]
 tests/function/test_loop.py::test_loop_inside_a_map_body[while]
+tests/function/test_loop.py::test_loop_reports_a_carry_changing_sparse_storage[False-scan]
+tests/function/test_loop.py::test_loop_reports_a_carry_changing_sparse_storage[False-while_loop]
+tests/function/test_loop.py::test_loop_reports_a_carry_changing_sparse_storage[True-scan]
+tests/function/test_loop.py::test_loop_reports_a_carry_changing_sparse_storage[True-while_loop]
+tests/function/test_loop.py::test_lowering_hints_on_function_inputs[block]
+tests/function/test_loop.py::test_lowering_hints_on_function_inputs[opaque]
+tests/function/test_loop.py::test_lowering_hints_on_function_inputs[scalar]
 tests/function/test_loop.py::test_matrix_carry_kalman_filter_matches_numpy
 tests/function/test_loop.py::test_mixed_dtype_carries
 tests/function/test_loop.py::test_nested_loops_and_two_while_loops_in_one_function
@@ -4541,6 +4549,7 @@ tests/linalg/test_sparse.py::test_solve_derivatives_match_finite_differences[pos
 tests/linalg/test_sparse.py::test_solve_derivatives_match_finite_differences[pos-0-natural]
 tests/linalg/test_sparse.py::test_solve_derivatives_match_finite_differences[sym-2-amd]
 tests/linalg/test_sparse.py::test_solve_derivatives_match_finite_differences[sym-2-natural]
+tests/linalg/test_sparse.py::test_sparse_factorization_releases_old_patterns
 tests/linalg/test_sparse.py::test_sparse_triangular_derivatives_match_the_dense_solve[False-False-False]
 tests/linalg/test_sparse.py::test_sparse_triangular_derivatives_match_the_dense_solve[False-False-True]
 tests/linalg/test_sparse.py::test_sparse_triangular_derivatives_match_the_dense_solve[False-True-False]
@@ -5197,6 +5206,7 @@ tests/passes/range/test_index_map.py::test_splitting_a_consumer_leaves_its_produ
 tests/passes/range/test_index_map.py::test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads[max]
 tests/passes/range/test_index_map.py::test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads[sub]
 tests/passes/range/test_index_map.py::test_splitting_fixes_a_condition_only_where_a_reduction_body_agrees
+tests/passes/range/test_index_map.py::test_substituting_a_store_value_keeps_its_loop_bound
 tests/passes/range/test_inline_stores.py::test_a_chain_of_shared_values_does_not_double_at_each_step[bool]
 tests/passes/range/test_inline_stores.py::test_a_chain_of_shared_values_does_not_double_at_each_step[int64]
 tests/passes/range/test_inline_stores.py::test_a_chain_reading_each_value_twice_lowers_in_linear_time[200]

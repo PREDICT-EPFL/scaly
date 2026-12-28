@@ -201,6 +201,23 @@ def test_the_source_digest_reads_the_files_contents(package: Path, monkeypatch: 
   assert digest.source_digest() not in (None, first)
 
 
+def test_viz_web_edits_keep_the_compiler_source_digest(package: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  monkeypatch.setattr(digest, "_packages", lambda include_plugins: (("scaly", (str(package),)),))
+  viz = package / "viz"
+  viz.mkdir()
+  serve = viz / "serve.py"
+  serve.write_text('_CSS = "body {color: red}"\n')
+  _loaded(monkeypatch)
+  before = digest.source_digest()
+  assert before is not None
+  replacement = viz / "replacement"
+  replacement.write_text('_CSS = "body {color: blue}"\n')
+  replacement.replace(serve)
+  assert digest.source_digest() == before
+  _loaded(monkeypatch)
+  assert digest.source_digest() == before
+
+
 def test_a_source_replaced_with_its_modification_time_kept_gives_no_digest(package: Path) -> None:
   assert digest.source_digest() is not None
   module = package / "module.py"

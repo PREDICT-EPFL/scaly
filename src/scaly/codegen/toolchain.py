@@ -269,13 +269,14 @@ def _use_avx512() -> bool:
   return _native_avx512_supported(_host_cpu()) if AVX512 is None else AVX512
 
 
-type _CompilerKey = tuple[tuple[str, ...], str, int, int, str | None]
+type _CompilerKey = tuple[tuple[str, ...], str, tuple[int, int, int, int, int], str | None]
 
 
 def _compiler_key(command: tuple[str, ...]) -> _CompilerKey:
   executable = Path(shutil.which(command[0]) or command[0]).resolve()
   stat = executable.stat()
-  return command, str(executable), stat.st_size, stat.st_mtime_ns, os.environ.get("MACOSX_DEPLOYMENT_TARGET")
+  identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+  return command, str(executable), identity, os.environ.get("MACOSX_DEPLOYMENT_TARGET")
 
 
 def _native_flags(command: tuple[str, ...]) -> tuple[str, ...]:
@@ -403,7 +404,7 @@ def vector_libm_flags(command: tuple[str, ...], vector_libm: VectorLibm) -> tupl
 def compiler_fingerprint(command: tuple[str, ...]) -> str:
   """Hash what decides the machine code ``command`` emits on this host, for the JIT cache key.
 
-  Covers the command, its executable's real path, size and modification time, its ``--version``
+  Covers the command, its executable's real path and stat identity, its ``--version``
   output, and its native target macros, so a wrapper, a patched compiler at the same path or another
   CPU misses the cache. The probes are reused for the same executable and invocation inputs.
   """
@@ -412,9 +413,9 @@ def compiler_fingerprint(command: tuple[str, ...]) -> str:
 
 @lru_cache(maxsize=8)
 def _executable_fingerprint(key: _CompilerKey, flags: tuple[str, ...]) -> str:
-  command, executable, size, mtime_ns, _ = key
+  command, executable, identity, _ = key
   version = subprocess.run([*command, "--version"], text=True, capture_output=True, check=True).stdout
-  parts = [command, executable, size, mtime_ns, version, _probe_native_macros(key, flags)]
+  parts = [command, executable, identity, version, _probe_native_macros(key, flags)]
   return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 

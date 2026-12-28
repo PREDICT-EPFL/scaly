@@ -422,6 +422,36 @@ if TYPE_CHECKING:
   carry @ sparse.eye_array(3, format="csc")  # ty: ignore[unsupported-operator]
   carry[1.5]  # ty: ignore[invalid-argument-type]
 
+
+if TYPE_CHECKING:
+
+  @sc.function
+  def cond_zero() -> sc.Scalar64:
+    return sc.const(0.0)
+
+  @sc.function
+  def cond_add(x: sc.Scalar64, y: sc.Scalar64) -> sc.Scalar64:
+    return x + y
+
+  @sc.function
+  def cond_sparse(x: sc.SparseTensor, y: sc.SparseTensor) -> sc.SparseTensor:
+    return x + y
+
+  sparse_x = sc.sparsify(sc.sym("sparse_x", (3, 3)))
+  cond_x = sc.sym("cond_x")
+  concrete_square = square.instantiate()
+  assert_type(sc.cond(selector=False, branches=(cond_zero, cond_zero)), sc.Expr)
+  assert_type(sc.cond(False, (square, lambda x: x), carry), sc.Expr)
+  assert_type(sc.cond(False, (concrete_square, square), carry), sc.Expr)
+  assert_type(sc.cond(False, (cond_add, cond_add), cond_x, cond_x), sc.Expr)
+  assert_type(sc.cond(False, (cond_add, cond_add), cond_x, 1.0), sc.Expr)
+  assert_type(sc.cond(False, (cond_sparse, cond_sparse), sparse_x, sparse_x), sc.Expr)
+  sc.cond(selector=False, branches=(square, square))  # ty: ignore[no-matching-overload]
+  sc.cond(False, (concrete_square, concrete_square))  # ty: ignore[no-matching-overload]
+  sc.cond(False, (cond_add, cond_add), cond_x)  # ty: ignore[no-matching-overload]
+  sc.cond(False, (square, square), carry, carry)  # ty: ignore[no-matching-overload]
+  sc.cond(False, (cond_sparse, cond_sparse), sparse_x, sparse_x, sparse_x)  # ty: ignore[no-matching-overload]
+
 if TYPE_CHECKING:
   type Decision = sc.Tup[sc.Vector2d, sc.Tup[sc.Vector2d, sc.Scalar64]]
   type Targets = sc.Tup[sc.Vector2d, sc.Scalar64]

@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 type _Callee[SO] = Function[object, HasSym[SO]] | ConcreteFunction[object, HasSym[SO]]
 type _DualCalleeOf[SO] = Function[HasNum[Any], HasSym[SO]] | ConcreteFunction[HasNum[Any], HasSym[SO]]
 type _DualCallee = Function[HasNum[Any], Any] | ConcreteFunction[HasNum[Any], Any]
+type _CondCallee[SI, SO] = Function[HasSym[SI], HasSym[SO]] | ConcreteFunction[HasSym[SI], HasSym[SO]]
 
 
 def _mapped_call(callee: _Callee[Any], length: int, inputs: Any, output: int = 0) -> Expr:
@@ -557,8 +558,25 @@ def cond[A, B, C, D, E, F, SO: _SymTree](selector: ExprLike, branches: tuple[Fun
 def cond[A, B, C, D, E, F, G, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A, B, C, D, E, F, G], SO], ...], a: A, b: B, c: C, d: D, e: E, f: F, g: G, /) -> SO: ...
 @overload
 def cond[A, B, C, D, E, F, G, H, SO: _SymTree](selector: ExprLike, branches: tuple[Function[Symbolic[A, B, C, D, E, F, G, H], SO], ...], a: A, b: B, c: C, d: D, e: E, f: F, g: G, h: H, /) -> SO: ...
+# The fixed tuple widths check arity, while operands may mix symbolic leaves and numerical constants.
 @overload
-def cond[SO](selector: ExprLike, branches: tuple[_DualCalleeOf[SO], ...], *operands: Any) -> SO: ...
+def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[()], SO], ...]) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any], SO], ...], a: Any, /) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any], SO], ...], a: Any, b: Any, /) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any, Any], SO], ...], a: Any, b: Any, c: Any, /) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any, Any, Any], SO], ...], a: Any, b: Any, c: Any, d: Any, /) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any, Any, Any, Any], SO], ...], a: Any, b: Any, c: Any, d: Any, e: Any, /) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any, Any, Any, Any, Any], SO], ...], a: Any, b: Any, c: Any, d: Any, e: Any, f: Any, /) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any, Any, Any, Any, Any, Any], SO], ...], a: Any, b: Any, c: Any, d: Any, e: Any, f: Any, g: Any, /) -> SO: ...
+@overload
+def cond[SO](selector: ExprLike, branches: tuple[_CondCallee[tuple[Any, Any, Any, Any, Any, Any, Any, Any], SO], ...], a: Any, b: Any, c: Any, d: Any, e: Any, f: Any, g: Any, h: Any, /) -> SO: ...
 @overload
 def cond[SO: _SymTree](selector: ExprLike, branches: tuple[Callable[[], SO], ...]) -> SO: ...
 @overload
@@ -798,6 +816,16 @@ def _loop(
     raise ValueError(f"{what}: the body must return its carries in the structure it takes them")
   if found := clash(carried.unflatten(tuple(range(n_carry))), returned):
     raise ValueError(f"{what}: the body must return the named tuple class it carries, got {found}")
+  for i, initial in enumerate(leaves):
+    enters_sparse = initial.type.pattern is not None
+    leaves_sparse = callee.outputs[i].type.pattern is not None
+    if enters_sparse != leaves_sparse:
+      name = callee.name if source is None else source.name
+      if enters_sparse:
+        change, fix = "sparse and leaves dense", "Use sc.sparsify() and keep the original stored pattern."
+      else:
+        change, fix = "dense and leaves sparse", "Use .to_dense() on the returned carry."
+      raise TypeError(f"{what}: body {name!r} carry {i} ({callee.input_names[i]!r}) enters {change}. {fix}")
   n_ys = len(callee.outputs) - n_carry
   finals = tuple(_loop_node(callee, cond_fn, args, attrs, i) for i in range(n_carry))
   ys = tuple(_stacked(_loop_node(callee, cond_fn, args, attrs, n_carry + i), callee.outputs[n_carry + i], length) for i in range(n_ys))

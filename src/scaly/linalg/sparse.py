@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import weakref
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, lru_cache
 from typing import Annotated, Any
 
 import numpy as np
@@ -20,6 +20,7 @@ from .dense import Index, Status, _eps, _like, _name, _status
 from .symbolic import LDLSymbolic, Ordering
 
 _STATUS = TensorType((), dtypes.int32)
+_PATTERN_CACHE_SIZE = 32
 
 # The tables the loops read, as two groups: those of the matrix and those of its factor. The first
 # three of the factor's are the rows of L^T that the substitutions sweep.
@@ -82,7 +83,7 @@ def _tables(pattern: CanonicalPattern, ordering: Ordering) -> _Tables:
   return _BY_DIGEST.setdefault(analysis.digest, _Tables(analysis, arrays))
 
 
-@cache
+@lru_cache(maxsize=_PATTERN_CACHE_SIZE)
 def _factor_patterns(analysis: LDLSymbolic) -> tuple[CanonicalPattern, CanonicalPattern, np.ndarray]:
   """The patterns of ``L^T`` and of ``L``, both with the diagonal, and for each stored entry of ``L`` the position of its value among ``L^T``'s."""
   n = analysis.n
@@ -336,7 +337,7 @@ def _pattern(A: Expr) -> CanonicalPattern:
   return _type_pattern(A.type)
 
 
-@cache
+@lru_cache(maxsize=_PATTERN_CACHE_SIZE)
 def _factorization(kind: str, ordering: Ordering, matrix: TensorType, transpose: bool = False) -> Function:
   """The factorization of one matrix type, whose factor outputs are declared nondifferentiable.
 
@@ -414,7 +415,7 @@ def _solve(kind: str, ordering: Ordering) -> Function:
 # the row sweeps of the factorizations' solves.
 
 
-@cache
+@lru_cache(maxsize=_PATTERN_CACHE_SIZE)
 def _triangle(pattern: CanonicalPattern, lower: bool) -> dict[str, np.ndarray]:
   """``start``, ``stop`` and ``cols``: the run of each row's strict triangle among ``T``'s values and the column of each value; ``diagonal``: the position of each stored diagonal entry, or -1.
 

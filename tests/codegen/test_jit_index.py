@@ -313,10 +313,10 @@ def test_nested_solver_index_includes_plugin_source(monkeypatch: pytest.MonkeyPa
   discover.assert_not_called()
   scan = digest._scan
 
-  def install_edit(root, sink, mark):
+  def install_edit(root, sink, mark, *, skip_viz):
     if Path(root).name == "scaly_piqp":
       sink.update(b"changed plugin")
-    return scan(root, sink, mark)
+    return scan(root, sink, mark, skip_viz=skip_viz)
 
   monkeypatch.setattr(digest, "_scan", install_edit)
   assert _index_key(fun) not in (None, solver_key)
