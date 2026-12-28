@@ -717,12 +717,6 @@ class MultistageKKT(KKT):
 
     # from segments to kernel ranges for the triangular solves, and back
     lhs_x = self.solve_llt_in_place(BlockVec.of_vector(self.factor_layout, block_rhs.load(self.layout))).load(self.factor_layout)
-    if self.sparse_data:
-      # The products below scale A lhs_x by delta_inv, up to 1e10. Expanded into scalar code with
-      # the small sparse products, this procedure recomputes lhs_x for them in another order of
-      # additions than the lhs_x it returns, and lhs_y loses digits to the difference. Kept as
-      # loops, the products read the lhs_x it returns.
-      lhs_x = lhs_x.block()
     block_lhs_x = BlockVec.of_vector(self.layout, lhs_x)
 
     # block_lhs_y = delta_inv * A * block_lhs_x
@@ -759,7 +753,9 @@ class MultistageKKT(KKT):
       return zeros(0), zeros(data.n)
     return self._outlined_xn_and_transpose_xt("GT", "_m", alpha_n, alpha_t, xn, xt)
 
-  def _outlined_xn_and_transpose_xt(self, matrix: str, rows: str, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  def _outlined_xn_and_transpose_xt(
+    self, matrix: str, rows: str, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr
+  ) -> tuple[sc.Expr, sc.Expr]:
     """``(alpha_n * M xn, alpha_t * M^T xt)`` for ``M`` stored transposed in the field ``matrix``, the products as the named Function ``eval_{A|G}_xn_and_{matrix}_xt``."""
 
     def body(kkt: MultistageKKT, v: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
