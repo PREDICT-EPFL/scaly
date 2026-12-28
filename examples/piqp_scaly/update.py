@@ -11,7 +11,7 @@ from .kkt import KKT, KKTUpdateOptions
 from .kkt_system import KKTSystem
 from .preconditioner import RuizEquilibration
 from .settings import Settings
-from .utils import INF, all_true, check_input_data, const_bool, on_rows, to_float
+from .utils import INF, all_true, check_input_data, const_bool, on_rows
 
 
 def update(
@@ -140,6 +140,6 @@ def _keeps_finite_entries(name: str, bound: sc.Expr, idx: np.ndarray, finite: np
   if not np.array_equal(np.unique(np.asarray(idx, dtype=np.int64)), finite):
     raise ValueError(f"the update changes which entries of {name} are finite; generate a new solver for them")
   is_finite = bound > -INF if lower else bound < INF
-  expected = np.zeros(bound.shape[0])
-  expected[finite] = 1.0
-  return all_true(sc.equal(to_float(is_finite), sc.const(expected)))
+  expected = np.zeros(bound.shape[0], dtype=bool)
+  expected[finite] = True
+  return all_true(sc.equal(is_finite, sc.const(expected)))
