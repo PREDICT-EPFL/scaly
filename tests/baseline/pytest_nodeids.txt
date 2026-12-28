@@ -3184,6 +3184,8 @@ tests/codegen/test_typed_entry.py::test_workspace_is_correct_under_strict_aliasi
 tests/codegen/test_vectors.py::test_c99_noinline_implementation_name_is_reserved
 tests/codegen/test_vectors.py::test_call_jacobian_keeps_noinline_frame_in_c99[c]
 tests/codegen/test_vectors.py::test_call_jacobian_keeps_noinline_frame_in_c99[gnu]
+tests/codegen/test_vectors.py::test_clang_leaves_a_loop_of_eight_vector_sums_as_it_is[4-0]
+tests/codegen/test_vectors.py::test_clang_leaves_a_loop_of_eight_vector_sums_as_it_is[8-1]
 tests/codegen/test_vectors.py::test_lane_buffers_stay_live_across_trips_of_an_inner_map[0-c]
 tests/codegen/test_vectors.py::test_lane_buffers_stay_live_across_trips_of_an_inner_map[0-gnu]
 tests/codegen/test_vectors.py::test_lane_buffers_stay_live_across_trips_of_an_inner_map[65536-c]
