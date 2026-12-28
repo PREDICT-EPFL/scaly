@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import gc
 from typing import Annotated
+from weakref import ref
 import numpy as np
 import pytest
 
 import scaly as sc
 from scaly.codegen.toolchain import VectorWidth
 from scaly.inspect import inspect_function, main
+from scaly.ir.expr import Expr, ExprOp
+from scaly.ir.match import PatternMatcher
 
 _scaled = sc.Function.build(lambda x: (x.sin() * 2.0 + 1.0).block(), (Annotated[sc.Expr[np.ndarray], 16, "x"],), name="scaled")
 _copied = sc.Function.build(lambda a: a[:, 9:18].block(), (Annotated[sc.Expr[np.ndarray], (7, 27), "a"],), name="copied")
@@ -45,6 +49,73 @@ def test_a_diff_shows_what_a_pass_changed() -> None:
   diff = inspect_function(_scaled, vector_width=4).diff("scalarize", "schedule").splitlines()
   assert diff[:2] == ["--- scalarize", "+++ schedule"]
   assert "-  %r0 = range.range dense<16> {axis=loop} : int64" in diff
+
+
+@sc.function
+def _pair(x: sc.Scalar64) -> sc.Tup[Annotated[sc.Scalar64, "left"], Annotated[sc.Scalar64, "right"]]:
+  t = sc.stop_gradient(x.sin())
+  return sc.tup(t**2 + x, x + t * t)
+
+
+def test_normalization_counts_the_work_of_each_round_once_per_function() -> None:
+  @sc.function
+  def caller(x: sc.Scalar64) -> sc.Scalar64:
+    left, right = _pair(x)
+    other_left, other_right = _pair(x.cos())
+    return left + right + other_left + other_right
+
+  normal = inspect_function(caller, vector_width=1)
+  counted = inspect_function(caller, vector_width=1, work_counts=True)
+  assert not normal.work
+  assert not counted.seconds
+  assert counted.source == normal.source
+  assert counted.work == inspect_function(caller, vector_width=1, work_counts=True).work
+  pairs = [row for row in counted.work if row.function == "_pair"]
+  assert {row.function for row in counted.work} == {"caller", "_pair"}
+  assert {row.pass_name for row in counted.work} == {"normalize"}
+  assert [
+    (row.phase, row.round, row.input_nodes, row.result_nodes, row.visits, row.revisits, row.matcher_attempts, row.rewrites) for row in pairs
+  ] == [
+    ("strip_stop_gradient", 0, 8, 11, 11, 3, 2, 2),
+    ("simplify", 1, 7, 9, 10, 3, 17, 1),
+    ("cse", 1, 5, 8, 5, 0, 0, 1),
+    ("simplify", 2, 4, 8, 8, 4, 14, 0),
+    ("cse", 2, 4, 8, 4, 0, 0, 0),
+  ]
+
+
+def test_work_report_does_not_keep_intermediate_expressions_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+  attempts: list[ref[Expr]] = []
+  original = PatternMatcher.rewrite
+
+  def observe(self: PatternMatcher, node: Expr) -> Expr | None:
+    if node.op == ExprOp.POW and node.args[0].op == ExprOp.SIN:
+      attempts.append(ref(node))
+    return original(self, node)
+
+  monkeypatch.setattr(PatternMatcher, "rewrite", observe)
+  report = inspect_function(_pair, vector_width=1, work_counts=True)
+  gc.collect()
+  assert attempts and all(node() is None for node in attempts)
+  assert report.work
+
+
+def test_work_report_labels_a_merged_map_body_separately() -> None:
+  @sc.function
+  def above(x: sc.Vector2d) -> sc.Vector2d:
+    return x.sin() + 1
+
+  @sc.function
+  def below(x: sc.Vector2d) -> sc.Vector2d:
+    return x.sin() - 1
+
+  @sc.function
+  def mapped(x: Annotated[sc.MatrixXd, (3, 2)]) -> Annotated[sc.MatrixXd, (3, 2)]:
+    return sc.vmap(above, 3)(x) + sc.vmap(below, 3)(x)
+
+  report = inspect_function(mapped, work_counts=True)
+  assert report.source == inspect_function(mapped).source
+  assert [row.function for row in report.work if row.round == 0] == ["mapped", "above", "below", "above_merged"]
 
 
 @pytest.mark.parametrize(
@@ -95,6 +166,11 @@ def test_the_command_line_prints_a_summary_a_listing_or_a_diff(capsys: pytest.Ca
   target = ["tests.test_inspect:_scaled", "--vector-width", "4"]
   main(target)
   assert capsys.readouterr().out.startswith("scaled: vector_width=4\n")
+  main([*target, "--work-counts"])
+  counted = capsys.readouterr().out
+  assert "matcher attempts" in counted
+  assert "strip_stop_gradient" in counted
+  assert "ms" not in counted.splitlines()[2].split()
   main([*target, "--listing", "schedule"])
   assert capsys.readouterr().out.startswith("range.func @scaled(")
   main([*target, "--diff", "scalarize", "schedule"])

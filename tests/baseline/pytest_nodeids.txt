@@ -6685,9 +6685,12 @@ tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_
 tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun3-1-counts3]
 tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun4-1-counts4]
 tests/test_inspect.py::test_every_pass_that_runs_is_timed_and_leaves_a_stage
+tests/test_inspect.py::test_normalization_counts_the_work_of_each_round_once_per_function
 tests/test_inspect.py::test_own_workspace_includes_alignment_and_external_callees_appear_in_the_tree
 tests/test_inspect.py::test_the_call_tree_shows_each_callee_and_the_workspace_it_adds
 tests/test_inspect.py::test_the_command_line_prints_a_summary_a_listing_or_a_diff
+tests/test_inspect.py::test_work_report_does_not_keep_intermediate_expressions_alive
+tests/test_inspect.py::test_work_report_labels_a_merged_map_body_separately
 tests/test_nightly.py::test_failure_labels_follow_the_benchmark_group[benchmarks / linux-arm64\npython / 3.12\n-True]
 tests/test_nightly.py::test_failure_labels_follow_the_benchmark_group[toolchain / ubuntu-24.04 clang-18\npython / 3.14\n-False]
 tests/test_nightly.py::test_python_matrix_follows_classifiers

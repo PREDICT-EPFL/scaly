@@ -1,4 +1,4 @@
-"""A text report of one function's compilation: pass times, the IR after each pass, and per-procedure C, operation, copy, vector and workspace counts.
+"""Report pass times or work counts, intermediate stages, and per-procedure counts for one compilation.
 
 The counts read the final Program IR and the generated C text, not the C renderer's internals, so they change only when
 the program or the C does.
@@ -11,10 +11,11 @@ import difflib
 import importlib
 import re
 from collections import Counter
-from collections.abc import Container, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import dataclass
 from math import prod
 from time import perf_counter
+from typing import Any
 
 from scaly.codegen.abi import c_ident
 from scaly.codegen.aot import _lower, _render_source
@@ -28,6 +29,7 @@ from scaly.ir.types import DType
 from scaly.ir.text import render_expr_assembly, render_program_assembly, render_range_assembly
 from scaly.passes.program import PassTimer
 from scaly.passes.program.pack_workspace import WORKSPACE_ALIGNMENT, extern_workspace
+from scaly.passes.range.functions import PassWork as PassWork
 
 type Stage = ConcreteFunction | Sequence[RangeNode] | ProgramNode | str
 
@@ -71,7 +73,9 @@ class Report:
   compilation. ``stages`` holds the IR after each stage, in order: the normalized function, the stores of the function
   itself after each range pass, the program after bufferization and after each program pass, and the C.
   ``procedures`` follow the program's order, the function's own procedure last. ``externs`` gives the workspace bytes
-  of each external function the program calls, including solvers."""
+  of each external function the program calls, including solvers. ``work`` holds the deterministic pass counts
+  when enabled, and ``seconds`` is then empty.
+  """
 
   function: str
   vector_width: VectorWidth
@@ -79,6 +83,7 @@ class Report:
   stages: Mapping[str, Stage]
   procedures: tuple[Procedure, ...]
   externs: Mapping[str, int]
+  work: tuple[PassWork, ...] = ()
 
   @property
   def source(self) -> str:
@@ -104,10 +109,24 @@ class Report:
     return "\n".join(lines)
 
   def summary(self) -> str:
-    """Pass times, the per-procedure counts and the workspace call tree as text tables."""
-    passes = sum(seconds for name, seconds in self.seconds.items() if name != "total")
-    times = [(name, f"{seconds * 1e3:.2f}") for name, seconds in self.seconds.items() if name != "total"]
-    times += [("other", f"{(self.seconds['total'] - passes) * 1e3:.2f}"), ("total", f"{self.seconds['total'] * 1e3:.2f}")]
+    """Pass times or work counts, per-procedure counts and the workspace call tree as text tables."""
+    tables = [f"{self.function}: vector_width={self.vector_width}"]
+    if self.seconds:
+      passes = sum(seconds for name, seconds in self.seconds.items() if name != "total")
+      times = [(name, f"{seconds * 1e3:.2f}") for name, seconds in self.seconds.items() if name != "total"]
+      times += [("other", f"{(self.seconds['total'] - passes) * 1e3:.2f}"), ("total", f"{self.seconds['total'] * 1e3:.2f}")]
+      tables.append(_table(("pass", "ms"), times))
+    if self.work:
+      rows = [
+        (w.pass_name, w.function, w.phase, w.round, w.input_nodes, w.result_nodes, w.visits, w.revisits, w.matcher_attempts, w.rewrites)
+        for w in self.work
+      ]
+      tables.append(
+        _table(
+          ("pass", "function", "phase", "round", "distinct nodes", "nodes summed per result", "visits", "revisits", "matcher attempts", "rewrites"),
+          rows,
+        )
+      )
     shared = len(self.source.encode()) - sum(pr.c_bytes for pr in self.procedures)
     counts = [
       (pr.name, pr.c_bytes, pr.ops, f"{pr.copies}/{pr.copied}", f"{pr.zero_fills}/{pr.zeroed}", f"{pr.vector_loops}/{pr.vector_entries}")
@@ -129,21 +148,34 @@ class Report:
     visit(self.procedures[-1].name, 0, 1)
     return "\n\n".join(
       [
-        f"{self.function}: vector_width={self.vector_width}",
-        _table(("pass", "ms"), times),
+        *tables,
         _table(("procedure", "C bytes", "ops", "copies/entries", "zero fills/entries", "vector loops/entries"), [*counts, ("shared C", shared)]),
         _table(("workspace call tree", "total bytes", "own bytes", "frame bytes"), tree),
       ]
     )
 
 
+class _Untimed(PassTimer):
+  def run[T](self, name: str, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    return fn(*args, **kwargs)
+
+
 def inspect_function(
-  fun: Function | ConcreteFunction, *, vector_width: VectorWidth = "auto", reciprocal: bool = False, frame_budget: int = 65536
+  fun: Function | ConcreteFunction,
+  *,
+  vector_width: VectorWidth = "auto",
+  reciprocal: bool = False,
+  frame_budget: int = 65536,
+  work_counts: bool = False,
 ) -> Report:
-  """Compile ``fun`` to C as ``render_c_source`` would and report on each pass and each procedure."""
+  """Compile ``fun`` to C as ``render_c_source`` would and report on each pass and each procedure.
+
+  Set ``work_counts=True`` to collect deterministic normalization counts in place of pass timings.
+  """
   fun = as_concrete(fun)
   stages: dict[str, Stage] = {}
-  timer = PassTimer()
+  timer = _Untimed() if work_counts else PassTimer()
+  work: list[PassWork] = []
 
   def observe_expr(name: str, normalized: ConcreteFunction) -> None:
     stages.setdefault(name, normalized)
@@ -155,16 +187,16 @@ def inspect_function(
     stages[name.removeprefix("pass:")] = prog
 
   recipe = BuildRecipe(vector_width=vector_width, reciprocal=reciprocal, frame_budget=frame_budget)
-  start = perf_counter()
-  ctx = _lower(fun, observe, observe_expr, recipe=recipe, observe_range=observe_range, timer=timer)
+  start = 0.0 if work_counts else perf_counter()
+  ctx = _lower(fun, observe, observe_expr, recipe=recipe, observe_range=observe_range, timer=timer, observe_work=work.append if work_counts else None)
   stages["c"] = source = timer.run("render_c", _render_source, ctx, casadi=False)
-  seconds = {**timer.seconds, "total": perf_counter() - start}
+  seconds = {} if work_counts else {**timer.seconds, "total": perf_counter() - start}
   procs = ctx.prog.args[: int(ctx.prog.attrs["proc_count"])]
   c_bytes = _c_bytes(source, procs, f"SCALY_KERNEL_{c_ident(fun.name)}")
   externs = {fn.name: sum(dtype.itemsize * n for dtype, n in extern_workspace(fn)) for fn in ctx.prog.attrs.get("externs", ())}
   callees = {*externs, *(pr.attrs["name"] for pr in procs)}
   procedures = tuple(_procedure(pr, c_bytes[pr.attrs["name"]], callees) for pr in procs)
-  return Report(fun.name, vector_width, seconds, stages, procedures, externs)
+  return Report(fun.name, vector_width, seconds, stages, procedures, externs, tuple(work))
 
 
 def _c_bytes(source: str, procs: Sequence[ProgramNode], kernel: str) -> Counter[str]:
@@ -268,6 +300,7 @@ def main(argv: list[str] | None = None) -> None:
   parser.add_argument("--vector-width", choices=("auto", "1", "2", "4", "8"), default="auto")
   parser.add_argument("--reciprocal", action="store_true", help="allow reciprocal multiplication, including changed rounding and overflow")
   parser.add_argument("--frame-budget", type=int, default=65536, help="estimated frame budget in bytes; zero spills all buffers")
+  parser.add_argument("--work-counts", action="store_true", help="show deterministic normalization counts in the summary in place of pass times")
   shown = parser.add_mutually_exclusive_group()
   shown.add_argument("--listing", metavar="STAGE", help="print the IR after STAGE instead of the summary")
   shown.add_argument("--diff", nargs=2, metavar=("BEFORE", "AFTER"), help="print how the IR changes from BEFORE to AFTER instead of the summary")
@@ -279,7 +312,13 @@ def main(argv: list[str] | None = None) -> None:
   if not isinstance(fun, Function | ConcreteFunction):
     fun = fun()
   width = "auto" if args.vector_width == "auto" else int(args.vector_width)
-  report = inspect_function(fun, vector_width=width, reciprocal=args.reciprocal, frame_budget=args.frame_budget)  # ty: ignore[invalid-argument-type]
+  report = inspect_function(
+    fun,
+    vector_width=width,  # ty: ignore[invalid-argument-type]
+    reciprocal=args.reciprocal,
+    frame_budget=args.frame_budget,
+    work_counts=args.work_counts,
+  )
   try:
     print(report.listing(args.listing) if args.listing else report.diff(*args.diff) if args.diff else report.summary())
   except ValueError as error:

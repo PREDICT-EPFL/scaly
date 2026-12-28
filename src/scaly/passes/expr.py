@@ -6,13 +6,13 @@ How a rewrite is defined and applied — ``Pattern``, ``PatternMatcher``, the wa
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import numpy as np
 
 from ..ad.rules import ELEMENTWISE
 from ..ir.expr import _index_values, Expr, ExprOp, _uniform, matmul, stack, topo
-from ..ir.match import Pattern, _replace_args, rewrite
+from ..ir.match import Pattern, PatternMatcher, _replace_args, rewrite
 from ..ir.types import _uniform_value
 from .arith import ARITH_EXPR, fold
 
@@ -28,7 +28,11 @@ def simplify(expr: Expr) -> Expr:
   Also folds elementwise and matrix products with no possible nonzero terms, and sums,
   gathers, scatters, stacks and concatenations of known zeros.
   """
-  return rewrite(expr, SIMPLIFY_PATTERNS, fixpoint=False, revisit=True, max_steps=100_000)
+  return _simplify(expr, SIMPLIFY_PATTERNS)
+
+
+def _simplify(expr: Expr, patterns: tuple[Pattern[Expr], ...] | PatternMatcher[Expr]) -> Expr:
+  return rewrite(expr, patterns, fixpoint=False, revisit=True, max_steps=100_000)
 
 
 def cse(expr: Expr) -> Expr:
@@ -58,6 +62,10 @@ def cse_many(outputs: Iterable[Expr]) -> tuple[Expr, ...]:
   Sharing is found *between* the outputs as well as inside each, which is the point of asking
   for several derivatives from one ``Function.factory`` call.
   """
+  return _cse_many(outputs)
+
+
+def _cse_many(outputs: Iterable[Expr], observe: Callable[[int, int], None] | None = None) -> tuple[Expr, ...]:
   outputs = tuple(outputs)
   memo: dict[tuple[Any, ...], Expr] = {}
   replacements: dict[int, Expr] = {}
@@ -66,6 +74,8 @@ def cse_many(outputs: Iterable[Expr]) -> tuple[Expr, ...]:
     key = _structural_key(cur)
     cur = memo.setdefault(key, cur)
     replacements[node.id] = cur
+  if observe is not None:
+    observe(len(replacements), len(replacements) - len(memo))
   return tuple(replacements[out.id] for out in outputs)
 
 
@@ -325,7 +335,7 @@ def _gather_identity(e: Expr) -> bool:
   return indices.size == e.args[0].size and bool(np.array_equal(indices.reshape(-1), np.arange(indices.size)))
 
 
-SIMPLIFY_PATTERNS: tuple[Pattern, ...] = (
+SIMPLIFY_PATTERNS: tuple[Pattern[Expr], ...] = (
   *(Pattern(op, _is_zero, _zero_unary) for op in (ExprOp.MUL, ExprOp.MATMUL)),
   Pattern(None, _all_args_const, _constant_fold),
   *(Pattern(op, lambda e: not _all_args_const(e), _arith) for op in (ExprOp.ADD, ExprOp.SUB, ExprOp.MUL, ExprOp.DIV, ExprOp.NEG, ExprOp.POW)),

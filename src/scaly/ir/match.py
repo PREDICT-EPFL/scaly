@@ -85,6 +85,20 @@ class PatternMatcher[Node: _HasOpArgs]:
     return None
 
 
+class _CountingMatcher[Node: _HasOpArgs](PatternMatcher[Node]):
+  """Work done by one rewrite pass, including repeated visits across its walks."""
+
+  def __init__(self, patterns: Iterable[Pattern[Node]]):
+    super().__init__(patterns)
+    self.attempts = self.visits = self.rewrites = 0
+    self.seen: set[Node] = set()
+
+  def candidates(self, op: Hashable) -> Iterable[Pattern[Node]]:
+    for pattern in super().candidates(op):
+      self.attempts += 1
+      yield pattern
+
+
 def _combined_lowering(own: Lowering, children: Iterable[Lowering]) -> Lowering:
   hints = {own, *children} - {"auto"}
   if "block" in hints or "opaque" in hints and len(hints) > 1:
@@ -190,6 +204,10 @@ def rewrite[Node: _HasOpArgs](
         lowerings[cur] = lowering
       if memo is not None:
         memo[node] = cur
+  if isinstance(matcher, _CountingMatcher):
+    matcher.visits += len(done)
+    matcher.rewrites += steps
+    matcher.seen.update(done)
   return done[root]
 
 
