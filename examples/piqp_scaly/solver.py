@@ -147,10 +147,14 @@ def solve(
     info = iter_state.info
 
     # PIQP returns as soon as the problem is solved, leaving the regularized residuals and the
-    # certificates as they were: both run on copies, kept only when it is not solved
+    # certificates as they were
     solved = _is_solved(info, settings)  # Check the exit condition
-    _keep_if(~solved, iter_state, lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner))
-    _keep_if(~solved & (info.iter > 0), iter_state, lambda state: _check_infeasibility(state, settings))
+
+    def unsolved(state: _SolverState) -> None:
+      _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner)
+      _keep_if(state.info.iter > 0, state, lambda state: _check_infeasibility(state, settings))
+
+    _run_if(~solved, iter_state, unsolved, "unsolved")
 
     def rest_of_iteration(state: _SolverState) -> None:
       problem, result, info = state.problem, state.result, state.info
@@ -160,16 +164,8 @@ def solve(
       # stall, we still move the proximal centers. This keeps the outer proximal
       # point iteration going, such that the proximal steps converge to an
       # infeasibility certificate.
-      after_first_iteration = info.iter > 0
-      move_dual_center = after_first_iteration & (info.primal_res_reg < 0.1 * info.primal_res)
-      move_primal_center = after_first_iteration & (info.dual_res_reg < 0.1 * info.dual_res)
-      _keep_if(move_dual_center, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
-      _keep_if(move_primal_center, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars))
-      _keep_if(
-        move_dual_center | move_primal_center,
-        state,
-        lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner),
-      )
+      move_dual_center, move_primal_center = _prox_moves(info)
+      _run_if(move_dual_center | move_primal_center, state, _move_prox_centers, "prox_moved")
 
       info.iter = info.iter + const_int(1)
 
@@ -317,6 +313,15 @@ def _keep_if(condition: sc.Expr, state: _SolverState, update: Callable[[_SolverS
   set_fields(state, {key: sc.where(condition, after[key], value) for key, value in before.items() if after[key] is not value})
 
 
+def _run_if(condition: sc.Expr, state: _SolverState, update: Callable[[_SolverState], None], name: str) -> None:
+  """PIQP's ``if (condition) update();`` for an update that costs whole passes: ``update`` runs only when ``condition`` holds (sc.cond).
+
+  Each branch is a generated procedure that takes and returns the whole state, which costs about a
+  second of generation, so a cheap update uses `_keep_if`.
+  """
+  _return_if(~condition, state, update, name)
+
+
 def _return_if(returned: sc.Expr, state: _SolverState, rest_of_iteration: Callable[[_SolverState], None], name: str) -> None:
   """PIQP's ``if (returned) return;``: the rest of the iteration runs only when ``returned`` does not hold (sc.cond)."""
   fields = _carry_fields(state)
@@ -449,6 +454,20 @@ def _initial_point(state: _SolverState, settings: Settings) -> None:
   info.prev_dual_res = info.dual_res
 
 
+def _prox_moves(info: Info) -> tuple[sc.Expr, sc.Expr]:
+  """Whether the dual and the primal proximal centers move to the iterate after the first iteration: the regularized residual is well below the non-regularized one."""
+  after_first_iteration = info.iter > 0
+  return after_first_iteration & (info.primal_res_reg < 0.1 * info.primal_res), after_first_iteration & (info.dual_res_reg < 0.1 * info.dual_res)
+
+
+def _move_prox_centers(state: _SolverState) -> None:
+  """The centers that ``_prox_moves`` selects move, then the regularized residuals follow them."""
+  move_dual_center, move_primal_center = _prox_moves(state.info)
+  _keep_if(move_dual_center, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
+  _keep_if(move_primal_center, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars))
+  _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner)
+
+
 def _check_infeasibility(state: _SolverState, settings: Settings) -> None:
   """The infeasibility certificates: status PRIMAL_INFEASIBLE or DUAL_INFEASIBLE when one is found."""
   info = state.info
@@ -478,7 +497,12 @@ def _pred_corr_step(state: _SolverState, settings: Settings) -> None:
   # retries and is zero when the factorization loop starts.
   regularization_changed = info.factor_retries > 0
   info.factor_retries = const_int(0)
-  _keep_if(regularization_changed, state, lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner))
+  _run_if(
+    regularization_changed,
+    state,
+    lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner),
+    "regularization_changed",
+  )
 
   if problem.m + n_x_l + n_x_u > 0:
     # ------------------ predictor step ------------------
