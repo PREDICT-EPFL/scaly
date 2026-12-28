@@ -895,7 +895,7 @@ UserWarning: the `.scalar()` hint of function 'shrink' left loops in its code, f
 The operations below stay loops too:
 
 - `sc.cond` on a value from the inputs, when a branch contains a loop
-- an update such as `sc.index_set` at several indices from the inputs
+- `sc.vmap` or `sc.scan` whose body reads or updates entries at indices known only at run time
 - `sc.scan` over a function that computes in `float32`
 - `sc.vmap` or `sc.scan` over a function with a `.block()` hint
 - the loops of a function that also prints or calls external C

@@ -527,7 +527,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
     stores = [n for n in order if n.op == RangeOp.STORE]
     reductions = [n for n in order if n.op == RangeOp.REDUCE]
     selected: set[RangeNode] = set()
-    frozen = {r for n in order if is_update(n) or n.op == RangeOp.SPARSE_CONTRACT for r in toposort(n.args) if r.op == RangeOp.RANGE}
+    update_args = (a for n in order if is_update(n) or n.op == RangeOp.SPARSE_CONTRACT for a in n.args)
+    frozen = {r for r in toposort(update_args) if r.op == RangeOp.RANGE}
     conflicts: dict[RangeNode, set[RangeNode]] = {}
     for n in stores:
       loops = set(n.args[3:])

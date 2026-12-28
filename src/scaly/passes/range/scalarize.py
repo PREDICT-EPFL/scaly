@@ -792,7 +792,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     def expand_store(node: RangeNode, partial: _Evaluator, auto: bool) -> RangeNode:
       dest, at, value, *loops = node.args
       result = dest
-      written = _Buffer(input_buffer(dest))
+      written = None if is_update(node) else _Buffer(input_buffer(dest))
       for bindings, kept in partial.points(loops, {}, node, auto):
         body = partial.value(value, bindings, auto)
         if not kept and body.op == RangeOp.INDEX and body.args[0].op == RangeOp.STORE and is_const(body.args[1]):
@@ -933,11 +933,19 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         try:
           size = dest.attrs["size"]
           budget.use(size)
-          array = _Evaluator(budget, templates=templates, bindings=known).array(result)
-          for at in range(size):
-            budget.spend(array[at])
+          try:
+            array = _Evaluator(budget, templates=templates, bindings=known).array(result)
+            for at in range(size):
+              budget.spend(array[at])
+          except _Dynamic:
+            if not (forced and is_update(result)):
+              raise
+            budget = new_budget()
+            partial = _Evaluator(budget, store_buffer=store_buffer, has_unroll=has_unroll, simplified=simplify_memo, scans=scans)
+            result = expand_store(result, partial, True)
+          else:
+            result = emit(dest, array, size)
           commit(budget)
-          result = emit(dest, array, size)
         except _Dynamic as error:
           refused[result] = error
       elif isinstance(node.op, ProgramOp) and (enabled or not node.dtype.is_floating):
