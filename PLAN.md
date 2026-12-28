@@ -10,7 +10,7 @@ source size, compile time and workspace reported.
 | Part | Files | State |
 |---|---|---|
 | 1. Kernels in the example: one panel per stage (reciprocal pivots, L and C column by column), `C C^T` carried packed, unrolled scalar code | `examples/piqp_scaly/multistage/stage_kernels.py`, `kkt.py` | kernels written, harness checks against NumPy; `kkt.py` plumbing next |
-| 2. Aliasing in the generated C: outputs pin the order of loads and stores on the in-order A53 | `src/scaly/codegen/` | waits for the maintainer (contradicts decision 14) |
+| 2. Aliasing in the generated C: outputs pin the order of loads and stores on the in-order A53 | `src/scaly/codegen/` | moved to #742 (blocks #518); #687 lands without it and reports the gap |
 | 1b. LDL^T instead of LL^T: one division a pivot, no square root, on the chain every stage waits for | `stage_kernels.py` | to measure against 1 when rpi0 is back |
 | 3. Register-blocked ordering for 12x12 and 20x20 | `stage_kernels.py` | after 2 |
 | 4. Tests (Tudor's request): in the default suite, one small factor and solve against NumPy for each distinct kernel path (with and without `B`, with and without `E`, unrolled and register-blocked); behind `pytest.mark.slow`, the horizon sweep (T = 10 and 116, C independent of T) and the block-size sweep, reusing the multistage cases. The expanded suite (`-m ""`) runs before the PR is marked ready | `tests/integration/test_piqp_multistage.py` | |
