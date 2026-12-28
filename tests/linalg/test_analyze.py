@@ -129,3 +129,23 @@ def test_analyze_validation() -> None:
     linalg.analyze(sc.sym("K", (3, 3)), ordering="amd")
   with pytest.raises(ValueError, match="square 2D matrix"):
     linalg.analyze(sc.sym("K", (3, 4)))
+
+
+@pytest.mark.parametrize("assume", ["sym", "pos"])
+def test_analyze_dense_empty_zero_by_zero(assume: Literal["sym", "pos"]) -> None:
+  K0 = np.zeros((0, 0), dtype=np.float64)
+  fac: Any = linalg.analyze(K0, assume=assume)
+
+  @sc.function
+  def run(
+    K: Annotated[sc.DenseTensor, sc.TensorType((0, 0), sc.dtypes.float64)],
+    b: Annotated[sc.DenseTensor, sc.TensorType((0,), sc.dtypes.float64)],
+  ):
+    if assume == "sym":
+      L, d, st = fac.factor(K)
+      return fac.solve(L, d, b), st
+    L, st = fac.factor(K)
+    return fac.solve(L, b), st
+
+  x0, st0 = run(K0, np.zeros((0,), dtype=np.float64))
+  assert np.asarray(x0).shape == (0,) and int(st0) == 0

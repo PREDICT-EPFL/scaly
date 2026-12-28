@@ -249,3 +249,104 @@ def test_c_export_compiles(tmp_path: Path) -> None:
   proc = subprocess.run(["cc", "-O2", "-c", str(c_path), "-o", str(obj_path)], capture_output=True, text=True)
   assert proc.returncode == 0, proc.stderr
   assert obj_path.exists()
+
+
+def test_nlp_ipm_edge_case_regressions() -> None:
+  """Regressions: fixed bounds, mixed equal/parametric rows, nested params, NaN/inf, stagnation, caps, overflow."""
+  from scaly.ir.expr import pack
+  from scaly.ir.types import SparsityPattern
+  from scaly.solvers.generated.kkt import LinsolFlag
+  from scaly.solvers.generated.nlp_ipm.kkt import DenseAugmentedKKT
+  from scaly.solvers.generated.nlp_ipm.types import NLPSettings
+
+  # 1. Fixed variable (parametric lb == ub) across dense, sparse, and block.
+  @sc.problem
+  def fixed_var(x: sc.Scalar64, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=(x - 1.0) ** 2, lb=p, ub=p)
+
+  for ls in ("dense", "sparse", "block"):
+    s_fix = sc.solver(fixed_var, "nlp_ipm", options={"linear_solver": ls})
+    x_fix = float(s_fix(np.array(2.0), x0=np.array(0.0))[0])
+    assert s_fix.stats().status == sc.ScalySolveStatus.OK and abs(x_fix - 2.0) < 1e-7
+
+  # NaN bounds report NUMERICS (not PRIMAL_INFEASIBLE).
+  s_nan_b = sc.solver(fixed_var, "nlp_ipm", options={"linear_solver": "dense"})
+  s_nan_b(np.array(np.nan), x0=np.array(0.0))
+  assert s_nan_b.stats().status == sc.ScalySolveStatus.NUMERICS
+
+  # 2. Mixed provably equal and parametric rows in one inequality vector.
+  @sc.problem
+  def mixed_rows(x: sc.Vector3d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(
+      minimize=((x - sc.const([1.0, 2.0, 3.0])) ** 2).sum(),
+      ineq=(sc.bounded(x, lo=sc.concat([sc.const([0.0]), -p[None], p[None]]), hi=sc.concat([sc.const([0.0]), p[None], p[None]])),),
+    )
+
+  s_mix = sc.solver(mixed_rows, "nlp_ipm", options={"linear_solver": "dense"})
+  x_mix = np.asarray(s_mix(np.array(1.5), x0=np.zeros(3))[0])
+  assert s_mix.stats().status == sc.ScalySolveStatus.OK
+  np.testing.assert_allclose(x_mix, [0.0, 1.5, 1.5], atol=1e-7)
+
+  # 3. Nested parameter tuples.
+  @sc.problem
+  def nested_p(x: sc.Scalar64, p: sc.Tup[sc.Scalar64, sc.Tup[sc.Scalar64, sc.Scalar64]]) -> sc.ProblemSpec[sc.Expr]:
+    a, (lo, hi) = p
+    return sc.ProblemSpec(minimize=(x - a) ** 2, lb=lo, ub=hi)
+
+  s_nest = sc.solver(nested_p, "nlp_ipm", options={"linear_solver": "dense"})
+  x_nest = float(s_nest((np.array(5.0), (np.array(0.0), np.array(2.0))), x0=np.array(1.0))[0])
+  assert s_nest.stats().status == sc.ScalySolveStatus.OK and abs(x_nest - 2.0) < 1e-7
+
+  # 4. Unbounded stagnation must not return OK.
+  @sc.problem
+  def unb(x: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=x)
+
+  s_unb = sc.solver(unb, "nlp_ipm", options={"linear_solver": "dense"})
+  s_unb((), x0=np.array(1e25))
+  assert s_unb.stats().status != sc.ScalySolveStatus.OK
+
+  # 5. Nonfinite objective (NaN / +inf) must not return OK.
+  @sc.problem
+  def bad_obj(x: sc.Scalar64, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=x * x + p)
+
+  s_bad = sc.solver(bad_obj, "nlp_ipm", options={"linear_solver": "dense"})
+  for val in (np.nan, np.inf):
+    s_bad(np.array(val), x0=np.array(0.0))
+    assert s_bad.stats().status == sc.ScalySolveStatus.ERROR
+
+  # 6. acceptable_iter=0 disables early acceptable stop; compiled_max_iter is enforced.
+  @sc.problem
+  def quartic(x: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=(x - 1.0) ** 4)
+
+  s_acc0 = sc.solver(quartic, "nlp_ipm", options={"linear_solver": "dense", "acceptable_iter": 0})
+  x_acc0 = float(s_acc0((), x0=np.array(8.0))[0])
+  assert s_acc0.stats().status == sc.ScalySolveStatus.OK and abs(x_acc0 - 1.0) < 1e-2
+
+  s_cap = sc.solver(quartic, "nlp_ipm", options={"linear_solver": "dense", "compiled_max_iter": 1, "max_iter": 10})
+  s_cap((), x0=np.array(0.0))
+  assert s_cap.stats().status == sc.ScalySolveStatus.MAX_ITER and s_cap.stats().iter <= 1
+
+  # 7. Promoted equal row with infinite bound reports PRIMAL_INFEASIBLE.
+  @sc.problem
+  def eq_inf(x: sc.Scalar64, b: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=x * x, ineq=(sc.bounded(x, lo=b, hi=b),))
+
+  s_inf = sc.solver(eq_inf, "nlp_ipm", options={"linear_solver": "dense"})
+  s_inf(np.array(np.inf), x0=np.array(0.0))
+  assert s_inf.stats().status == sc.ScalySolveStatus.PRIMAL_INFEASIBLE
+
+  # 8. Shared KKT refinement returns NAN when every candidate overflows.
+  pat = SparsityPattern((1, 1), (0,), (0,)).canonicalize()[0]
+  kkt = DenseAugmentedKKT(1, 0, 1, NLPSettings())
+
+  @sc.function
+  def ref_overflow(rx: sc.Vector1d, ri: sc.Vector1d):
+    H, A = pack(sc.const([1.0]), pat), pack(sc.const([1.0]), pat)
+    _, fs = kkt.factor(H, A, sc.const([0.0]), sc.zeros(0), sc.const([1.0]))
+    sf, _, _, _ = kkt.solve(H, A, sc.const([0.0]), sc.zeros(0), sc.const([1.0]), fs, rx, sc.zeros(0), ri)
+    return sf
+
+  assert int(ref_overflow(np.array([1e308]), np.array([1e308]))) == int(LinsolFlag.NAN)

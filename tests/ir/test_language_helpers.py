@@ -33,6 +33,20 @@ def test_numpy_array_and_bool_indexing() -> None:
   with pytest.raises(IndexError):
     _ = sym[np.array([True, False])]
 
+  # Mixed integer, slice/None, and array indexing matches NumPy's axis-placement rule.
+  @sc.function
+  def mixed(T: Annotated[sc.DenseTensor, sc.TensorType((2, 3, 4), sc.dtypes.float64)]):
+    idx = np.array([1, 0])
+    return T[0, :, idx], T[idx, :, 0], T[:, 0, idx], T[0, None, idx]
+
+  arr = np.arange(24.0).reshape(2, 3, 4)
+  idx = np.array([1, 0])
+  r0, r1, r2, r3 = mixed(arr)
+  np.testing.assert_array_equal(r0, arr[0, :, idx])
+  np.testing.assert_array_equal(r1, arr[idx, :, 0])
+  np.testing.assert_array_equal(r2, arr[:, 0, idx])
+  np.testing.assert_array_equal(r3, arr[0, None, idx])
+
 
 def test_zeros_eye_clip_and_empty_norm_inf() -> None:
   @sc.function

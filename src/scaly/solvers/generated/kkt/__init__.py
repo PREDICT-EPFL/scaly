@@ -11,7 +11,7 @@ from typing import Protocol
 
 import numpy as np
 
-from ....ir.expr import Expr, concat, where
+from ....ir.expr import Expr, concat, isfinite, where
 from ..common import all_finite, const_bool, const_int, inf_norm, loop, std_max, zeros
 
 
@@ -112,8 +112,8 @@ def refine_solve(
     }
 
   out = loop(keep_going, step, state0, params, max_iter=max_iter, name=f"{name}_itref")
-  sol_finite = all_finite(out["best_x"], out["best_lam"])
-  rank_fail = has_zero_de & (out["best_err"] > rank_fail_tol)
+  sol_finite = isfinite(out["best_err"]) & all_finite(out["best_x"], out["best_lam"])
+  rank_fail = out["best_err"] > rank_fail_tol
   flag = where(
     ~sol_finite,
     const_int(LinsolFlag.NAN),

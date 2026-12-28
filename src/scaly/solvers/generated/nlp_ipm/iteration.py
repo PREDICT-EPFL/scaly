@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from ....ir.expr import Expr, clip, concat, equal, index_set, isfinite, where
+from ....ir.expr import Expr, clip, concat, equal, index_set, isfinite, pack, where
 from ....ir.types import TensorType
 from ...stats import ScalySolveStatus
 from ..common import (
@@ -322,10 +322,15 @@ def _compute_search_dir_orig(
   else:
     cl_s, cu_s, sigma_s_base, ss = zeros(0), zeros(0), zeros(0), zeros(0)
 
-  # Probe factor_state template once to get carry layout.
+  # Probe factor_state template once for carry layout; initialize sparse slots with packed zeros so the probe is DCE'd.
   _, tmpl_fac = kkt.factor(H_utri, A_all, sigma_x_base + Expr.const(1e-4), zeros(m_e), zeros(m_i) + Expr.const(1.0) if m_i > 0 else zeros(0))
   fac_keys = tuple(tmpl_fac)
-  fac_zeros = {f"fac__{k}": Expr.const(np.zeros(v.shape, dtype=v.type.dtype.numpy())) if v.type.pattern is None else v for k, v in tmpl_fac.items()}
+  fac_zeros = {
+    f"fac__{k}": Expr.const(np.zeros(v.shape, dtype=v.type.dtype.numpy()))
+    if v.type.pattern is None
+    else pack(Expr.const(np.zeros(v.type.pattern.nnz, dtype=v.type.dtype.numpy())), v.type.pattern)
+    for k, v in tmpl_fac.items()
+  }
 
   state0: dict[str, Expr] = {
     "delta_w": zero,
@@ -802,45 +807,7 @@ def _hard_restoration(
     # Simple inertia loop for restoration step
     dw_init = where(equal(st["delta_w_last"], zero), Expr.const(settings.delta_w0), st["delta_w_last"])
 
-    def try_resto_step(dw_val: Expr) -> tuple[Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr]:
-      D_x_aug = sigma_x_base + dw_val
-      if m_a > 0:
-        Xpm1 = p_v / std_max(Expr.const(1e-30), p_v * dw_val + zp)
-        Xnm1 = n_v / std_max(Expr.const(1e-30), n_v * dw_val + zn)
-        D_pn = Xpm1 + Xnm1
-        r_pn = -Xpm1 * f_pp + Xnm1 * f_nn
-      else:
-        Xpm1 = Xnm1 = D_pn = r_pn = zeros(0)
-      D_e_aug = D_pn[:m_e] if m_e > 0 else zeros(0)
-      r_e_aug = c_e_r + r_pn[:m_e] if m_e > 0 else zeros(0)
-      if m_i > 0:
-        sig_s_inv = one / std_max(Expr.const(1e-30), sigma_s_base + dw_val)
-        D_i_aug = sig_s_inv + D_pn[m_e:]
-        r_i_aug = c_i_r + sig_s_inv * ss + r_pn[m_e:]
-      else:
-        sig_s_inv = D_i_aug = r_i_aug = zeros(0)
-      ff, fstate = kkt.factor(H_utri, A_all, D_x_aug, D_e_aug, D_i_aug)
-      sf, dx, dlam_e, dlam_i = kkt.solve(H_utri, A_all, D_x_aug, D_e_aug, D_i_aug, fstate, r_x_red, r_e_aug, r_i_aug)
-      ok_s = equal(ff, const_int(LinsolFlag.SUCCESS)) & equal(sf, const_int(LinsolFlag.SUCCESS))
-      dz_xl = where(b_loc.x_l_mask, (-cl_x - z_xl * dx) / dl_x, zero)
-      dz_xu = where(b_loc.x_u_mask, (-cu_x + z_xu * dx) / du_x, zero)
-      if m_i > 0:
-        ds = sig_s_inv * (dlam_i - ss)
-        dz_sl = where(b_loc.g_l_mask, (-cl_s - z_sl * ds) / dl_s, zero)
-        dz_su = where(b_loc.g_u_mask, (-cu_s + z_su * ds) / du_s, zero)
-      else:
-        ds = dz_sl = dz_su = zeros(0)
-      if m_a > 0:
-        dlam_all = concat([dlam_e, dlam_i]) if (m_e > 0 and m_i > 0) else (dlam_e if m_e > 0 else dlam_i)
-        dp = Xpm1 * (-f_pp - dlam_all)
-        dn = Xnm1 * (-f_nn + dlam_all)
-        dzp = (-rhs_cp - zp * dp) / p_v
-        dzn = (-rhs_cn - zn * dn) / n_v
-      else:
-        dp = dn = dzp = dzn = zeros(0)
-      return ok_s, dx, ds, dp, dn, dlam_e, dlam_i, dz_xl, dz_xu, dz_sl, dz_su, dzp, dzn
-
-    # Try dw=0 first, then escalate dw up to 8 times
+    # Try dw=0 first, then escalate dw up to 10 times
     r_state0 = {
       "dw": zero,
       "ok": const_bool(False),
@@ -952,7 +919,6 @@ def _hard_restoration(
         "dzn": where(ok_s, dzn, rs["dzn"]),
       }
 
-    del try_resto_step
     rs = loop(r_keep, r_try, r_state0, r_fixed, max_iter=10, name="nlp_resto_inertia")
 
     # Fraction-to-boundary step sizes in restoration
@@ -1165,7 +1131,11 @@ def solve_nlp_ipm(
   zero = Expr.const(0.0)
   one = Expr.const(1.0)
   b = oracles.eval_bounds(params)
-  bad_bounds = b.bounds_nan | b.bounds_crossed
+  init_status = where(
+    b.bounds_nan,
+    const_int(ScalySolveStatus.NUMERICS),
+    where(b.bounds_crossed, const_int(ScalySolveStatus.PRIMAL_INFEASIBLE), const_int(-1)),
+  )
 
   # Project x0 into interior of box bounds and initialize slacks s from g(x0) (Fatrop BSD IpInitializer)
   x_init = _project_to_bounds(x0, b.x_lb, b.x_ub, b.x_l_mask, b.x_u_mask, settings)
@@ -1218,7 +1188,7 @@ def solve_nlp_ipm(
     "accept_count": const_int(0),
     "tiny_count": const_int(0),
     "it": const_int(0),
-    "status": where(bad_bounds, const_int(ScalySolveStatus.PRIMAL_INFEASIBLE), const_int(-1)),
+    "status": init_status,
     "obj": f0,
     "primal_viol": std_max(inf_norm(ce0), inf_norm(ci0)),
     "step_inf": zero,
@@ -1300,17 +1270,23 @@ def solve_nlp_ipm(
     converged_strict = (e_0 <= fp["tol"]) & (p_inf <= fp["constr_viol_tol"]) & (d_inf <= fp["dual_inf_tol"]) & (c_inf_0 <= fp["compl_inf_tol"])
     is_acceptable_now = (e_0 <= fp["tol_acceptable"]) & (p_inf <= Expr.const(settings.acceptable_constr_viol_tol))
     accept_count_next = where(is_acceptable_now, st["accept_count"] + const_int(1), const_int(0))
-    converged_accept = accept_count_next >= const_int(settings.acceptable_iter)
-    hit_max_iter = st["it"].cast(F64) >= fp["max_iter"]
-    nonfinite_cur = ~all_finite(x, s, ce, ci, grad_x)
+    converged_accept = (
+      const_bool(False) if settings.acceptable_iter <= 0 else is_acceptable_now & (accept_count_next >= const_int(settings.acceptable_iter))
+    )
+    hit_max_iter = (st["it"].cast(F64) >= fp["max_iter"]) | (st["it"] >= const_int(settings.max_iter_cap))
+    nonfinite_cur = ~all_finite(f_val, x, s, ce, ci, grad_x)
 
     early_status = where(
       nonfinite_cur,
       const_int(ScalySolveStatus.ERROR),
       where(
-        converged_strict | converged_accept,
+        converged_strict,
         const_int(ScalySolveStatus.OK),
-        where(hit_max_iter, const_int(ScalySolveStatus.MAX_ITER), const_int(-1)),
+        where(
+          converged_accept,
+          const_int(ScalySolveStatus.ACCEPTABLE),
+          where(hit_max_iter, const_int(ScalySolveStatus.MAX_ITER), const_int(-1)),
+        ),
       ),
     )
 
@@ -1437,11 +1413,15 @@ def solve_nlp_ipm(
       Expr.const(1.0),
     )
     alpha_min_base = where(
-      (theta_cur <= fp["theta_min"]) & (d_phi < zero),
-      std_min(Expr.const(settings.gamma_theta), std_min(alpha_min_switch, alpha_min_theta)),
+      d_phi < zero,
+      where(
+        theta_cur <= fp["theta_min"],
+        std_min(Expr.const(settings.gamma_theta), std_min(alpha_min_switch, alpha_min_theta)),
+        std_min(Expr.const(settings.gamma_theta), alpha_min_theta),
+      ),
       Expr.const(settings.gamma_theta),
     )
-    alpha_min = Expr.const(settings.alpha_min_frac) * std_min(Expr.const(1e-4), alpha_min_base)
+    alpha_min = Expr.const(settings.alpha_min_frac) * alpha_min_base
 
     def eval_trial(
       x_t: Expr,
@@ -2000,7 +1980,9 @@ def solve_nlp_ipm(
       where(
         take_ls,
         where(
-          tiny_stagnated, where(p_inf <= fp["constr_viol_tol"], const_int(ScalySolveStatus.OK), const_int(ScalySolveStatus.ERROR)), const_int(-1)
+          tiny_stagnated,
+          where(is_acceptable_now, const_int(ScalySolveStatus.ACCEPTABLE), const_int(ScalySolveStatus.NUMERICS)),
+          const_int(-1),
         ),
         resto_res["status"],
       ),

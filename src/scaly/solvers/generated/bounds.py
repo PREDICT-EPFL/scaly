@@ -21,6 +21,23 @@ def _const_vector(expr: Expr) -> np.ndarray | None:
   return None
 
 
+def _extract_entry_exprs(expr: Expr, size: int) -> list[Expr]:
+  """Split a 1D expression into ``size`` scalar element expressions, unwrapping ``CONCAT`` and ``RESHAPE``."""
+  s = simplify_cse_fixpoint(expr)
+  if s.op == ExprOp.CONCAT and s.attrs.get("axis", 0) == 0:
+    out: list[Expr] = []
+    for arg in s.args:
+      out.extend(_extract_entry_exprs(arg, arg.size))
+    if len(out) == size:
+      return out
+  if s.op == ExprOp.RESHAPE and len(s.args) == 1 and len(s.args[0].shape) == 1 and s.args[0].size == size:
+    return _extract_entry_exprs(s.args[0], size)
+  if len(s.shape) == 0 and size == 1:
+    return [s]
+  flat = s.reshape((size,)) if len(s.shape) != 1 else s
+  return [flat[i] for i in range(size)]
+
+
 def _provably_equal_mask(lo: Expr, hi: Expr, size: int) -> np.ndarray:
   """Entry ``i`` is True iff ``lo[i] == hi[i]`` and finite is provable at generation time without sampling."""
   if size == 0:
@@ -28,19 +45,24 @@ def _provably_equal_mask(lo: Expr, hi: Expr, size: int) -> np.ndarray:
   lo_c, hi_c = _const_vector(lo), _const_vector(hi)
   if lo_c is not None and hi_c is not None:
     return (lo_c == hi_c) & np.isfinite(lo_c) & (np.abs(lo_c) < INF)
+  lo_vals = _extract_static_entries(lo, size)
+  hi_vals = _extract_static_entries(hi, size)
   if lo is hi:
-    # Identical expression node: provably equal unless possibly infinite; keep conservative if not constant.
-    return np.ones(size, dtype=bool)
-  diff_c = _const_vector(hi - lo)
-  if diff_c is not None:
-    # If diff simplifies to exact zero and neither side is a constant infinity, provably equal.
-    finite_ok = np.ones(size, dtype=bool)
-    if lo_c is not None:
-      finite_ok &= np.isfinite(lo_c) & (np.abs(lo_c) < INF)
-    if hi_c is not None:
-      finite_ok &= np.isfinite(hi_c) & (np.abs(hi_c) < INF)
-    return (diff_c == 0.0) & finite_ok
-  return np.zeros(size, dtype=bool)
+    return np.array([v is None or (np.isfinite(v) and abs(v) < INF) for v in lo_vals], dtype=bool)
+  lo_exprs = _extract_entry_exprs(lo, size)
+  hi_exprs = _extract_entry_exprs(hi, size)
+  mask = np.zeros(size, dtype=bool)
+  for i in range(size):
+    lv, hv = lo_vals[i], hi_vals[i]
+    if lv is not None and hv is not None:
+      mask[i] = bool(lv == hv and np.isfinite(lv) and abs(lv) < INF)
+    elif lv is None and hv is None:
+      if lo_exprs[i] is hi_exprs[i]:
+        mask[i] = True
+      else:
+        diff_i = _const_vector(hi_exprs[i] - lo_exprs[i])
+        mask[i] = bool(diff_i is not None and diff_i.size == 1 and diff_i[0] == 0.0)
+  return mask
 
 
 def _side_classification(bound: Expr, size: int, *, lower: bool, inf_threshold: float = INF) -> tuple[np.ndarray, np.ndarray]:
@@ -126,10 +148,6 @@ class BoundClassification:
   @property
   def n_ineq(self) -> int:
     return int(self.ineq_kept.size)
-
-  @property
-  def all_bounds_static(self) -> bool:
-    return bool(self.x_l_always_finite.all() and self.x_u_always_finite.all() and self.g_l_always_finite.all() and self.g_u_always_finite.all())
 
 
 def classify_problem_bounds(

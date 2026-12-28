@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -133,13 +132,11 @@ class QPProblem:
     self.h_u = gather(h_u, index(self.h_u_idx)) if h_u is not None and self.n_h_u > 0 else zeros(0)
     self.h_u_mask = mask
 
-  def disable_inf_constraints(self, *, quiet: bool = True) -> None:
+  def disable_inf_constraints(self) -> None:
     disabled = np.setdiff1d(np.arange(self.m), np.union1d(self.h_l_idx, self.h_u_idx))
     for i in disabled:
       self.set_G_row_zero(int(i))
     if len(disabled) > 0:
-      if not quiet:
-        print(f"h_l[i] and h_u[i] are both close to -/+ infinity for i = {disabled[0]}.", file=sys.stderr)
       self.h_l, self.h_l_idx, self.h_l_mask = _with_rows(self.h_l, self.h_l_idx, self.h_l_mask, disabled, -1.0)
       self.h_u, self.h_u_idx, self.h_u_mask = _with_rows(self.h_u, self.h_u_idx, self.h_u_mask, disabled, 1.0)
       self.n_h_l, self.n_h_u = len(self.h_l_idx), len(self.h_u_idx)

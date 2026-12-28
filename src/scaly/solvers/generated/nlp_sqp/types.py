@@ -33,7 +33,7 @@ class RuntimeSQPSettings(NamedTuple):
 
 @dataclass(frozen=True)
 class SQPSettings:
-  """The settings of ``scaly-sqp`` with its defaults, and three more.
+  """The settings of ``scaly-sqp`` with its defaults, and four more.
 
   ``tol``, ``dual_tol``, ``max_iter``, ``qp_tol`` and ``qp_max_iter`` are read at run time, the two limits
   under the compiled caps ``max_iter_cap`` and ``qp_max_iter_cap``. The others are fixed at generation.

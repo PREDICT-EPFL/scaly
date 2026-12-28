@@ -37,17 +37,6 @@ TO_SCALY_STATUS: dict[Status, ScalySolveStatus] = {
 FROM_SCALY_STATUS: dict[ScalySolveStatus, Status] = {v: k for k, v in TO_SCALY_STATUS.items()}
 
 
-RUNTIME_SETTING_NAMES = (
-  "eps_abs",
-  "eps_rel",
-  "eps_duality_gap_abs",
-  "eps_duality_gap_rel",
-  "eps_primal_inf",
-  "eps_dual_inf",
-  "max_iter",
-)
-
-
 class RuntimeQPSettings(NamedTuple):
   """Runtime tolerances and iteration limit passed into the generated ``qp_ipm`` solve under its compiled cap."""
 

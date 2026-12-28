@@ -224,6 +224,7 @@ class GeneratedQPSolver:
       return self.setup(params)[0]
     new_cost = self.update_cost_function(params, self._cached_data[3])
     self._cached_data[0] = new_cost
+    self._cached_params = None
     return new_cost
 
   def update_eq(self, params: Any) -> Any:
@@ -231,9 +232,11 @@ class GeneratedQPSolver:
     if self._cached_data is None:
       return self.setup(params)[1]
     if self.update_eq_function is None:
+      self._cached_params = None
       return self._cached_data[1]
     new_eq = self.update_eq_function(params, self._cached_data[3])
     self._cached_data[1] = new_eq
+    self._cached_params = None
     return new_eq
 
   def update_ineq(self, params: Any) -> Any:
@@ -242,6 +245,7 @@ class GeneratedQPSolver:
       return self.setup(params)[2]
     new_ineq = self.update_ineq_function(params, self._cached_data[3])
     self._cached_data[2] = new_ineq
+    self._cached_params = None
     return new_ineq
 
   def update_vectors(self, params: Any) -> Any:
@@ -256,7 +260,32 @@ class GeneratedQPSolver:
       parts[part_idx][field_idx] = val
     for i in range(3):
       self._cached_data[i] = tuple(parts[i]) if isinstance(self._cached_data[i], tuple) else parts[i][0]
+    self._cached_params = None
     return vecs
+
+  def _needs_cost_boost_refresh(self) -> bool:
+    """True when cached ``cost_boost`` might become stale after a cost change (tiny or zero ``P``)."""
+    thresh = self.settings.tiny_cost_threshold
+    if thresh <= 0.0 or self._cached_data is None:
+      return False
+    scaling = self._cached_data[3]
+    cost_boost = float(scaling[1])
+    if cost_boost != 1.0:
+      return True
+    p_scaled = self._cached_data[0][0]
+    p_arr = np.asarray(p_scaled.data if hasattr(p_scaled, "data") else p_scaled, dtype=np.float64)
+    if p_arr.size == 0:
+      return True
+    p_max = float(np.max(np.abs(p_arr)))
+    if p_max == 0.0:
+      return True
+    c_scale = float(scaling[2])
+    n = self._problem._nlp.x.size
+    delta_x = np.asarray(scaling[4], dtype=np.float64)[:n]
+    d_max = float(np.max(delta_x)) if delta_x.size > 0 else 1.0
+    # Lower bound on unscaled ||P||_inf: only skip re-setup when provably >= tiny_cost_threshold.
+    denom = max(cost_boost * c_scale * d_max * d_max, 1e-300)
+    return (p_max / denom) < thresh
 
   def solve(self, *, settings: np.ndarray | None = None) -> Any:
     """Solve using the currently cached grouped data."""
@@ -293,10 +322,11 @@ class GeneratedQPSolver:
       changed = {i for i, (a, b) in enumerate(zip(flat, self._cached_params, strict=True)) if not np.array_equal(a, b)}
       if changed:
         mat_changed = bool(changed & set(self._deps["matrices"]))
-        if mat_changed and not self.settings.preconditioner_reuse_on_update:
+        cost_changed = bool(changed & set(self._deps["cost"]))
+        if (mat_changed and not self.settings.preconditioner_reuse_on_update) or (cost_changed and self._needs_cost_boost_refresh()):
           self.setup(params)
         elif mat_changed:
-          if changed & set(self._deps["cost"]):
+          if cost_changed:
             self.update_cost(params)
           if self.update_eq_function is not None and (changed & set(self._deps["eq"])):
             self.update_eq(params)
@@ -370,9 +400,16 @@ def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, An
     A_e, b_e = sub(A_raw), sub(b_raw)
     G_e = sub(G_raw)
     g_lb_e, g_ub_e = sub(g_lb_raw), sub(g_ub_raw)
+    g_lb_all_e, g_ub_all_e = sub(g_lb_orig), sub(g_ub_orig)
     x_lb_e, x_ub_e = sub(x_lb_raw), sub(x_ub_raw)
 
-    has_nan, has_crossed = check_bounds_runtime(x_lb_e, x_ub_e, g_lb_e if m_ineq > 0 else None, g_ub_e if m_ineq > 0 else None, inf_threshold=INF)
+    has_nan, has_crossed = check_bounds_runtime(
+      x_lb_e,
+      x_ub_e,
+      g_lb_all_e if cls.n_ineq_orig > 0 else None,
+      g_ub_all_e if cls.n_ineq_orig > 0 else None,
+      inf_threshold=INF,
+    )
 
     return {
       "P": P_e,
@@ -519,7 +556,7 @@ def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, An
     # Combined 5-in/4-out SolverFunction (calling setup_fn and solve_fn symbolically), refusing derivatives.
     comb_syms = tuple(sig_in.flatten_symbolic(sig_in.symbols(), name))
     comb_params = sig_in.parts[4].unflatten(comb_syms[len(comb_syms) - len(p_in_syms) :])
-    comb_data = setup_fn(comb_params)
+    comb_data = data_spec.unflatten(setup_out_leaves) if not p_in_syms else setup_fn(comb_params)
     comb_sol, _ = solve_fn(comb_data, Expr.const(settings.runtime_vector()))
     comb_out_leaves = tuple(sig_out.flatten_symbolic(comb_sol, f"{name}_out"))
     comb_concrete = ConcreteFunction.build(name, sig_in, comb_syms, sig_out, comb_out_leaves)

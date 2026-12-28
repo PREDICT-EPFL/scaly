@@ -64,6 +64,9 @@ class LDLFactorization(Factorization):
     if self.pattern is not None:
       assert self.ordering is not None
       return sparse.ldl(K_expr, self.ordering, transpose=True)
+    if self.shape == (0, 0):
+      dt = K_expr.type.dtype.numpy()
+      return Expr.const(np.zeros((0, 0), dtype=dt)), Expr.const(np.zeros((0,), dtype=dt)), Expr.const(0, dtype=dtypes.int32)
     return dense.ldl(K_expr)
 
   def solve(self, L: Expr, d: Expr, b: Any, /) -> Expr:
@@ -81,12 +84,14 @@ class LDLFactorization(Factorization):
       y = y / (d if len(y.shape) == 1 else d.reshape((n, 1)))
       y = solve_triangular(L, y, lower=False, unit_diagonal=True)
       return gather(y, Expr.const(self.iperm, dtype=dtypes.int64), axis=0)
-    promote_dtype(L, b_expr)
+    out_dt = promote_dtype(L, b_expr)
     promote_dtype(L, d)
     if b_expr.shape[:1] != (n,) or len(b_expr.shape) > 2:
       raise ValueError(f"LDLFactorization.solve: the right-hand side has shape {b_expr.shape}, expected {(n,)} or {(n, 'k')}")
     if d.shape != (n,):
       raise ValueError(f"LDLFactorization.solve expected diagonal of shape {(n,)}, got {d.shape}")
+    if n == 0:
+      return Expr.const(np.zeros(b_expr.shape, dtype=out_dt.numpy()))
     y = solve_triangular(L, b_expr, lower=True, unit_diagonal=True)
     y = y / (d if len(y.shape) == 1 else d.reshape((n, 1)))
     return solve_triangular(L, y, lower=True, trans=True, unit_diagonal=True)
@@ -103,6 +108,9 @@ class CholeskyFactorization(Factorization):
     if self.pattern is not None:
       assert self.ordering is not None
       return sparse.cholesky(K_expr, self.ordering, transpose=True)
+    if self.shape == (0, 0):
+      dt = K_expr.type.dtype.numpy()
+      return Expr.const(np.zeros((0, 0), dtype=dt)), Expr.const(0, dtype=dtypes.int32)
     return dense.cholesky(K_expr)
 
   def solve(self, L: Expr, b: Any, /) -> Expr:
@@ -116,9 +124,11 @@ class CholeskyFactorization(Factorization):
       y = solve_triangular(L, y, lower=False, trans=True)
       y = solve_triangular(L, y, lower=False)
       return gather(y, Expr.const(self.iperm, dtype=dtypes.int64), axis=0)
-    promote_dtype(L, b_expr)
+    out_dt = promote_dtype(L, b_expr)
     if b_expr.shape[:1] != (n,) or len(b_expr.shape) > 2:
       raise ValueError(f"CholeskyFactorization.solve: the right-hand side has shape {b_expr.shape}, expected {(n,)} or {(n, 'k')}")
+    if n == 0:
+      return Expr.const(np.zeros(b_expr.shape, dtype=out_dt.numpy()))
     y = solve_triangular(L, b_expr, lower=True)
     return solve_triangular(L, y, lower=True, trans=True)
 

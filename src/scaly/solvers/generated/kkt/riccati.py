@@ -20,7 +20,7 @@ from ....function.sugar import scan
 from ....ir.expr import Expr, concat, diag, equal, gather, index_set, pack, values as stored_values, where
 from ....ir.types import CanonicalPattern, SparsityPattern, TensorType
 from ...stages import StageLayout
-from ..common import BOOL, F64, Outlined, const_bool, const_int, index, std_max, zeros
+from ..common import BOOL, F64, Outlined, all_true, const_bool, const_int, index, std_max, zeros
 from . import LinsolFlag, combine_rhs, d_true_and_eff, refine_solve, split_lam
 
 
@@ -363,14 +363,16 @@ class RiccatiAugmentedKKT:
     h_vals = stored_values(H_utri) if H_utri.type.pattern is not None and H_utri.type.pattern.nnz > 0 else zeros(0)
     a_vals = stored_values(A_all) if A_all.type.pattern is not None and A_all.type.pattern.nnz > 0 else zeros(0)
     out: dict[str, Expr] = {}
+    e_valid = const_bool(True)
     for s_idx, seg in enumerate(self._segments):
       L, nz, nxn, ml = seg.length, seg.nz, seg.nx_next, seg.m_loc
       H_tri = _scatter_batched(h_vals, seg.h_src, seg.h_dst, (L, nz, nz))
       out[f"H_{s_idx}"] = _symmetrize_stage(H_tri)
       B_raw = _scatter_batched(a_vals, seg.b_src, seg.b_dst, (L, nxn, nz))
       E_raw = _scatter_batched(a_vals, seg.e_src, seg.e_dst, (L, nxn))
-      # Guard against zero diagonal (if an unusual problem has 0, fallback to 1.0)
-      E_diag = where(E_raw.abs() > Expr.const(1e-30), E_raw, Expr.const(1.0))
+      e_nz = E_raw.abs() > Expr.const(1e-30)
+      e_valid = e_valid & all_true(e_nz)
+      E_diag = where(e_nz, E_raw, Expr.const(1.0))
       out[f"E_{s_idx}"] = E_diag
       out[f"A_{s_idx}"] = -B_raw / E_diag[:, :, None]
       out[f"C_{s_idx}"] = _scatter_batched(a_vals, seg.c_src, seg.c_dst, (L, ml, nz)) if ml > 0 else Expr.const(np.zeros((L, 0, nz)))
@@ -378,6 +380,7 @@ class RiccatiAugmentedKKT:
       Dd_raw = gather(D_e, index(seg.dyn_idx.ravel())).reshape((L, nxn)) if self.m_e > 0 else Expr.const(np.zeros((L, nxn)))
       out[f"Dd_{s_idx}"] = Dd_raw / (E_diag * E_diag)
       out[f"Dloc_{s_idx}"] = gather(D_eff, index(seg.loc_idx.ravel())).reshape((L, ml)) if ml > 0 else Expr.const(np.zeros((L, 0)))
+    out["e_valid"] = e_valid
 
     # Terminal stage
     t = self._term
@@ -434,7 +437,7 @@ class RiccatiAugmentedKKT:
 
     # Initial state x_0 solve: P_0 = L_0 L_0^T
     L_0, st_0 = linalg.cholesky(P)
-    ok = ok & equal(st_0, const_int(0))
+    ok = ok & v["e_valid"] & equal(st_0, const_int(0))
     out["L_0"] = L_0
     out["P_0"] = P
     out["ok"] = ok

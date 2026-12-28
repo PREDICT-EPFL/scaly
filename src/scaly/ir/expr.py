@@ -1586,7 +1586,16 @@ def _array_getitem(expr: Expr, items: tuple[Any, ...]) -> Expr:
   regular = items[:arr_pos] + (slice(None),) + items[arr_pos + 1 :]
   sliced = expr[regular]
   gather_axis = sum(not isinstance(item, int | np.integer) or isinstance(item, bool | np.bool_) for item in regular[:arr_pos])
-  return gather(sliced, Expr.const(idx, dtype=dtypes.int64), axis=gather_axis)
+  out = gather(sliced, Expr.const(idx, dtype=dtypes.int64), axis=gather_axis)
+  # Match NumPy's advanced-indexing rule: if any integer index is separated from the array index by a
+  # slice or ``None``, move the gathered axis to position 0.
+  adv_positions = [
+    i for i, item in enumerate(items) if i == arr_pos or (isinstance(item, int | np.integer) and not isinstance(item, bool | np.bool_))
+  ]
+  if gather_axis != 0 and adv_positions[-1] - adv_positions[0] + 1 != len(adv_positions):
+    perm = (gather_axis, *(a for a in range(len(out.shape)) if a != gather_axis))
+    out = out.transpose(perm)
+  return out
 
 
 def _normalize_index(index: Index, shape: tuple[int, ...]) -> tuple[int | slice | None, ...]:

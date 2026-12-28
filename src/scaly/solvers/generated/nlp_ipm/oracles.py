@@ -9,8 +9,7 @@ import numpy as np
 
 from ....function.concrete import ConcreteFunction
 from ....function.model import Function
-from ....function.spec import _Tuple
-from ....ir.expr import Expr, concat, gather, index_set, pack, values as stored_values
+from ....ir.expr import Expr, concat, gather, index_set, maximum as std_max, pack, values as stored_values, where
 from ....ir.types import CanonicalPattern, SparsityPattern
 from ...problem import Problem, _value_order
 from ..bounds import BoundClassification, check_bounds_runtime, classify_problem_bounds, runtime_active_mask
@@ -70,6 +69,15 @@ def _pack_gathered(vals: Expr, pat: CanonicalPattern, gather_idx: np.ndarray | N
   return pack(gather(raw, index(gather_idx)), pat)
 
 
+def _relax_equal_bounds(lb: Expr, ub: Expr, l_mask: Expr, u_mask: Expr) -> tuple[Expr, Expr]:
+  """Relax active equal or near-equal two-sided bounds symmetrically so the interior-point barrier stays finite."""
+  if lb.size == 0:
+    return lb, ub
+  eps = std_max(Expr.const(1e-9), Expr.const(1e-12) * lb.abs())
+  tight = l_mask & u_mask & ((ub - lb) < Expr.const(2.0) * eps)
+  return where(tight, lb - eps, lb), where(tight, ub + eps, ub)
+
+
 class NLPOracles:
   """Outlined symbolic evaluators for objective, constraints, Jacobian, and upper-triangular Lagrangian Hessian.
 
@@ -120,7 +128,7 @@ class NLPOracles:
     self.a_all_pat, self._a_all_gather = _row_slice_map(jac_sp, all_rows)
 
   def eval_bounds(self, params: Any) -> NLPBoundValues:
-    raw = self._bounds_fn(*params) if isinstance(self.problem.params, _Tuple) else self._bounds_fn(params)
+    raw = self._bounds_fn(*self.problem.params.flatten_symbolic(params, "bounds"))
     if self.n_ineq_orig == 0:
       x_lb_raw, x_ub_raw = raw[0], raw[1]
       g_lb_orig, g_ub_orig = zeros(0), zeros(0)
@@ -135,8 +143,8 @@ class NLPOracles:
     bounds_nan, bounds_crossed = check_bounds_runtime(
       x_lb_raw,
       x_ub_raw,
-      g_lb_kept if self.m_i > 0 else None,
-      g_ub_kept if self.m_i > 0 else None,
+      g_lb_orig if self.n_ineq_orig > 0 else None,
+      g_ub_orig if self.n_ineq_orig > 0 else None,
       inf_threshold=INF,
     )
 
@@ -153,6 +161,7 @@ class NLPOracles:
     x_u_present[cls.x_u_idx] = True
     x_l_mask = (x_l_mask > Expr.const(0.5)) & Expr.const(x_l_present)
     x_u_mask = (x_u_mask > Expr.const(0.5)) & Expr.const(x_u_present)
+    x_lb_safe, x_ub_safe = _relax_equal_bounds(x_lb_safe, x_ub_safe, x_l_mask, x_u_mask)
 
     if self.m_i > 0:
       g_l_always = np.zeros(self.m_i, dtype=bool)
@@ -167,6 +176,7 @@ class NLPOracles:
       g_u_present[cls.g_u_idx] = True
       g_l_mask = (g_l_mask > Expr.const(0.5)) & Expr.const(g_l_present)
       g_u_mask = (g_u_mask > Expr.const(0.5)) & Expr.const(g_u_present)
+      g_lb_safe, g_ub_safe = _relax_equal_bounds(g_lb_safe, g_ub_safe, g_l_mask, g_u_mask)
     else:
       g_lb_safe, g_ub_safe = zeros(0), zeros(0)
       g_l_mask, g_u_mask = Expr.const(np.zeros(0, dtype=bool)), Expr.const(np.zeros(0, dtype=bool))

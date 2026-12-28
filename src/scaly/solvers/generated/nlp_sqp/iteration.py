@@ -258,7 +258,7 @@ def _qp_hessian(oracles: Oracles, settings: SQPSettings, v: dict[str, Expr], lea
   def from_objective(values: dict[str, Expr]) -> dict[str, Expr]:
     params = tuple(values[f"param{i}"] for i in range(len(leaves)))
     objective = oracles.hess(values["x"], params, values["cost_scale"], zeros(oracles.n_g))
-    return {"P": convexifier.on_diagonal(objective), "finite": _finite(objective)}
+    return {"P": convexifier.on_diagonal(objective), "finite": values["finite"] & _finite(objective)}
 
   operands = {"x": v["x"], "cost_scale": scale, "P": P, "finite": _finite(hess)} | {f"param{i}": leaf for i, leaf in enumerate(leaves)}
   outputs = {name: operands[name] for name in ("P", "finite")}

@@ -63,32 +63,6 @@ class RuizEquilibration:
     self.delta_inv = Expr.const(np.ones(self.n + self.p + self.m))
     self.delta_b_inv = Expr.const(np.ones(self.n))
 
-  def scale_cost_only(self, P_utri: Expr, c: Expr) -> tuple[Expr, Expr]:
-    """Scale raw ``(P_utri, c)`` using the stored equilibration without reading other parts."""
-    delta_x = self.delta[: self.n]
-    return self.scale_P(self.scale_values(P_utri, self.c), delta_x), c * (self.c * delta_x)
-
-  def scale_eq_only(self, AT: Expr, b: Expr) -> tuple[Expr, Expr]:
-    """Scale raw ``(AT, b)`` using the stored equilibration without reading other parts."""
-    delta_x, delta_y = self.delta[: self.n], self.delta[self.n : self.n + self.p]
-    return self.scale_matrix(AT, delta_x, delta_y), b * delta_y
-
-  def scale_ineq_only(self, data: QPProblem, GT: Expr, h_l: Expr, h_u: Expr, x_l: Expr, x_u: Expr) -> tuple[Expr, Expr, Expr, Expr, Expr]:
-    """Scale raw ``(GT, h_l, h_u, x_l, x_u)`` using the stored equilibration without reading other parts."""
-    n, p, m = self.n, self.p, self.m
-    delta_x, delta_z = self.delta[:n], self.delta[n + p :]
-    GT_s = self.scale_matrix(GT, delta_x, delta_z) if m > 0 else GT
-    h_l_s = h_l * at_rows(delta_z, data.h_l_idx) if m > 0 and data.n_h_l > 0 else h_l
-    h_u_s = h_u * at_rows(delta_z, data.h_u_idx) if m > 0 and data.n_h_u > 0 else h_u
-    x_l_s, x_u_s = x_l, x_u
-    if data.n_x_l > 0:
-      first = index(np.arange(data.n_x_l))
-      x_l_s = index_set(x_l_s, first, gather(x_l_s, first) * gather(self.delta_b, index(data.x_l_idx[: data.n_x_l])))
-    if data.n_x_u > 0:
-      first = index(np.arange(data.n_x_u))
-      x_u_s = index_set(x_u_s, first, gather(x_u_s, first) * gather(self.delta_b, index(data.x_u_idx[: data.n_x_u])))
-    return GT_s, h_l_s, h_u_s, x_l_s, x_u_s
-
   def scale_data(
     self, data: QPProblem, reuse_prev_scaling: bool = False, scale_cost: bool = False, max_iter: int = 10, epsilon: float = 1e-3
   ) -> None:

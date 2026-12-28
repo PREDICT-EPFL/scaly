@@ -266,3 +266,48 @@ int main(void) {
   assert res.returncode == 0, res.stderr
   run = subprocess.run(["./main"], cwd=tmp_path, capture_output=True, text=True, check=True)
   assert run.stdout.strip() == "linked"
+
+
+def test_qp_ipm_box_violation_manual_cache_tiny_cost_and_promoted_inf() -> None:
+  """Regressions: box violation abs-norm, manual update cache invalidation, tiny-cost history, promoted +inf."""
+
+  # Negative box bound violation must not be dropped by a signed max.
+  @sc.problem
+  def neg_ub(x: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=0.5 * x * x, ub=sc.const(-0.001))
+
+  s_ub = sc.solver(neg_ub, "qp_ipm", options={"linear_solver": "dense"})
+  x_ub = float(s_ub(())[0])
+  assert s_ub.stats().status == sc.ScalySolveStatus.OK
+  assert abs(x_ub - (-0.001)) < 1e-8
+
+  # Manual update_cost must invalidate __call__'s cached parameter check.
+  @sc.problem
+  def track(x: sc.Scalar64, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=(x - p) ** 2)
+
+  s_tr = sc.solver(track, "qp_ipm", options={"linear_solver": "dense"})
+  assert isinstance(s_tr, GeneratedQPSolver)
+  assert abs(float(s_tr(np.array(1.0))[0]) - 1.0) < 1e-7
+  s_tr.update_cost(np.array(3.0))
+  assert abs(float(s_tr.solve()[0]) - 3.0) < 1e-7
+  assert abs(float(s_tr(np.array(1.0))[0]) - 1.0) < 1e-7
+
+  # Tiny-cost normalization must not depend on previous call magnitude.
+  @sc.problem
+  def lin(x: sc.Scalar64, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=p * x, lb=sc.const(-1.0), ub=sc.const(1.0))
+
+  s_lin = sc.solver(lin, "qp_ipm", options={"linear_solver": "dense"})
+  s_lin(np.array(1.0))
+  x_lin = float(s_lin(np.array(-1e-12))[0])
+  assert s_lin.stats().status == sc.ScalySolveStatus.OK and abs(x_lin - 1.0) < 1e-7
+
+  # Promoted equal row with infinite bound must report PRIMAL_INFEASIBLE.
+  @sc.problem
+  def eq_inf(x: sc.Scalar64, b: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=x * x, ineq=(sc.bounded(x, lo=b, hi=b),))
+
+  s_inf = sc.solver(eq_inf, "qp_ipm", options={"linear_solver": "dense"})
+  s_inf(np.array(np.inf))
+  assert s_inf.stats().status == sc.ScalySolveStatus.PRIMAL_INFEASIBLE

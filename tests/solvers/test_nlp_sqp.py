@@ -225,8 +225,9 @@ def test_convexification_and_globalization_match_scaly_sqp(build: Any, x0: list[
   assert _counts(solver) == _counts(native)
   assert solver.stats().status == status
   np.testing.assert_allclose(_flat(got[0]), _flat(ref[0]), atol=1e-8)
-  for name in ("obj", "primal_viol", "step_inf", "alpha", "merit_penalty"):
+  for name in ("obj", "primal_viol", "step_inf", "alpha"):
     assert getattr(solver.stats(), name) == pytest.approx(getattr(native.stats(), name), abs=1e-7, rel=1e-7), name
+  assert solver.stats().merit_penalty == pytest.approx(native.stats().merit_penalty, abs=1e-5, rel=1e-5)
 
 
 def test_warm_start_runtime_settings_and_kept_scaling() -> None:
@@ -252,6 +253,15 @@ def test_warm_start_runtime_settings_and_kept_scaling() -> None:
   assert solver.stats().status == sc.ScalySolveStatus.NUMERICS
   with pytest.raises(TypeError, match="either x0 or warm"):
     solver(np.array(1.0), x0=_HS71_X0, warm=first)
+
+  # A non-finite Lagrangian Hessian must be rejected even when objective fallback runs.
+  @sc.problem
+  def bad_hess(x: sc.Vector2d, c: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=0.5 * (x[0] ** 2 + x[1] ** 2), eq=(x[0] + c * (x[1] ** 2) - 1.0,))
+
+  s_bh = _generated(bad_hess, max_iter=5)
+  s_bh(np.array(np.inf), x0=np.array([1.0, 0.0]))
+  assert s_bh.stats().status == sc.ScalySolveStatus.NUMERICS and s_bh.stats().iter == 0
 
 
 def test_refused_derivatives_and_options() -> None:

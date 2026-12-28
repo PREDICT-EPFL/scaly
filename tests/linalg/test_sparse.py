@@ -489,6 +489,18 @@ def test_positive_shift_makes_an_indefinite_matrix_positive_definite(ordering: O
   assert np.linalg.eigvalsh(full)[0] < 0 < np.linalg.eigvalsh(full + np.diag(got))[0]
   assert not np.any(np.asarray(shift(sparse.csc_array(a + 100 * np.eye(12)))))
 
+  # Small matrices whose pivots hit the ``floor`` clamp directly.
+  for small in (np.array([[0.0, 1.0], [1.0, 0.0]]), np.array([[1e-5, 1.0], [1.0, 3.0]])):
+
+    @sc.function
+    def shift_small(K: Annotated[sc.AnyTensor, _sparse_type(small)]) -> Annotated[sc.VectorXd, 2]:
+      return positive_shift(K, 1e-3, ordering)
+
+    p2 = linalg.permutation(_pattern(small)) if ordering == "amd" else np.arange(2)
+    exp2 = np.zeros(2)
+    exp2[p2] = _modified_ldl_shift(small[np.ix_(p2, p2)], 1e-3)
+    np.testing.assert_allclose(np.asarray(shift_small(sparse.csc_array(small))), exp2, rtol=1e-10, atol=1e-12)
+
 
 TRIANGULAR_CASES = [(lower, trans, unit) for lower in (True, False) for trans in (False, True) for unit in (False, True)]
 

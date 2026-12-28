@@ -93,10 +93,8 @@ class NLPSettings:
   filter_capacity: int = 64
   max_filter_resets: int = 5
   filter_reset_trigger: int = 5
-  obj_max_inc: float = 5.0
 
   # Soft & hard restoration (WB06 §3.3 & Fatrop BSD IpNlpResto / IpInitializerResto)
-  soft_resto_max_iter: int = 5
   soft_resto_factor: float = 0.9999
   resto_max_iter: int = 100
   resto_rho: float = 1000.0

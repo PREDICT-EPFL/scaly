@@ -788,18 +788,18 @@ def _update_residuals_nr(problem: QPProblem, result: Result, solver_vars: Solver
     if len(h_idx) > 0:
       r = at_rows(Gx, h_idx)
       for v in (r, h, s):
-        primal_rel_norm = std_max(primal_rel_norm, _masked(pre.unscale_primal_res_ineq(v, h_idx), mask).max())
+        primal_rel_norm = std_max(primal_rel_norm, inf_norm(_masked(pre.unscale_primal_res_ineq(v, h_idx), mask)))
       setattr(res_nr, name, _masked(r + (sign * h - s), mask))
 
   if n_l > 0:
     r = gather(problem.x_b_scaling, index(l_idx)) * gather(result.x, index(l_idx))
     for v in (r, problem.x_l[:n_l], result.s_bl[:n_l]):
-      primal_rel_norm = std_max(primal_rel_norm, _masked(pre.unscale_primal_res_b_i(v, l_idx), problem.x_l_mask).max())
+      primal_rel_norm = std_max(primal_rel_norm, inf_norm(_masked(pre.unscale_primal_res_b_i(v, l_idx), problem.x_l_mask)))
     res_nr.z_bl = set_head(res_nr.z_bl, _masked(r + (-problem.x_l[:n_l] - result.s_bl[:n_l]), problem.x_l_mask), n_l)
   if n_u > 0:
     r = -gather(problem.x_b_scaling, index(u_idx)) * gather(result.x, index(u_idx))
     for v in (r, problem.x_u[:n_u], result.s_bu[:n_u]):
-      primal_rel_norm = std_max(primal_rel_norm, _masked(pre.unscale_primal_res_b_i(v, u_idx), problem.x_u_mask).max())
+      primal_rel_norm = std_max(primal_rel_norm, inf_norm(_masked(pre.unscale_primal_res_b_i(v, u_idx), problem.x_u_mask)))
     res_nr.z_bu = set_head(res_nr.z_bu, _masked(r + (problem.x_u[:n_u] - result.s_bu[:n_u]), problem.x_u_mask), n_u)
 
   info.prev_primal_res = info.primal_res
@@ -834,11 +834,11 @@ def _update_residuals_r(problem: QPProblem, result: Result, solver_vars: SolverV
   primal_prox_inf = std_max(primal_prox_inf, inf_norm(_masked(pre.unscale_dual_ineq(prox.z_u - result.z_u, problem.h_u_idx), problem.h_u_mask)))
   if n_l > 0:
     primal_prox_inf = std_max(
-      primal_prox_inf, _masked(pre.unscale_dual_b_i(prox.z_bl[:n_l] - result.z_bl[:n_l], problem.x_l_idx[:n_l]), problem.x_l_mask).max()
+      primal_prox_inf, inf_norm(_masked(pre.unscale_dual_b_i(prox.z_bl[:n_l] - result.z_bl[:n_l], problem.x_l_idx[:n_l]), problem.x_l_mask))
     )
   if n_u > 0:
     primal_prox_inf = std_max(
-      primal_prox_inf, _masked(pre.unscale_dual_b_i(prox.z_bu[:n_u] - result.z_bu[:n_u], problem.x_u_idx[:n_u]), problem.x_u_mask).max()
+      primal_prox_inf, inf_norm(_masked(pre.unscale_dual_b_i(prox.z_bu[:n_u] - result.z_bu[:n_u], problem.x_u_idx[:n_u]), problem.x_u_mask))
     )
   info.primal_prox_inf = primal_prox_inf * info.delta
   info.dual_prox_inf = inf_norm(pre.unscale_primal(result.x - prox.x)) * info.rho
@@ -850,9 +850,9 @@ def _primal_res(problem: QPProblem, preconditioner: RuizEquilibration, r: BasicV
   norm = std_max(norm, inf_norm(_masked(preconditioner.unscale_primal_res_ineq(r.z_l, problem.h_l_idx), problem.h_l_mask)))
   norm = std_max(norm, inf_norm(_masked(preconditioner.unscale_primal_res_ineq(r.z_u, problem.h_u_idx), problem.h_u_mask)))
   if n_l > 0:
-    norm = std_max(norm, _masked(preconditioner.unscale_primal_res_b_i(r.z_bl[:n_l], problem.x_l_idx[:n_l]), problem.x_l_mask).max())
+    norm = std_max(norm, inf_norm(_masked(preconditioner.unscale_primal_res_b_i(r.z_bl[:n_l], problem.x_l_idx[:n_l]), problem.x_l_mask)))
   if n_u > 0:
-    norm = std_max(norm, _masked(preconditioner.unscale_primal_res_b_i(r.z_bu[:n_u], problem.x_u_idx[:n_u]), problem.x_u_mask).max())
+    norm = std_max(norm, inf_norm(_masked(preconditioner.unscale_primal_res_b_i(r.z_bu[:n_u], problem.x_u_idx[:n_u]), problem.x_u_mask)))
   return norm
 
 
