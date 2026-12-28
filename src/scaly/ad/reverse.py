@@ -41,7 +41,7 @@ from .rules import (
   zero_partial,
   scatter_weights,
 )
-from .sparsity import _check_wrt, _depends_on, _prunable_support
+from .sparsity import _depends_on, _prunable_support, _wrt_input
 
 
 def vjp(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr]) -> tuple[Expr, ...]:
@@ -56,8 +56,7 @@ def vjp(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr
     raise ValueError(f"expected {len(outputs)} cotangents, got {len(cotangents)}")
   if not all(out.type.dtype.is_floating for out in outputs):
     raise TypeError("integer and boolean values have no tangent")
-  for wrt in wrts:
-    _check_wrt(wrt)
+  wrts = tuple(_wrt_input(wrt) for wrt in wrts)
   adjoints: dict[int, Expr] = {}
   nodes = topo(outputs)
   expr_ids = {e.id for e in nodes}

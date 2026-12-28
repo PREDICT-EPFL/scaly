@@ -15,7 +15,7 @@ from ..ir.types import stored_indices
 from ..passes.expr import simplify_cse_fixpoint
 from .forward import jvp_many
 from .reverse import _ones_like, vjp
-from .sparsity import _check_wrt
+from .sparsity import _wrt_input
 
 
 def jacobian(expr: Expr, wrt: Expr) -> Expr:
@@ -25,7 +25,7 @@ def jacobian(expr: Expr, wrt: Expr) -> Expr:
   Column ``j`` is the derivative with respect to ``wrt[j]``. Computed by pushing the whole
   identity through forward mode in one batched pass, then simplifying.
   """
-  _check_wrt(wrt)
+  wrt = _wrt_input(wrt)
   if expr.type.pattern is not None or wrt.type.pattern is not None:
     count = wrt.type.storage_size
     compact = Expr.const(np.eye(count, dtype=wrt.type.dtype.numpy()).reshape((count, *wrt.type.storage_shape)), dtype=wrt.type.dtype)

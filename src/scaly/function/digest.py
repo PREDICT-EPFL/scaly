@@ -301,8 +301,8 @@ def _packages(include_plugins: bool) -> tuple[tuple[str, tuple[str, ...]], ...]:
 
 
 def source_digest(include_plugins: bool = True) -> str | None:
-  """A digest of the installed source of Scaly and optionally its solver plugins: every file's path and
-  contents, and the interpreter's and NumPy's versions. Each file is read once per process.
+  """A digest of Scaly's compiler sources and optionally its solver plugins, with the interpreter's
+  and NumPy's versions. Each included file's path and contents are read once per process.
 
   None when the files on disk may not be the code this process runs: a file, a link or a directory
   changed since scaly was loaded (plugins import scaly before anything of their own runs), or
@@ -311,13 +311,13 @@ def source_digest(include_plugins: bool = True) -> str | None:
   mark = LOADED_AT_NS - _CLOCK_SLACK_NS
   for package, roots in _packages(include_plugins):
     digest.update(f"{package}\0".encode())
-    if not roots or not all(_scan(root, digest, mark) for root in roots):
+    if not roots or not all(_scan(root, digest, mark, skip_viz=package == "scaly") for root in roots):
       return None
   return digest.hexdigest()
 
 
-def _scan(root: str, digest: Any, mark: int) -> bool:
-  """Add every file under ``root`` to ``digest``; False when something changed at ``mark`` or later."""
+def _scan(root: str, digest: Any, mark: int, *, skip_viz: bool) -> bool:
+  """Add the included files under ``root`` to ``digest``; False when one changed at ``mark`` or later."""
 
   def moved(stat: os.stat_result) -> bool:
     # The change time too: a copy that keeps the modification time of the file it replaces moves it.
@@ -350,6 +350,8 @@ def _scan(root: str, digest: Any, mark: int) -> bool:
       with os.scandir(directory) as entries:
         for entry in entries:
           if entry.name.startswith(".") or entry.name == "__pycache__":
+            continue
+          if entry.name == "viz" and skip_viz and not prefix:
             continue
           if entry.is_symlink() and moved(_source_stat(entry.path, entry.stat(follow_symlinks=False), follow_symlinks=False)):
             return False  # a link pointed elsewhere

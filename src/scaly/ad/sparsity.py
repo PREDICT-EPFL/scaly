@@ -71,9 +71,11 @@ def _depends_on(expr: Expr, wrt: Expr, memo: dict[tuple[int, int], bool], *, thr
   return memo[(expr.id, wrt.id)]
 
 
-def _check_wrt(wrt: Expr) -> None:
+def _wrt_input(wrt: Expr) -> Expr:
+  wrt = wrt._without_lowering_identity()
   if wrt.op != ExprOp.INPUT:
     raise ValueError("wrt must be an independent input from sc.sym or a Function declaration")
+  return wrt
 
 
 def _prunable_support(expr: Expr) -> Support:
@@ -125,7 +127,7 @@ def jacobian_sparsity(expr: Expr, wrt: Expr) -> SparsityPattern:
   numerical values. It is conservative for nonsmooth elementwise ops and block ops, but exact
   for the structural/arithmetic subset currently implemented here.
   """
-  _check_wrt(wrt)
+  wrt = _wrt_input(wrt)
   return _mask_sparsity(_jac_mask(expr, wrt, {}))
 
 

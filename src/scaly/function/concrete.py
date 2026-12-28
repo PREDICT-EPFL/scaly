@@ -196,7 +196,7 @@ class ConcreteFunction[Parameters, Result]:
     return cls(
       name,
       input_spec,
-      tuple(inputs),
+      tuple(expr._without_lowering_identity() for expr in inputs),
       output_spec,
       tuple(outputs),
       tuple(output_coloring_widths) if output_coloring_widths is not None else (None,) * len(outputs),

@@ -25,7 +25,7 @@ from scipy import optimize
 import scaly as sc
 from scaly import linalg
 
-N_TRAIN, N_TEST = 80, 200
+N_TRAIN, N_TEST = 120, 200
 
 
 def kernel(xa: sc.Expr, xb: sc.Expr, length: sc.Expr, scale: sc.Expr) -> sc.Expr:
