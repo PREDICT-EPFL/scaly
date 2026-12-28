@@ -1040,28 +1040,45 @@ def _tracking_residual(z: Annotated[sc.VectorXd, 3], ref: Annotated[sc.VectorXd,
   return sc.stack([z[2], ref[1].cos() * (z[0] - ref[0]) + ref[1].sin() * z[1], z[1] - ref[1]])
 
 
-def _tracking_weights(stages: int, terminal: bool) -> np.ndarray:
+@sc.function("tracking_five_residuals")
+def _tracking_five_residuals(z: Annotated[sc.VectorXd, 3], ref: Annotated[sc.VectorXd, 2]) -> Annotated[sc.AnyTensor, "r"]:
+  ahead = ref[1].cos() * (z[0] - ref[0]) + ref[1].sin() * z[1]
+  aside = ref[1].cos() * z[1] - ref[1].sin() * (z[0] - ref[0])
+  return sc.stack([z[2] - ref[0].tanh(), z[2] * 2.0 - z[0], ahead, aside, z[1] - ref[1]])
+
+
+_TrackingCost = bool | Literal["split", "five"]
+
+
+def _tracking_weights(stages: int, terminal: _TrackingCost) -> np.ndarray:
   """The last stage weighs its state more. Without a ``terminal`` cost of its own, the first weighs only its control, as in ``race_cars``."""
+  if terminal == "five":
+    return np.array([[0.5, 2, 0, 0, 0]] + [[0.5, 2, 3, 4, 5]] * (stages - 1) + [[0.5, 2, 30, 40, 50]])
   weights = np.tile([0.5, 2.0, 3.0], (stages + 1, 1))
   weights[-1, 1:] = 20.0, 30.0
-  if not terminal:
+  if terminal is not True:
     weights[0, 1:] = 0.0
   return weights
 
 
-def _tracking_hessian(stages: int, terminal: bool) -> sc.Function:
+def _tracking_hessian(stages: int, terminal: _TrackingCost) -> sc.Function:
   """The Lagrangian Hessian of a tracking problem whose dynamics, cost and bounds run over the stages 0..N-1, 0..N and 1..N."""
 
   @sc.function(f"tracking_{stages}")
   def problem(
     z: Annotated[sc.VectorXd, 3 * (stages + 1)], p: Annotated[sc.VectorXd, 2 * (stages + 1) + 1]
   ) -> sc.Tup[Annotated[sc.AnyTensor, "f"], Annotated[sc.VectorXd, 3 * stages, "g"]]:
-    residuals = sc.vmap(_tracking_residual, stages + 1)(sc.window(z, 0, 3), sc.window(p, 0, 2))
+    residual = _tracking_five_residuals if terminal == "five" else _tracking_residual
+    residuals = sc.vmap(residual, stages + 1)(sc.window(z, 0, 3), sc.window(p, 0, 2))
     steps = sc.vmap(_tracking_step, stages)(sc.window(z, 0, 3), sc.window(z, 3, 3), sc.window(p, 2 * (stages + 1), 0))
     bounds = sc.vmap(_tracking_bound, stages)(sc.window(z, 3, 3), sc.window(p, 2, 2))
     weights = _tracking_weights(stages, terminal)
-    if terminal:
+    if terminal == "split":
+      cost = 0.5 * residuals[0, 0] ** 2 + (sc.const(weights[1]) * residuals[1:-1] ** 2).sum() + (sc.const(weights[-1]) * residuals[-1] ** 2).sum()
+    elif terminal is True:
       cost = (sc.const(weights[0]) * residuals[:-1] ** 2).sum() + (sc.const(weights[-1]) * residuals[-1] ** 2).sum()
+    elif terminal == "five":
+      cost = (sc.const(weights) * residuals**2).sum()
     else:
       cost = (sc.const(weights) * residuals * residuals).sum()
     return sc.tup(cost, sc.concat([steps.ravel(), bounds.ravel()]))
@@ -1069,12 +1086,15 @@ def _tracking_hessian(stages: int, terminal: bool) -> sc.Function:
   return problem.factory(f"tracking_{stages}_hess", ["z", "p", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z")], aux={"gamma": ["f", "g"]})
 
 
-def _np_tracking_hessian(z: np.ndarray, p: np.ndarray, lam_f: float, lam_g: np.ndarray, terminal: bool) -> np.ndarray:
+def _np_tracking_hessian(z: np.ndarray, p: np.ndarray, lam_f: float, lam_g: np.ndarray, terminal: _TrackingCost) -> np.ndarray:
   stages = len(lam_g) // 3
   hess, weights = np.zeros((len(z), len(z))), _tracking_weights(stages, terminal)
   for k in range(stages + 1):
     (a, b, c), ref = z[3 * k : 3 * k + 3], p[2 * k : 2 * k + 2]
-    rows = np.array([[0, 0, 1], [np.cos(ref[1]), np.sin(ref[1]), 0], [0, 1, 0]])
+    cos, sin = np.cos(ref[1]), np.sin(ref[1])
+    rows = np.array(
+      [[0, 0, 1], [-1, 0, 2], [cos, sin, 0], [-sin, cos, 0], [0, 1, 0]] if terminal == "five" else [[0, 0, 1], [cos, sin, 0], [0, 1, 0]]
+    )
     block = 2.0 * lam_f * rows.T @ np.diag(weights[k]) @ rows
     if k < stages:
       l0, l1 = lam_g[2 * k : 2 * k + 2]
@@ -1092,16 +1112,15 @@ def _np_tracking_hessian(z: np.ndarray, p: np.ndarray, lam_f: float, lam_g: np.n
 
 @needs_cc
 @pytest.mark.parametrize("vector_width", [1, 4])
-@pytest.mark.parametrize("terminal", [False, True])
+@pytest.mark.parametrize("terminal", [False, True, "split", "five"])
 def test_mapped_stages_over_shifted_ranges_pack_one_hessian_without_a_horizon_slab(
-  monkeypatch, isolated_cache, terminal: bool, vector_width: Literal[1, 4]
+  monkeypatch, isolated_cache, terminal: _TrackingCost, vector_width: Literal[1, 4]
 ) -> None:
   from scaly.codegen import jit
   from scaly.codegen.toolchain import BuildRecipe
 
   scratch = [
-    sorted(int(np.prod(b.attrs["shape"])) for b in _privates(lower_function(_tracking_hessian(n, terminal), vector_width=vector_width)))
-    for n in (8, 16)
+    sum(int(np.prod(b.attrs["shape"])) for b in _privates(lower_function(_tracking_hessian(n, terminal), vector_width=vector_width))) for n in (8, 16)
   ]
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=vector_width))
   rng = np.random.default_rng(619)
