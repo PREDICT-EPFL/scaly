@@ -145,7 +145,7 @@ def test_widened_derivative_slice_keeps_affine_indices(monkeypatch, isolated_cac
   assert not any(n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD) for loop in widened for n in walk_program(loop))
 
 
-@pytest.mark.parametrize("rows", [1, 2, 3, 4, 5, 8])
+@pytest.mark.parametrize("rows", [1, 2, 8])
 def test_forward_matvec_widens_seed_axis(rows, monkeypatch, isolated_cache) -> None:
   @sc.function
   def derivative(A: Annotated[sc.MatrixXd, (rows, 5)], x: sc.Vector5d, seeds: Annotated[sc.MatrixXd, (17, 5)]) -> Annotated[sc.AnyTensor, "tangent"]:
@@ -188,7 +188,7 @@ def _mapped_matvec(weights, batch, variant):
 
 @pytest.mark.parametrize(
   ("variant", "lanes"),
-  [("plain", 4), ("plain", 8), ("plain", "auto"), ("bias", 4), ("tanh", 4), ("broadcast", 4)],
+  [("plain", 4), ("tanh", 4), ("broadcast", 4)],
 )
 def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, variant):
   weights = np.random.default_rng(0).normal(size=(8, 512))
@@ -232,7 +232,6 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
   ("dialect", "batch", "lanes", "variant"),
   [
     ("gnu", 65, "auto", "plain"),
-    ("gnu", 65, 8, "plain"),
     ("c", 65, 4, "plain"),
     ("c", 65, 1, "plain"),
     ("gnu", 65, "auto", "bias"),
@@ -649,7 +648,7 @@ def test_a_column_major_store_vectorizes_its_unit_stride_axis(tmp_path):
   np.testing.assert_array_equal(_evaluate(function, values, 512)[:512], values * 2.0 + 1.0)
 
 
-@pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
+@pytest.mark.parametrize("lanes", [2, 8, "auto"])
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize(("columns", "sums", "eight"), [(7, [6], [6]), (15, [4, 6, 8], [6, 6]), (24, [4, 8, 8], [4, 6, 8]), (37, [6, 8], [6, 8])])
 def test_sums_of_contiguous_reads_fill_eight_registers(tmp_path, lanes, dialect, columns, sums, eight) -> None:

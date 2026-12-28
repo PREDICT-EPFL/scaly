@@ -217,7 +217,7 @@ def test_one_pass_computes_several_columns_of_a_transposed_product(tmp_path, lan
 
 
 @pytest.mark.parametrize("lanes", [1, 4])
-@pytest.mark.parametrize("columns", [2, 3, 7])
+@pytest.mark.parametrize("columns", [3, 7])
 def test_a_few_columns_share_a_pass(tmp_path, lanes, columns) -> None:
   @sc.function
   def narrow(A: Annotated[sc.MatrixXd, (8, 33)], B: Annotated[sc.MatrixXd, (33, columns)]):

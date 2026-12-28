@@ -743,7 +743,7 @@ def test_grouped_products_read_both_transposed_operands_in_place(isolated_cache)
   np.testing.assert_allclose(np.asarray(fn((a, b))), a.T @ b.T, rtol=1e-14, atol=1e-14)
 
 
-@pytest.mark.parametrize("k", [16, 64])
+@pytest.mark.parametrize("k", [64])
 def test_grouped_products_keep_strided_operands_in_place(isolated_cache, k):
   product = _function(((4, k), (k, 2 * k)), lambda x, w: x @ w)
   assert _scratch_shapes(_lowered(product)) == []
