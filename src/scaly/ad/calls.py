@@ -893,24 +893,22 @@ def _loop_vjp(
       if i >= nc
     }
     body_outputs = (*carries, *(i for i in selected if nc <= i < len(callee.results)))
-    # Seed broadcasts with the running cotangent so the reverse sweep can add each contribution directly.
-    initial = (
-      {callee.inputs[skip + i]: sums[i] for i in params} if len(body_outputs) == 1 and (callee.rules is None or callee.rules.bwd is None) else {}
-    )
-    terms = []
-    for i in body_outputs:
-      seed = lams[i] if i < nc else seeds[i]
-      if initial:
-        terms.append(pullback((*initial, callee.results[i]), tuple(callee.inputs[j] for j in active), (*initial.values(), seed)))
-      else:
-        terms.append(body_cotangents(callee, i, active, seed, pullback))
-    grads = {i: _sum_exprs(term[j] for term in terms) if terms else zeros_like(callee.inputs[i]) for j, i in enumerate(active)}
+    body_seeds = tuple(lams[i] if i < nc else seeds[i] for i in body_outputs)
+    formals = tuple(callee.inputs[i] for i in active)
+    if callee.rules is None or callee.rules.bwd is None:
+      # Broadcasts start from their running cotangents, so one sweep over every result adds each contribution directly.
+      outs = (*(callee.inputs[skip + i] for i in params), *(callee.results[i] for i in body_outputs))
+      grads = dict(zip(active, pullback(outs, formals, (*sums.values(), *body_seeds)), strict=True))
+    else:
+      terms = [body_cotangents(callee, i, active, seed, pullback) for i, seed in zip(body_outputs, body_seeds, strict=True)]
+      grads = {i: _sum_exprs(term[j] for term in terms) if terms else zeros_like(callee.inputs[i]) for j, i in enumerate(active)}
+      for i in params:
+        grads[skip + i] = sums[i] + grads[skip + i]
     for i in carries:
       trajectory = len(callee.results) + 1 + i
       if trajectory in seeds:
         grads[i] = grads[i] + seeds[trajectory]
-    param_grads = (grads[skip + i] if initial else sums[i] + grads[skip + i] for i in params)
-    outputs = (*[grads[i] for i in carries], *param_grads, *[grads[skip + i] for i in sliced])
+    outputs = (*[grads[i] for i in carries], *[grads[skip + i] for i in (*params, *sliced)])
     used = set(topo(outputs))
     history = tuple(carry for carry in callee.inputs[:nc] if carry in used)
     inputs = (*lams.values(), *sums.values(), *callee.inputs[nc:skip], *history, *callee.inputs[skip:], *seeds.values())

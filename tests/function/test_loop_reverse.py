@@ -75,6 +75,42 @@ def test_indexed_loop_reverse_work_grows_linearly(loop):
   assert 0 < large <= 7 * small
 
 
+@pytest.mark.parametrize("case", ["cost_carry", "stacked_cost", "reverse_over_reverse"])
+def test_reverse_through_several_step_results_is_linear_and_matches_unrolled(case):
+  def derivative(n, rolled):
+    u, p = sc.sym("u", n), sc.sym("p", ())
+
+    def stage(x, v, p):
+      return 0.9 * x + (p * v + 0.1 * x).sin(), x**2 + 0.1 * p * v**2
+
+    def carry_cost(x, cost, k, u, p):
+      x, stage_cost = stage(x, sc.gather(u, k), p)
+      return x, cost + stage_cost
+
+    def stack_cost(x, k, u, p):
+      return stage(x, sc.gather(u, k), p)
+
+    x, cost = sc.const(0.5), sc.const(0.0)
+    if not rolled:
+      for k in range(n):
+        x, cost = carry_cost(x, cost, sc.const(np.int64(k)), u, p)
+    elif case == "stacked_cost":
+      x, (costs,) = sc.scan(stack_cost, x, (sc.broadcast(u), sc.broadcast(p)), length=n, index=True)
+      cost = costs.sum()
+    else:
+      (x, cost), _ = sc.scan(carry_cost, (x, cost), (sc.broadcast(u), sc.broadcast(p)), length=n, index=True)
+    grads = sc.vjp((cost + x**2,), (u, p), (sc.const(1.0),))
+    if case == "reverse_over_reverse":
+      grads = sc.vjp((sc.dot(grads[0], sc.const(np.linspace(-1.0, 1.0, n))),), (u, p), (sc.const(1.0),))
+    return ConcreteFunction._from_exprs("several_results", [u, p], grads, ["u", "p"], ["du", "dp"])
+
+  point = [np.linspace(-1.0, 0.8, 9), 0.7]
+  for got, want in zip(derivative(9, True)(*point), derivative(9, False)(*point), strict=True):
+    np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-13)
+  small, large = (sum(executed(render_c_module(derivative(n, True), frame_budget=0, vector_width=1).program).values()) for n in (128, 512))
+  assert 0 < large <= 5 * small
+
+
 @pytest.mark.parametrize("multiple", [False, True])
 @pytest.mark.parametrize("steps", [0, 7])
 def test_indexed_while_derivatives_match_unrolled(multiple, steps):
