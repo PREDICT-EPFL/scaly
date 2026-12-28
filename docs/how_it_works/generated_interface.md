@@ -38,8 +38,9 @@ print(render_c_module(rollout, vector_width=1).source)
 ```
 
 `vector_width=1` turns off vectorization so the listing stays short. This is
-the part of the printed `rollout.c` that evaluates the function, without the
-overlap checks that the two entries make in a build without `-DNDEBUG`:
+the part of the printed `rollout.c` that evaluates the function. It leaves out
+the overlap checks that both entries make unless the file is compiled with
+`-DNDEBUG`:
 
 ```c
 static inline void terminal_raw(const double* __restrict z, double* __restrict cost) {

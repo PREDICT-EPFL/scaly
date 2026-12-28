@@ -143,8 +143,8 @@ are no interpolation tables, and no `expm1` or `log1p`.
 A symbolic call to a `Function` adds one `call` node, and `sc.vmap` adds one
 `loop` node without carries or a condition, whatever the size of the callee.
 Here a stage model like the one in
-[Getting started](../guide/getting_started.md) is mapped over ten stages and
-the last state also goes through a terminal cost:
+[Getting started](../guide/getting_started.md) is mapped over ten stages.
+The function returns all the next states and a terminal cost of the last one:
 
 ```python
 from typing import Annotated

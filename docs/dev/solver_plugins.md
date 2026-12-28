@@ -41,7 +41,7 @@ uses the library and header paths when it builds the generated code.
 | `kind` | `"qp"` or `"nlp"`, the descriptor family the solver accepts |
 | `protocol_version` | the `SOLVER_PLUGIN_PROTOCOL_VERSION` the plugin was written against (validated at load; mismatch is a hard error) |
 | `lib_stem` | shared-library stem: the file is `lib<stem>.dylib` / `lib<stem>.so` |
-| `link_flags` | linker flags, e.g. `("-lmysolver",)`. An entry that does not start with `-l` is passed to the compiler of the solver's wrapper |
+| `link_flags` | linker flags, e.g. `("-lmysolver",)`. Any entry that does not start with `-l` is used as a compile flag for the solver's wrapper |
 | `header` | C header path relative to `include_dir()`, e.g. `"mysolver/api.h"`; core emits `#include "<header>"` in the translation unit of the solver's wrapper |
 | `lib_dir()` / `include_dir()` | vendored library / header directories; they join the JIT's `-L`/`-I`/rpath search path |
 | `prepare_options(options)` | validate option names and types, supply defaults, and return `(compile_options, runtime_options)` dicts |
@@ -113,9 +113,9 @@ wrapper is non-reentrant by contract (see [the generated interface](../how_it_wo
 ### Oracle calling convention
 
 Each descriptor `Function` has a bridge entry named by `ctx.raw_symbol_of(fn)`,
-with signature `static void <symbol>(const double* <in0>, ..., double* <out0>, ..., <workspace pointers>)`,
-with inputs and outputs in the Function's declared order, then the pointers that
-`ctx.oracle_workspace` returns for it. External oracles retain
+with signature `static void <symbol>(const double* <in0>, ..., double* <out0>, ..., <workspace pointers>)`.
+Its inputs and outputs follow the Function's declared order, and the workspace pointers are
+those that `ctx.oracle_workspace(fn)` names. External oracles retain
 their declared flat-buffer interface ending in `double* w`.
 
 ### Statistics

@@ -48,7 +48,9 @@ uv add "scaly[solvers]==0.2.0a1"
 pip install "scaly[solvers]==0.2.0a1"
 ```
 
-The extras then select solver plugins compatible with that version.
+The extras then select solver plugins compatible with that version. With uv
+older than 0.12, add `--prerelease=allow` to the command, because those versions
+do not accept pre-releases of the plugins otherwise.
 
 ## Compiler selection
 

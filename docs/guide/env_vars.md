@@ -132,8 +132,8 @@ following settings select custom builds or help diagnose library discovery:
 
 The include and library overrides add locations before the plugin's locations.
 A custom library still needs matching headers and its own native dependencies.
-An exact library path alone does not supply those headers. `scaly_toolchain`
-checks that exact file, and generated code links the library of the usual name
-from the same directory.
+An exact library path alone does not supply those headers. Keep the library's
+usual file name, because generated code links it by that name from the file's
+directory.
 `uv run scaly_toolchain` shows the resolved locations and whether the libraries
 can be loaded.

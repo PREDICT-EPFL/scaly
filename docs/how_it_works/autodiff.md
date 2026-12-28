@@ -285,11 +285,11 @@ constants inside its body, where the multiplications by zero and one fold away. 
 gather puts the four values each stage returns into row-major pattern order.
 The `pack` gives the resulting 8 by 8 sparse matrix its stored pattern.
 
-This path applies when each mapped input is the differentiation variable
-itself, fixed slices of it, as in the
-[multiple-shooting example](../guide/getting_started.md#bonus-repeated-stages-with-vmap),
-or does not depend on it. Each mapped input that reads the variable is then
-colored on its own stage pattern. When a mapped input is computed from the
+This path applies when each mapped input either consists of fixed slices of the
+differentiation variable or does not depend on it. The
+[multiple-shooting example](../guide/getting_started.md#bonus-repeated-stages-with-vmap)
+is such a case. Scaly then colors one stage pattern for each input that reads
+the variable. When a mapped input is computed from the
 variable, Scaly colors the global pattern instead. The derivative is still one mapped
 call of a stage derivative with constant seeds, and the number of directions
 is the one the global coloring needs.

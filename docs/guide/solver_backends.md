@@ -283,9 +283,10 @@ the same way as `piqpc.dll`.
 
 The `scaly-fatrop` wheel's `lib/` directory holds `fatrop.dll` and its import
 library, which `-lfatrop` links. The DLL depends only on system libraries.
-Code that includes Fatrop's headers must be compiled with
-`-DFATROP_SYMBOL_EXPORT=__declspec(dllimport)`. An exported solver's build
-manifest lists this flag for its wrapper source. An exported executable finds
+The wrapper source of an exported solver includes Fatrop's headers and must be
+compiled with `-DFATROP_SYMBOL_EXPORT=__declspec(dllimport)`. The export's
+[build manifest](codegen.md#solver-export-and-deployment-dependencies) lists
+this flag under `compile_flags`. An exported executable finds
 `fatrop.dll` the same way as `piqpc.dll`.
 
 An exported solver still depends on these native libraries. The

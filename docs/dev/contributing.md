@@ -65,9 +65,9 @@ The Monday nightly uses the same forcing value. Releases use the ordinary lookup
 native libraries remain byte-identical until the recipe changes.
 
 In the three vendoring plugins (`scaly-piqp`, `scaly-ipopt`, `scaly-fatrop`), a new vendored
-dependency needs an entry in `src/scaly_*/build_config.json`, which pins its version, and a row
-where that plugin's `native_build.py` writes `THIRD_PARTY_NOTICES.md`, which copies its license
-texts into the wheel. A test in each of those plugins fails when a pinned dependency has no
+dependency needs an entry in `src/scaly_*/build_config.json`, which pins its version, and an entry
+in the part of that plugin's `native_build.py` that writes `THIRD_PARTY_NOTICES.md` and copies
+the license texts into the wheel. A test in each of those plugins fails when a pinned dependency has no
 license directory: `test_*_notices.py` for PIQP and IPOPT, and `test_fatrop_build.py` for Fatrop.
 
 ## Run the checks

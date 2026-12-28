@@ -239,7 +239,7 @@ their values:
 | `A * B` | The intersection. With a dense operand, the pattern of the sparse one |
 | `A / B`, `A // B`, `A % B` with a dense `B` | The pattern of `A` |
 | Slicing, transposition, reshaping, `sc.stack`, `sc.concat` | The stored entries, moved. Matrices stacked along a batch axis share the union of their patterns. A result with fewer than two axes is dense |
-| `sc.gather`, and `sc.scatter` adding into zeros, with constant indices and the default `mode` | The stored entries, moved. With run-time indices, another `mode` or another base, the result is dense |
+| `sc.gather`, and `sc.scatter` adding into zeros, with constant indices and the default `mode` | The stored entries, moved. A result with fewer than two axes is dense, and so is one with run-time indices, another `mode` or another base |
 | `sc.where(condition, A, B)` | The union of the branches' patterns. A dense branch, including a scalar, stores every entry |
 | `A @ B` | See [products](#products) |
 | `A.sum(axis)`, `A.mean(axis)`, `A.max(axis)`, `A.min(axis)` | Over batch axes, the pattern of `A`. Over a matrix axis, the entries the reduction reaches. A result with fewer than two axes, such as `A.sum()`, is dense |
@@ -317,8 +317,9 @@ depends on the other operand:
 | Dense matrix times sparse `B` | Sparse, storing every row of each column where `B` stores an entry |
 | Sparse times sparse | Sparse, with the Boolean product of the two patterns |
 
-Stacks of matrices multiply over their leading axes, as in NumPy. These rules
-then apply to the last two axes, and the stack shares one pattern.
+Stacks of matrices are multiplied pair by pair, and their leading axes broadcast
+as in NumPy. The table then describes each matrix of the result, and they all
+share one pattern.
 
 The Boolean product stores entry \((i, j)\) of \(AB\) whenever some \(k\) has
 both \(A_{ik}\) and \(B_{kj}\) stored, even if the products cancel numerically.
