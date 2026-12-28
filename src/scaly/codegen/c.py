@@ -24,6 +24,7 @@ from .casadi import casadi_defines, render_casadi_queries
 from ..ad.rules import ELEMENTWISE
 from ..function.concrete import ConcreteFunction
 from ..passes.range import LoweringError, main_proc
+from ..passes.range.schedule import GROUP_REGISTERS
 from ..passes.arith import SIGNED_WRAP_OPS
 from ..ir import program as p
 from ..ir.expr import OP_INFO
@@ -1064,6 +1065,9 @@ def _emit_vector_body(
         rng = stmt.args[0]
         name = c_ident(rng.attrs["name"])
         start, stop, step = (_emit_scalar(n, {}, index=True) for n in rng.args)
+        if sum(s.op == ProgramOp.ASSIGN and s.dtype.is_floating and not s.attrs.get("declare") for s in stmt.args[1:]) >= GROUP_REGISTERS:
+          # A full group already keeps the core busy. Clang would still unroll it, run out of registers and pass a sum through memory.
+          lines.extend(["#ifdef __clang__", "#pragma clang loop unroll(disable)", "#endif"])
         lines.append(f"  for (long long {name} = {start}; {name} < {stop}; {name} += {step}) {{")
         first = len(lines)
         emit(list(stmt.args[1:]))
