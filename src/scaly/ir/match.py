@@ -144,71 +144,93 @@ def rewrite[Node: _HasOpArgs](
   because their lowering hints depend on traversal provenance. A node other than the root that is a
   ``leaf`` stays as it is, with everything below it.
   """
-  if memo is not None and isinstance(root, Expr):
-    raise ValueError("caller memoization is only supported for Program nodes")
-  if memo is not None and root in memo:
+  if memo is not None and not isinstance(root, Expr) and root in memo:
     return memo[root]
+  return _rewrite_many((root,), patterns, rebuild=rebuild, fixpoint=fixpoint, revisit=revisit, max_steps=max_steps, memo=memo, leaf=leaf)[0]
+
+
+def _rewrite_many[Node: _HasOpArgs](
+  roots: tuple[Node, ...],
+  patterns: Iterable[Pattern[Node]] | PatternMatcher[Node],
+  *,
+  rebuild: Callable[[Node, tuple[Node, ...]], Node] | None = None,
+  fixpoint: bool = True,
+  revisit: bool = False,
+  max_steps: int = 1_000_000,
+  memo: dict[Node, Node] | None = None,
+  leaf: Callable[[Node], bool] | None = None,
+) -> tuple[Node, ...]:
+  """Rewrite all roots with shared state, bounding the new replacements made for each root."""
+  if memo is not None and roots and isinstance(roots[0], Expr):
+    raise ValueError("caller memoization is only supported for Program nodes")
   matcher = patterns if isinstance(patterns, PatternMatcher) else PatternMatcher(patterns)
   rebuild = rebuild or cast(Callable[[Node, tuple[Node, ...]], Node], rebuild_expr)
   done: dict[Node, Node] = {}
   lowerings: dict[Node, Lowering] = {}
   forward: dict[Node, Node] = {}
   steps = 0
-  stack: list[tuple[Node, bool]] = [(root, False)]
-  while stack:
-    node, ready = stack.pop()
-    if node in done:
-      continue
-    if memo is not None and node in memo:
-      done[node] = memo[node]
-      continue
-    if leaf is not None and node is not root and leaf(node):
-      done[node] = node
-      continue
-    if not ready:
-      stack.append((node, True))
-      for arg in reversed(node.args):
-        if arg not in done:
-          stack.append((arg, False))
-      continue
-    if (target := forward.pop(node, None)) is not None:
-      if target not in done:
-        raise RuntimeError(f"rewrite replacement at {node.op} contains the node it replaces")
-      done[node] = done[target]
-      if isinstance(node, Expr):
-        lowerings[node] = lowerings[target]
-      if memo is not None:
-        memo[node] = done[node]
-      continue
-    args = tuple(done[a] for a in node.args)
-    cur = node if args == node.args else rebuild(node, args)
-    lowering = _combined_lowering(node.lowering, (lowerings[arg] for arg in node.args)) if isinstance(node, Expr) else "auto"
-    new = matcher.rewrite(cur)
-    while new is not None:
-      steps += 1
-      if steps > max_steps:
-        names = sorted({getattr(p.replacement, "__qualname__", repr(p.replacement)) for p in matcher.candidates(cur.op)})
-        raise RuntimeError(f"rewrite exceeded {max_steps} steps at {cur.op} with patterns {names}")
-      if isinstance(new, Expr):
-        new = cast(Node, _apply_lowering(new, lowering, preserve_identity=new in lowerings))
-      if revisit:
-        forward[node] = new
-        stack.extend(((node, True), (new, False)))
-        break
-      cur = new
-      new = matcher.rewrite(cur) if fixpoint else None
-    else:
-      done[node] = cur
-      if isinstance(node, Expr):
-        lowerings[node] = lowering
-        lowerings[cur] = lowering
-      if memo is not None:
-        memo[node] = cur
+  single = len(roots) == 1
+  for root in roots:
+    limit = steps + max_steps
+    stack = [(root, False)]
+    while stack:
+      node, ready = stack.pop()
+      if node in done:
+        continue
+      if memo is not None and node in memo:
+        done[node] = memo[node]
+        continue
+      if leaf is not None and node not in roots and leaf(node):
+        done[node] = node
+        continue
+      if not ready:
+        stack.append((node, True))
+        for arg in reversed(node.args):
+          if arg not in done:
+            stack.append((arg, False))
+        continue
+      if (target := forward.pop(node, None)) is not None:
+        if target not in done:
+          raise RuntimeError(f"rewrite replacement at {node.op} contains the node it replaces")
+        done[node] = done[target]
+        if isinstance(node, Expr):
+          lowerings[node] = lowerings[target]
+        if memo is not None:
+          memo[node] = done[node]
+        continue
+      args = tuple(done[a] for a in node.args)
+      cur = node if args == node.args else rebuild(node, args)
+      lowering = _combined_lowering(node.lowering, (lowerings[arg] for arg in node.args)) if isinstance(node, Expr) else "auto"
+      new = matcher.rewrite(cur)
+      while new is not None:
+        steps += 1
+        if steps > limit:
+          names = sorted({getattr(p.replacement, "__qualname__", repr(p.replacement)) for p in matcher.candidates(cur.op)})
+          raise RuntimeError(f"rewrite exceeded {max_steps} steps at {cur.op} with patterns {names}")
+        if isinstance(new, Expr) and lowering != "auto" and new.lowering != lowering:
+          # Batched simplification rules reuse a child or grandchild, or build a new
+          # expression that may intern with an unrelated output.
+          reused = new in lowerings if single else new in cur.args or any(new in arg.args for arg in cur.args)
+          new = cast(Node, _apply_lowering(new, lowering, preserve_identity=reused))
+        if revisit:
+          forward[node] = new
+          stack.extend(((node, True), (new, False)))
+          break
+        cur = new
+        new = matcher.rewrite(cur) if fixpoint else None
+      else:
+        done[node] = cur
+        if isinstance(node, Expr):
+          lowerings[node] = lowering
+          if cur is not node:
+            lowerings.setdefault(cur, lowering)
+        if memo is not None:
+          memo[node] = cur
   if isinstance(matcher, _CountingMatcher):
     matcher.visits += len(done)
     matcher.rewrites += steps
     matcher.seen.update(done)
-  return done[root]
+  return tuple(done[root] for root in roots)
 
 
 def _replace_args(expr: Expr, replacements: dict[int, Expr]) -> Expr:

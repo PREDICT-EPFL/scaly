@@ -203,6 +203,47 @@ def test_normalization_keeps_constant_and_conflicting_function_hints() -> None:
   assert main_proc(lower_function(fn)).attrs["lowering"] == "block"
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_normalization_keeps_replacement_hints_local_to_each_result(reverse: bool) -> None:
+  matrix = sc.sym("matrix", (3, 2))
+  x, y = sc.sym("x", 3), sc.sym("y", 3)
+  plain = x @ matrix
+  hinted = (matrix.T @ x).opaque()
+  distinct = (matrix.T @ y).scalar()
+  cancelled = (-(-plain)).scalar()
+  outputs = [plain, hinted, distinct, cancelled]
+  names = ["plain", "hinted", "distinct", "cancelled"]
+  fn = ConcreteFunction._from_exprs(
+    "local_hints", [matrix, x, y], outputs[::-1] if reverse else outputs, ["matrix", "x", "y"], names[::-1] if reverse else names
+  )
+  observed: list[ConcreteFunction] = []
+
+  lower_function(fn, observe_expr=lambda _name, normalized: observed.append(normalized))
+
+  normalized = observed[0].output_map()
+  assert normalized["plain"] is plain
+  assert normalized["hinted"] is plain.opaque()
+  assert normalized["distinct"] is (y @ matrix).scalar()
+  assert normalized["cancelled"].lowering == "scalar"
+  assert normalized["cancelled"].args == (plain,)
+  a = np.arange(6.0).reshape(3, 2)
+  u, v = np.array([1.0, 2.0, 3.0]), np.array([-1.0, 1.0, 2.0])
+  expected = [u @ a, u @ a, v @ a, u @ a]
+  np.testing.assert_array_equal(fn(a, u, v), expected[::-1] if reverse else expected)
+
+
+def test_normalization_keeps_distinct_signed_zeros_and_nan_payloads() -> None:
+  bits = np.array([0, 0x8000000000000000, 0x7FF8000000000001, 0x7FF8000000000002], dtype=np.uint64)
+  shared = sc.const(bits.view(np.float64))
+  fn = ConcreteFunction._from_exprs("constant_bits", [], [shared[i] for i in range(len(bits))], [], ["pos", "neg", "nan1", "nan2"])
+  observed: list[ConcreteFunction] = []
+
+  lower_function(fn, observe_expr=lambda _name, normalized: observed.append(normalized))
+
+  values = np.array([out.value for out in observed[0].outputs], dtype=np.float64)
+  np.testing.assert_array_equal(values.view(np.uint64), bits)
+
+
 @pytest.mark.skipif(not _HAVE_CC, reason="no C compiler available for JIT numeric check")
 def test_automatic_transpose_normalization_preserves_cancellation_order_and_empty_reduction() -> None:
   @sc.function("normalized_cancel")
