@@ -2381,6 +2381,8 @@ tests/ad/test_vmap.py::test_higher_derivative_reads_only_the_selected_helper_res
 tests/ad/test_vmap.py::test_higher_derivative_reads_only_the_selected_helper_result[True-2]
 tests/ad/test_vmap.py::test_joint_mapped_forward_skips_a_seed_outside_the_window
 tests/ad/test_vmap.py::test_joint_mapped_forward_specializes_periodic_seed_components
+tests/ad/test_vmap.py::test_joint_mapped_jacobian_keeps_constant_seeds_inside_the_helper[False]
+tests/ad/test_vmap.py::test_joint_mapped_jacobian_keeps_constant_seeds_inside_the_helper[True]
 tests/ad/test_vmap.py::test_joint_mapped_jacobian_keeps_local_seed_width
 tests/ad/test_vmap.py::test_mapped_windows_and_broadcast_formals_against_numpy[generic-0-0]
 tests/ad/test_vmap.py::test_mapped_windows_and_broadcast_formals_against_numpy[generic-0-1]

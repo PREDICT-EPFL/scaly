@@ -692,6 +692,10 @@ def _periodic_map_helper(
   period, nseed, _ = tiles.shape
   shape = (nseed, *callee.inputs[formal].type.storage_shape)
   phases = [_call_jvp_many_function(callee, outputs, (formal,), nseed, (tile.reshape(shape),), pushforward=pushforward) for tile in tiles]
+  if period == 1:
+    fn, indices, _, active = phases[0]
+    if len(active) == nseed:
+      return fn, [map_window(expr, i) for i in indices]
   key = HelperKey.of(callee, "forward", outputs, (formal,), nseed=nseed, members=tuple(fn for fn, _, _, _ in phases), conditional=True)
   cache = callee._memo.helpers
   if key not in cache:
@@ -844,7 +848,8 @@ def _vmap_jvp_outputs(
         tangent, nseed, expr.args[formal].size, expr.attrs["starts"][formal], expr.attrs["strides"][formal], inp.type.storage_size, length
       )
       if periodic is not None:
-        tiles, _ = periodic
+        tiles, period = periodic
+        tiles = tiles[:period]
         nonzero = tiles != 0
         if np.any(nonzero.any(axis=2) & ~nonzero.all(axis=2)):
           fn, specs = _periodic_map_helper(expr, indices, formal, tiles, pushforward)

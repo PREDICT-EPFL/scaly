@@ -112,6 +112,7 @@ def test_joint_mapped_forward_specializes_periodic_seed_components() -> None:
   primal = as_concrete(ruled)
   helpers = [node for node in as_concrete(derivative).nodes if is_map(node) and node.attrs["callee"] is not primal]
   assert len({invocation_key(node) for node in helpers}) == 1
+  assert all(len(node.attrs["branches"]) <= 2 for node in helpers[0].attrs["callee"].nodes if node.op == sc.ExprOp.COND)
 
 
 def _extern_identity():
@@ -182,6 +183,31 @@ def test_joint_mapped_jacobian_keeps_local_seed_width() -> None:
   helpers = [node for node in as_concrete(jac).nodes if is_map(node) and node.attrs["callee"] is not as_concrete(pair)]
   assert len({invocation_key(node) for node in helpers}) == 1
   assert max(node.size for node in helpers) <= length
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_joint_mapped_jacobian_keeps_constant_seeds_inside_the_helper(sparse: bool) -> None:
+  @sc.function
+  def pair(x: sc.Vector2d):
+    return x.sin().block(), (x.cos() * x).sum().block()
+
+  @sc.function
+  def rows(xs: Annotated[sc.MatrixXd, (5, 2)]):
+    a, b = sc.vmap(pair, 5)(xs)
+    return a.sum(axis=1) + b
+
+  jac = sc.sparse_jacobian(rows) if sparse else sc.jacobian(rows)
+  xs = np.linspace(-0.9, 0.8, 10).reshape(5, 2)
+  expected = np.zeros((5, 10))
+  for i, x in enumerate(xs):
+    expected[i, 2 * i : 2 * i + 2] = 2 * np.cos(x) - x * np.sin(x)
+  actual = jac(xs)
+  np.testing.assert_allclose(actual if isinstance(actual, np.ndarray) else actual.toarray(), expected)
+
+  primal = as_concrete(pair)
+  helpers = [node for node in as_concrete(jac).nodes if is_map(node) and node.attrs["callee"] is not primal]
+  assert len({invocation_key(node) for node in helpers}) == 1
+  assert all(node.attrs["callee"].input_names == primal.input_names for node in helpers)
 
 
 def test_grad_factory_over_vmap_matches_unrolled_and_finite_difference() -> None:
