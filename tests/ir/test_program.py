@@ -229,15 +229,15 @@ def test_a_rebuilt_node_shares_its_tuple_attributes(cls, op, monkeypatch) -> Non
   def node(name: str, values) -> ProgramNode | RangeNode:
     return cls(op, (), {"name": name, "values": values}, dtype=dtypes.int64)
 
-  first = node("a", [1, 2])
+  first = node("a", [True, 2])
   keyed = []
   with monkeypatch.context() as patch:
     patch.setattr(p, "_attr_key", lambda v: keyed.append(v) or v)
     rebuilt = node("b", first.attrs["values"])
 
   assert rebuilt.attrs["values"] is first.attrs["values"] and keyed == ["b"]  # its entries are not walked again
-  assert node("b", (1, 2)) is rebuilt
-  assert node("b", (True, 2)) is not rebuilt
+  assert node("b", (True, 2)) is rebuilt
+  assert node("b", (1, 2)) is not rebuilt
 
 
 @pytest.mark.parametrize(("first", "second"), [(1, True), (1, 1.0), ((1, 0), (True, False)), ((0.0, 1.0), (-0.0, 1.0))])
