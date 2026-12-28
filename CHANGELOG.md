@@ -9,6 +9,9 @@ left as loops.
 with `sc.CStruct` adds a grouped entry to the exported C header while keeping
 the flat entries available.
 
+`write_module` and `scaly_codegen` can export several functions in one header and source. The
+functions share their C types and procedures.
+
 **Breaking change.** `@sc.function` and `@sc.problem` read their declarations from
 the Python signature. Replace `@sc.function(sc.arg("x", 3), outputs=sc.arg("y", ()))`
 with `@sc.function` and annotate the body as

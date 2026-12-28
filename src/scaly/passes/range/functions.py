@@ -12,7 +12,7 @@ from ...ir.expr import Expr, ExprOp, callees_of, topo
 from ...ir.layout import sparse_layout
 from ...ir.match import Pattern, _CountingMatcher, rewrite
 from ...ir.program import ProgramNode, ProgramOp
-from ...ir.types import DType, dtypes
+from ...ir.types import dtypes
 from ...utils.names import NameScope
 from ..expr import SIMPLIFY_PATTERNS, _cse_many, _simplify_many
 
@@ -125,14 +125,19 @@ def _normalize_function(
 
 
 def _function_names(
-  root: ConcreteFunction, reserved_names: Iterable[str]
-) -> tuple[NameScope, dict[ConcreteFunction | _Extern, str], frozenset[ConcreteFunction]]:
-  """Name reachable functions and find those whose residuals a caller reads."""
+  entries: tuple[ConcreteFunction, ...], reserved_names: Iterable[str]
+) -> tuple[tuple[ConcreteFunction, ...], NameScope, dict[ConcreteFunction | _Extern, str], frozenset[ConcreteFunction]]:
+  """Name reachable functions and find those whose residuals a caller reads.
+
+  A call may need another procedure than the entry, with small loops written out or residuals as results.
+  The first result, the entries to lower, therefore holds a copy of each entry that another one calls.
+  """
 
   names = NameScope(reserved_names)
   symbols: dict[ConcreteFunction | _Extern, str] = {}
   functions: list[ConcreteFunction] = []
   seen: set[ConcreteFunction] = set()
+  called: set[ConcreteFunction | _Extern] = set()
   residuals: set[ConcreteFunction] = set()
   external_symbols: dict[str, _Extern] = {}
 
@@ -157,25 +162,20 @@ def _function_names(
           and len(callee.outputs) <= node.attrs["output"] < len(callee.results)
         ):
           residuals.add(callee)
+        called.add(callee)
         visit(callee)
 
-  visit(root)
-  if workspace_dtype(root) == dtypes.float32 and (needs := next((fn for fn in external_symbols.values() if fn.workspace), None)):
-    raise LoweringError(f"external C function {needs.name!r} needs a double workspace, and {root.name!r} with only float32 leaves has a float one")
-  symbols[root] = names.claim(root.name)
+  for entry in entries:
+    visit(entry)
+  entries = tuple(entry._replace(rules=None) if entry in called else entry for entry in entries)
+  for entry in entries:
+    symbols[entry] = names.claim(entry.name)
+    if len(entries) > 1:
+      names.occupied.add(f"{entry.name}_raw")
   for function in functions:
     if function not in symbols:
       symbols[function] = names.procedure(function.name)
-  return names, symbols, frozenset(residuals)
-
-
-def workspace_dtype(fun: ConcreteFunction) -> DType:
-  """The unit of ``fun``'s entry pointers and workspace: float64 or float32 when every leaf has
-  that dtype, otherwise uint8 for untyped pointers and a byte-addressed workspace."""
-  found = {leaf.type.dtype for leaf in (*fun.inputs, *fun.outputs)}
-  if found <= {dtypes.float64}:
-    return dtypes.float64
-  return dtypes.float32 if found == {dtypes.float32} else dtypes.uint8
+  return entries, names, symbols, frozenset(residuals)
 
 
 def _check_float64_leaves(fun: ConcreteFunction | _Extern, needs: str) -> None:

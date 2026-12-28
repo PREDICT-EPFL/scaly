@@ -214,6 +214,104 @@ and `Annotated[Pair, "initial", sc.CStruct]` passes the struct as `initial`.
 The alias determines the struct type. For example, `current: State` and
 `goal: State` share one type and keep their parameter names in C.
 
+### Several functions in one module
+
+A program often needs more than one function, such as the two steps of a
+filter. Pass them as a list to write one header and one source, and give the
+files a `name`. This Kalman filter passes its estimate from one step to the
+other:
+
+```python
+from pathlib import Path
+from typing import Annotated
+
+import numpy as np
+import scaly as sc
+from scaly.codegen import write_module
+
+type Mean = sc.Vector2d
+type Covariance = sc.Matrix22d
+type Estimate = Annotated[sc.Tup[Mean, Covariance], sc.CStruct]
+
+@sc.function
+def predict(estimate: Estimate, dt: sc.Scalar64) -> Estimate:
+    x, P = estimate
+    A = sc.stack([sc.stack([1.0, dt]), sc.stack([0.0, 1.0])])
+    return sc.tup(A @ x, A @ P @ A.T + 0.01 * np.eye(2))
+
+@sc.function
+def correct(estimate: Estimate, position: sc.Scalar64) -> Estimate:
+    x, P = estimate
+    K = P[:, 0] / (P[0, 0] + 0.1)
+    return sc.tup(x + K * (position - x[0]), P - K[:, None] * P[0])
+
+module = write_module([predict, correct], Path("generated"), name="kalman")
+print(module.header_name, module.source_name)
+# kalman.h kalman.c
+```
+
+Each function keeps the names and the interface it has when exported alone.
+What changes is what the functions share. Buffers of the same shape, data type
+and storage order have one C type, and so do structs with the same name and
+fields. The header calls that type `predict_estimate_t` and
+`correct_estimate_t`, so the result of one function goes into the next without
+a cast or a copy. A procedure that several functions call is defined once.
+
+```c
+#include <stdio.h>
+#include "kalman.h"
+
+int main(void) {
+    predict_estimate_t estimate = {.covariance.data = {1.0, 0.0, 0.0, 1.0}};
+    predict_estimate_t predicted;
+    predict_dt_t dt = {{0.1}};
+    correct_position_t position = {{0.5}};
+    predict_workspace_t predict_workspace;
+    correct_workspace_t correct_workspace;
+
+    predict_grouped(&estimate, &dt, &predicted, &predict_workspace);
+    correct_grouped(&predicted, &position, &estimate, &correct_workspace);
+    printf("%.4f %.4f\n", estimate.mean.data[0], estimate.mean.data[1]);
+    return 0;
+}
+```
+
+```bash
+cc -O2 -Igenerated main.c generated/kalman.c -lm -o kalman_demo
+./kalman_demo
+```
+
+The program prints `0.4554 0.0446`. The command-line equivalent takes one
+target per function:
+
+```bash
+uv run scaly_codegen model:predict model:correct --name kalman -o generated/
+```
+
+Each function has its own workspace type and `<function>_WORKSPACE_BYTES`, the
+same as in a separate export, and `module.workspace_sizes` lists the bytes by
+function. A workspace keeps nothing between calls. Where memory is scarce,
+functions that never run at the same time can share one:
+
+```c
+union {
+    predict_workspace_t predict;
+    correct_workspace_t correct;
+} workspace;
+```
+
+When one exported function calls another and the called one is small, the
+module holds two versions of it: the one a C program calls, and one written out
+for the caller. The caller would contain the second version in a separate
+export too.
+
+Two functions whose names lead to the same C identifier raise `ValueError`. For
+example, `update_cost` with an input `scale` and `update` with an input
+`cost_scale` would both declare `update_cost_scale_t`. A module of several
+functions has only the C interface. `casadi=True`, `lang="cpp"` and functions
+that call a solver plugin are refused and need a module of their own. A C++
+program can include the C header.
+
 ### The pointer entry
 
 The typed entry expects pointers to the structs in the header. To pass
@@ -387,6 +485,7 @@ The main export choices are:
 | `lang="c"`            | `--lang c`           | C header with typed buffer structs, the default             |
 | `lang="cpp"`          | `--lang cpp`         | C++ header with buffer types and a namespace                |
 | `casadi=True`         | `--casadi`           | CasADi entry and metadata queries |
+| `name="kalman"`       | `--name kalman`      | File names, required for [several functions](#several-functions-in-one-module) |
 
 ## C++ buffers
 

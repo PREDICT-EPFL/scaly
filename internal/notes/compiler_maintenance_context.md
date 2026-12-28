@@ -59,7 +59,7 @@ In #707 itself they found a dropped mask after three reviews had passed it.
 
 ## Rendering and recording
 
-`codegen/aot.py` lowers a function once into a render context. `CModule` derives its header,
+`codegen/aot.py` lowers the functions of a module once into a render context. `CModule` derives its header,
 source, workspace size, and link flags from that context. Link flags remain lazy so rendering a
 solver module to text does not itself require the native solver libraries.
 

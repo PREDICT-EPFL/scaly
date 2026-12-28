@@ -12,6 +12,7 @@ import numpy as np
 from .abi import (
   ALIGNAS,
   WORKSPACE_MEMBERS,
+  ModuleTypes,
   abi_status_defines,
   buffer_idents,
   buffer_structs,
@@ -23,13 +24,13 @@ from .abi import (
 from .casadi import casadi_defines, render_casadi_queries
 from ..ad.rules import ELEMENTWISE
 from ..function.concrete import ConcreteFunction
-from ..passes.range import LoweringError, main_proc
+from ..passes.range import LoweringError
 from ..passes.range.schedule import GROUP_REGISTERS
 from ..passes.arith import SIGNED_WRAP_OPS
 from ..ir import program as p
 from ..ir.expr import OP_INFO
 from ..ir.match import Pattern, rewrite
-from ..ir.program import walk_program, ProgramNode, ProgramOp, vector_captures
+from ..ir.program import entry_procs, walk_program, ProgramNode, ProgramOp, vector_captures
 from ..ir.types import DType, dtypes
 from ..passes.program._common import name_scope, buffer_refs, rebuild_program, substitute_var
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT, extern_workspace
@@ -154,17 +155,16 @@ _IN_LANES = [
 
 
 def render_program_c(
-  prog: ProgramNode, fun: ConcreteFunction, *, casadi: bool = False, dialect: CDialect = "gnu", vector_libm: VectorLibm = "none"
+  prog: ProgramNode, *funs: ConcreteFunction, casadi: bool = False, dialect: CDialect = "gnu", vector_libm: VectorLibm = "none"
 ) -> str:
-  """Render ``fun``'s lowered PROGRAM to a standalone translation unit."""
-  proc = main_proc(prog)
-  pc = int(prog.attrs.get("proc_count", 1))
-  callees = list(prog.args[: pc - 1])
+  """Render the lowered PROGRAM of ``funs`` to a standalone translation unit. The kernel of an entry among several is
+  named like any procedure, since the others may call it."""
+  entries = dict(zip(entry_procs(prog), funs, strict=True))
   adapters, staging = casadi_extern_adapters(prog) if casadi else ([], 0)
   lines: list[str] = [
     *_includes(("#include <stdlib.h>",) if staging else (), dialect="c" if casadi else dialect, prog=prog, vector_libm=vector_libm),
     "",
-    *entry_types(fun, proc, casadi=casadi),
+    *entry_types(prog, *funs, casadi=casadi),
     *abi_status_defines(),
     "",
     *(casadi_defines() + [""] if casadi else []),
@@ -176,17 +176,19 @@ def render_program_c(
   lines += extern_declarations(prog)
   lines += adapters
   reserved_names = _c_reserved_names(prog)
-  for callee in callees:
-    lines += _render_raw_callee(
-      callee, dialect=dialect, vector_libm=vector_libm, reserved_names=reserved_names, byte_workspace=casadi, staging=bool(staging)
-    )
+  for proc in prog.args:
+    fun = entries.get(proc)
+    if fun is None:
+      lines += _render_raw_callee(
+        proc, dialect=dialect, vector_libm=vector_libm, reserved_names=reserved_names, byte_workspace=casadi, staging=bool(staging)
+      )
+    else:
+      kernel = f"{c_ident(fun.name)}_raw" if len(funs) > 1 else None
+      lines += _render_entry(proc, fun, casadi=casadi, dialect=dialect, vector_libm=vector_libm, external_staging=staging, kernel=kernel)
+      lines.append("")
+      lines += render_casadi_queries(fun, int(proc.attrs.get("sz_w", 0))) if casadi else render_typed_entry(fun, proc, kernel=kernel)
     lines.append("")
-  lines += _render_entry(proc, fun, casadi=casadi, dialect=dialect, vector_libm=vector_libm, external_staging=staging)
-  if casadi:
-    lines += ["", *render_casadi_queries(fun, int(proc.attrs.get("sz_w", 0)))]
-  else:
-    lines += ["", *render_typed_entry(fun, proc)]
-  lines += ["", "#ifdef __cplusplus", "}", "#endif"]
+  lines += ["#ifdef __cplusplus", "}", "#endif"]
   return "\n".join(lines).rstrip() + "\n"
 
 
@@ -260,14 +262,14 @@ def _staging_allocation(size: int) -> list[str]:
   ]
 
 
-def entry_types(fun: ConcreteFunction, proc: ProgramNode, *, casadi: bool) -> list[str]:
-  layout = proc.attrs.get("workspace_layout", ())
-  checks = _entry_buffer_checks(fun, int(proc.attrs.get("sz_w", 0)))
+def entry_types(prog: ProgramNode, *funs: ConcreteFunction, casadi: bool) -> list[str]:
+  types = ModuleTypes(several=len(funs) > 1)
+  entries = list(zip(funs, entry_procs(prog), strict=True))
   return [
     "#include <stdbool.h>",
-    *(_BUFFER_CHECK_HELPER if checks else []),
+    *(_BUFFER_CHECK_HELPER if any(_entry_buffer_checks(fun, int(proc.attrs.get("sz_w", 0))) for fun, proc in entries) else []),
     *ALIGNAS,
-    *buffer_structs(fun, layout),
+    *(line for fun, proc in entries for line in buffer_structs(fun, proc.attrs.get("workspace_layout", ()), types)),
     *(_byte_accessors() if casadi else []),
     "",
   ]
@@ -300,7 +302,7 @@ def _native_workspace_args(proc: ProgramNode) -> list[str]:
   return [f"({dtype.c_type}*)w->{WORKSPACE_MEMBERS[dtype]}" for dtype, _ in proc.attrs.get("workspace_layout", ())]
 
 
-def render_typed_entry(fun: ConcreteFunction, proc: ProgramNode, *, entry_setup: Sequence[str] = ()) -> list[str]:
+def render_typed_entry(fun: ConcreteFunction, proc: ProgramNode, *, entry_setup: Sequence[str] = (), kernel: str | None = None) -> list[str]:
   symbol = c_ident(fun.name)
   inputs, outputs = buffer_idents(fun)
   ins, outs, _ = wrapper_param_idents(fun, inputs, outputs, type_prefix=f"{symbol}_")
@@ -314,7 +316,7 @@ def render_typed_entry(fun: ConcreteFunction, proc: ProgramNode, *, entry_setup:
     *([] if workspace else ["  (void)w;"]),
     *_entry_buffer_checks(fun, int(proc.attrs.get("sz_w", 0)), typed=(ins, outs)),
     *entry_setup,
-    f"  SCALY_KERNEL_{symbol}({', '.join([*params, *workspace])});",
+    f"  {kernel or f'SCALY_KERNEL_{symbol}'}({', '.join([*params, *workspace])});",
     "}",
   ]
 
@@ -347,6 +349,7 @@ def _render_entry(
   options_count: int = 0,
   entry_setup: Sequence[str] = (),
   external_staging: int = 0,
+  kernel: str | None = None,
 ) -> list[str]:
   """Emit the root kernel and its pointer-array entry, or emit the CasADi byte kernel."""
   param_count = int(proc.attrs["param_count"])
@@ -360,12 +363,13 @@ def _render_entry(
       *(f"({expr.type.dtype.c_type}*)res[{i}]" for i, expr in enumerate(fun.outputs)),
       *_native_workspace_args(proc),
     ]
+    kernel = kernel or f"SCALY_KERNEL_{symbol}"
     return [
-      *_render_raw_callee(proc, dialect=dialect, vector_libm=vector_libm, name=f"SCALY_KERNEL_{symbol}"),
+      *_render_raw_callee(proc, dialect=dialect, vector_libm=vector_libm, name=kernel),
       "",
       *prologue,
       *entry_setup,
-      f"  SCALY_KERNEL_{symbol}({', '.join(params)});",
+      f"  {kernel}({', '.join(params)});",
       "  return SCALY_SUCCESS;",
       "}",
     ]

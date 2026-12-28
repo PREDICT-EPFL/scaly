@@ -130,6 +130,13 @@ Every module has a main C source and one header. The source contains, in order:
 4. One `static inline void <callee>_raw(...)` per retained callee, followed by the root kernel.
 5. The pointer-array entry and the typed entry.
 
+A module of [several functions](../guide/codegen.md#several-functions-in-one-module)
+has the entries of item 5 for each of them, and names every kernel `<name>_raw`.
+They are lowered as one program with several entry points, so a procedure they
+share appears once. An exported function that another one calls is lowered twice,
+as an entry and as a callee, since only small callees are written out as scalar
+code. When both give the same code, one is kept.
+
 Distinct functions may share a Python name. Scaly gives their internal C
 procedures distinct names and keeps each call attached to its own function.
 The exported entry keeps its C identifier, so a clash with a reserved name

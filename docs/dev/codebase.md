@@ -83,13 +83,13 @@ src/scaly/
     sparse.py            sparse_jacobian, sparse_hessian: AD driven by a structural pattern
 
   codegen/
-    abi.py               the pointer ABI: signature, status codes, mangling
+    abi.py               the pointer ABI: signature, status codes, mangling, the C types a module shares
     c.py                 ProgramNode -> GNU vector C or scalar C99 loops; no lowering policy of its own
     cpp.py               the C++ header: the Buffer template and a namespace per function
     casadi.py            the CasADi 3.8 layer: query functions, CSC encoding, layout checks
     __main__.py          compatibility shim for `python -m scaly.codegen`
     solver.py            solver extern libraries and their options/statistics interface
-    aot.py               one lowering -> CModule, the C header, the file-writing driver, the CLI
+    aot.py               one lowering of one or several Functions -> CModule, the C header, the file-writing driver, the CLI
     jit.py               CModule -> compile, cache, dlopen, ctypes dispatch; the index that skips rendering on a hit
     toolchain.py         CPU build recipes, native feature detection, compiler discovery, cache root
     external.py          external-library fingerprints, object compilation and build-manifest export

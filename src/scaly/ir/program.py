@@ -457,6 +457,14 @@ def program(procs: Sequence[ProgramNode]) -> ProgramNode:
   return ProgramNode(ProgramOp.PROGRAM, tuple(procs), attrs={"proc_count": len(procs)}, dtype=dtypes.float64)
 
 
+def entry_procs(prog: ProgramNode) -> tuple[ProgramNode, ...]:
+  """The procedures that C callers enter: those named by the ``entries`` of a program with several, otherwise the last."""
+  if "entries" not in prog.attrs:
+    return prog.args[-1:]
+  table = {proc.attrs["name"]: proc for proc in prog.args}
+  return tuple(table[name] for name in prog.attrs["entries"])
+
+
 # Binary scalar helpers — used by the lowerer (Phase 5+) and by tests.
 
 

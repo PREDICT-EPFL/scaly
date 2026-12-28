@@ -361,7 +361,7 @@ Lowering `stages` from the [expression example](#calls-and-mapped-calls) turns
 the mapped `loop` into a program loop and keeps the `call`:
 
 ```
-prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@terminal, "terminal"]], workspace_dtype=float64} {
+prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@terminal, "terminal"]]} {
   prog.proc @terminal(%z: memref<2xfloat64>, %cost: memref<1xfloat64>) {device=host, disjoint=[0, 1], frame_bytes=4096, input_count=1, lowering="auto", scalarized=True, sz_w=0, workspace_layout=[]} {
     %v0 = prog.assign prog.load %z[0] : float64 {declare=True}
     %v1 = prog.assign prog.load %z[1] : float64 {declare=True}

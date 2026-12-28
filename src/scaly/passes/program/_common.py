@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from ...ir.match import Pattern, rewrite
-from ...ir.program import ProgramNode, ProgramOp, walk_program
+from ...ir.program import ProgramNode, ProgramOp, entry_procs, walk_program
 from ...utils.names import c_ident, NameScope
 
 type Rebuild = Callable[[ProgramNode, tuple[ProgramNode, ...]], ProgramNode]
@@ -127,14 +127,13 @@ def name_scope(prog: ProgramNode) -> NameScope:
 
 
 def prune_procedures(prog: ProgramNode) -> ProgramNode:
-  """Keep the procedures reachable from the entry procedure, and the constant tables they read."""
+  """Keep the procedures reachable from the entry procedures, and the constant tables they read."""
   procs = prog.args
   if not procs:
     return prog
   table = {proc.attrs["name"]: proc for proc in procs}
-  roots = {procs[-1].attrs["name"]}
   reachable: set[str] = set()
-  pending = list(roots)
+  pending = [proc.attrs["name"] for proc in entry_procs(prog)]
   while pending:
     name = pending.pop()
     if name in reachable or name not in table:
