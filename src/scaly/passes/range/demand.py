@@ -247,6 +247,7 @@ def _read_entries(g: RangeGraph, inputs: InputDemand, *, cut: bool) -> tuple[dic
   regions = {a for n in order if n.op == RangeOp.SPARSE_CONTRACT for a in n.args}
   formals = set(g.inputs)
   reads = ScalarReads()
+  seen: set[RangeNode] = set()
   effects: dict[RangeNode, bool] = {}
   places: dict[RangeNode, frozenset[RangeNode] | None] = {}  # the positions read, where they are all known
 
@@ -300,7 +301,8 @@ def _read_entries(g: RangeGraph, inputs: InputDemand, *, cut: bool) -> tuple[dic
     new = stores.get(stmt, stmt)
     for write in new.args if new.op == RangeOp.SPARSE_CONTRACT else (new,):
       read(write.args[0], before, None if found is None else found | {write.args[1]} if is_update(write) else found)
-      for n in reads((*write.args[1:3], *(a for r in write.args[3:] for a in r.args))):
+      # Only kept writes contribute reads. Each read names a fixed buffer version and position.
+      for n in reads((*write.args[1:3], *(a for r in write.args[3:] for a in r.args)), seen=seen):
         source, position = n.args
         if source.op != RangeOp.CONST and (cut or source in formals):
           read(source, _entries(position), frozenset((position,)))

@@ -132,11 +132,13 @@ class ScalarReads:
       else:
         self.stand_in[node] = below[0] if below else None
 
-  def __call__(self, values: Sequence[RangeNode]) -> list[RangeNode]:
-    """The distinct reads below ``values``."""
+  def __call__(self, values: Sequence[RangeNode], *, seen: set[RangeNode] | None = None) -> list[RangeNode]:
+    """The distinct reads below ``values``, skipping subgraphs already visited in ``seen``."""
     if any(v not in self.stand_in for v in values):
       self._add(toposort(values, scalar_args, done=self.stand_in))
-    found, seen = [], set()
+    if seen is None:
+      seen = set()
+    found = []
     pending = [n for v in values if (n := self.stand_in[v]) is not None]
     while pending:
       node = pending.pop()

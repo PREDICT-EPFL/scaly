@@ -416,6 +416,74 @@ def test_an_overwritten_clear_of_a_private_value_is_removed(tmp_path) -> None:
   np.testing.assert_equal(out[:4], x[:4] + 1.0)
 
 
+@needs_cc
+def test_shared_reads_keep_live_consumers_and_distinguish_buffer_versions(tmp_path) -> None:
+  import ctypes
+
+  from scaly.ir import program as p, range as r
+  from scaly.ir.range_spec import verify_range
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.demand import InputDemand, write_what_is_read
+  from scaly.passes.range.symbolic import buffer_of
+  from scaly.utils.names import NameScope
+  from tests.codegen.test_vectors import _compile
+
+  dtype = sc.dtypes.float64
+  source = r.param("x", 4, dtype, "input")
+  private = r.param("t", 3, dtype, "private")
+  output = r.param("y", 3, dtype, "output")
+  unused = r.store(private, r.const(2), r.index(source, 2), ())
+  first = r.store(unused, r.const(0), r.index(source, 0), ())
+  old = r.store(first, r.const(1), r.index(source, 1), ())
+  shared = r.alu(ProgramOp.ADD, r.index(old, 0), r.index(old, 1))
+  dead = r.store(old, r.const(2), r.alu(ProgramOp.ADD, shared, r.index(old, 2)), ())
+  result = r.store(output, r.const(0), shared, ())
+  result = r.store(result, r.const(1), r.alu(ProgramOp.MUL, shared, r.const(3.0, dtype)), ())
+  new = r.store(dead, r.const(0), r.alu(ProgramOp.ADD, r.index(source, 3), r.index(result, 0)), ())
+  result = r.store(result, r.const(2), r.index(new, 0), ())
+
+  graph = r.RangeGraph((source,), (output,), (result,))
+  verify_range(graph)
+  graph = write_what_is_read(graph, InputDemand(lambda _: None))
+  verify_range(graph)
+  assert [n.args[1].attrs["value"] for n in r.toposort(graph.roots) if n.op == r.RangeOp.STORE and buffer_of(n) is private] == [0, 1, 0]
+
+  params = [p.buffer("x", dtype, (4,)), p.buffer("y", dtype, (3,))]
+  body = bufferize(graph.stores, NameScope(("x", "t", "y")), {b.attrs["name"]: b for b in params})
+  run, _ = _compile(p.program([p.proc("kernel", params, body)]), tmp_path)
+  x, out = np.array([4.0, -1.0, 100.0, 10.0]), np.empty(3)
+  ptr = ctypes.POINTER(ctypes.c_double)
+  run(x.ctypes.data_as(ptr), out.ctypes.data_as(ptr))
+  reference = x[0] + x[1]
+  np.testing.assert_equal(out, [reference, 3.0 * reference, x[3] + reference])
+
+
+def test_demand_visits_each_read_in_shared_prefixes_once(monkeypatch: pytest.MonkeyPatch) -> None:
+  from scaly.ir import range as r
+  from scaly.passes.range import demand
+
+  size, dtype = 16, sc.dtypes.float64
+  source, output = (r.param(name, size, dtype, kind) for name, kind in (("x", "input"), ("y", "output")))
+  prefix = r.index(source, 0)
+  result = r.store(output, r.const(0), prefix, ())
+  for i in range(1, size):
+    prefix = r.alu(ProgramOp.ADD, prefix, r.index(source, i))
+    result = r.store(result, r.const(i), prefix, ())
+
+  positions = []
+  entries = demand._entries
+
+  def count(at: r.RangeNode) -> demand.Entries:
+    positions.append(at.attrs["value"])
+    return entries(at)
+
+  monkeypatch.setattr(demand, "_entries", count)
+  graph = r.RangeGraph((source,), (output,), (result,))
+  reached, _ = demand._read_entries(graph, demand.InputDemand(lambda _: None), cut=True)
+  assert reached[source] == frozenset(range(size))
+  assert sorted(positions) == list(range(size))
+
+
 def test_a_store_that_never_meets_a_read_is_removed_when_its_bounds_are_known_only_at_run_time() -> None:
   """One step of a factorization clears its row above the diagonal and reads only the part below."""
   from scaly.ir import range as r
