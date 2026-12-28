@@ -109,6 +109,15 @@ have to set `errno`. Scaly never enables general fast-math flags. The
 [guide](../guide/codegen.md#cpu-targets-vector-width-and-math-libraries)
 lists the recipe options and their values.
 
+The recipe leaves one rounding choice to the C compiler. A fused multiply-add
+computes `a * b + c` in one instruction and rounds once, where a
+multiplication followed by an addition rounds twice. The recipe does not set
+`-ffp-contract`, and GCC and Clang both fuse by default when the target has
+the instruction, which AArch64 always does and x86 does from `x86-64-v3`. The
+same generated C can therefore differ in the last bits between compilers and
+between targets. Adding `-ffp-contract=off` to the command gives up the fused
+instruction and removes that difference.
+
 ## Module layout
 
 Every module has a main C source and one header. The source contains, in order:
