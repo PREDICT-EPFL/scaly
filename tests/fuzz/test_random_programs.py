@@ -27,7 +27,15 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32" or find_c_compiler() is 
 
 def _hunt(test: Callable[[list[Program]], None], seeds: Iterable[int], *, smooth: bool = False) -> None:
   """Call ``test`` on the programs of some seeds, eight at a time. If one fails, say so with a small one that fails in the same way."""
-  for batch in itertools.batched((draw(seed, smooth=smooth) for seed in seeds), 8):
+
+  def generate(seed: int) -> Program:
+    try:
+      return draw(seed, smooth=smooth)
+    except Exception as error:
+      error.add_note(f"Program seed: {seed}")
+      raise
+
+  for batch in itertools.batched(map(generate, seeds), 8):
     try:
       test(list(batch))
     except Exception as error:

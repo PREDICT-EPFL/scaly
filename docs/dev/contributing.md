@@ -88,6 +88,7 @@ to benchmark files, so Scaly calls and the benchmark code's own annotations rema
 
 The default suite skips both `slow` and `nightly` tests. Mark extra deterministic cases
 `@pytest.mark.slow` and exhaustive sweeps or fresh random searches `@pytest.mark.nightly`.
+Cases in the dedicated nightly jobs also carry `nightly_fuzz` or `nightly_maros`.
 Use `uv run pytest -n=auto -m "not nightly"` for the Platforms selection and
 `uv run pytest -n=auto -m=` for the full suite. Use `-m nightly` to run only the nightly cases.
 
