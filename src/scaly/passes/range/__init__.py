@@ -77,9 +77,7 @@ def lower_function(
 
   @cache
   def normalize(fn: ConcreteFunction) -> ConcreteFunction:
-    if observe_work is not None:
-      return timed("normalize", _normalize_function, fn, residuals=fn in residuals, observe_work=observe_work, symbol=symbols[fn])
-    return timed("normalize", _normalize_function, fn, residuals=fn in residuals)
+    return timed("normalize", _normalize_function, fn, residuals=fn in residuals, observe_work=observe_work, symbol=symbols[fn])
 
   def specialize(callee: ConcreteFunction, arguments: tuple[Support, ...]) -> str:
     arguments = tuple(

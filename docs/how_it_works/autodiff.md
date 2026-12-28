@@ -285,8 +285,8 @@ constants inside its body, where the multiplications by zero and one fold away. 
 gather puts the four values each stage returns into row-major pattern order.
 The `pack` gives the resulting 8 by 8 sparse matrix its stored pattern. When
 the stage reads the variable through several arguments, such as a state and a
-control, one mapped call returns the derivatives with respect to all of them,
-and each stage runs its forward pass once.
+control, one mapped call returns every derivative that depends on the stage's
+inputs, so each stage runs its forward pass once.
 
 This path applies when each mapped input either consists of fixed slices of the
 differentiation variable or does not depend on it. The

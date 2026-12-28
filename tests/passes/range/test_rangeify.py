@@ -508,6 +508,40 @@ def test_a_mapped_body_with_a_call_leaves_its_sibling_vectorized() -> None:
   assert sum(n.op == ProgramOp.FOR and bool(n.attrs.get("vector_mapped")) for n in walk_program(program)) == 1
 
 
+def test_a_mapped_body_with_a_maximum_leaves_its_sibling_vectorized() -> None:
+  @sc.function("angle")
+  def angle(x: sc.Vector4d):
+    return (x[0].sin() * x[1]).block()
+
+  @sc.function("largest")
+  def largest(x: sc.Vector4d):
+    return x.max().block()
+
+  @sc.function("angle_and_largest")
+  def both(z: Annotated[sc.MatrixXd, (8, 4)]):
+    return sc.tup(sc.vmap(angle, 8)(z), sc.vmap(largest, 8)(z))
+
+  program = lower_function(both, vector_width=4)
+  assert sum(n.op == ProgramOp.FOR and bool(n.attrs.get("vector_mapped")) for n in walk_program(program)) == 1
+
+
+def test_a_map_read_at_its_last_stage_only_runs_that_stage_beside_a_sibling() -> None:
+  @sc.function("stage_sin")
+  def running(x: sc.Vector2d):
+    return x.sin()
+
+  @sc.function("stage_exp")
+  def terminal(x: sc.Vector2d):
+    return x.exp()
+
+  @sc.function("running_and_terminal")
+  def both(z: Annotated[sc.MatrixXd, (8, 2)]):
+    return sc.tup(sc.vmap(running, 8)(z), sc.vmap(terminal, 8)(z)[-1])
+
+  counts = executed(lower_function(both))
+  assert (counts[ProgramOp.SIN], counts[ProgramOp.EXP]) == (16, 2)
+
+
 @sc.function("sin_up")
 def _sin_up(x: sc.Expr[np.ndarray]):
   return x.sin() + 1

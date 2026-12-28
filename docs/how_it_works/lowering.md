@@ -480,7 +480,7 @@ derivatives add up in the same entries of one Hessian.
 
 The `stages` step cuts such loops where another one starts or ends, and joins
 those that cover the same stages and fill the same entries, or read the same
-slices. The stages that all of them share become one loop, which computes every
+parts of their inputs at each stage. The stages that all of them share become one loop, which computes every
 term of a stage, adds them and writes the sum into the packed Hessian. The first
 and the last stage are written beside it. These stages then need no temporary array that grows with the
 horizon.
