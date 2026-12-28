@@ -237,11 +237,7 @@ A rule about values is now a function over stores, with no question about memory
 any loop, the prototype's rule B, is six lines. Four kinds of change are still expensive:
 
 - **Conditions.** `demand.py` is the newest file and held both late bugs. Change it only with new random programs running, `uv run pytest -m slow tests/fuzz`.
-- **Products.** Five separate choices remain in `schedule.py`: copying a scalar operand, swapping loops for the cache, reading
-  lanes into a contiguous buffer, placing products, and picking the lane axis of a matrix-vector product. One shared rule was
-  tried and made a mapped cell 3.5 times slower, because mapped copies need the lane axis contiguous and scalar copies the
-  reduction axis. Removing the first three costs 1.1 to 8.6 times on some cell. The last two (61 lines) barely matter on either
-  board.
+- **Products** no longer have choices of their own. The next section but two, *One rule for sums*, says what replaced them.
 - **The cost of a value** is computed by four functions with four purposes.
 - **The number of lanes** is stored in three layers, so running float32 in twice as many lanes touches all of them.
 
@@ -275,9 +271,9 @@ Open:
    the last bits between compilers. `#pragma STDC FP_CONTRACT OFF` would fix that at some cost in speed.
 2. **May the order of a sum depend on the size budget?** It does on `main` too: a five-term sum is written out in order, or is a
    loop with partial sums, depending on how much else is written out.
-3. **Vector lanes always use the full width**, except in outputs computed together, which use registers of at most four lanes.
+3. **Vector lanes always use the full width**, except in outputs computed together when the target is not known, which use registers of four lanes.
 4. **Who picks block sizes.** Decision 14 of the roadmap leaves them to the author. The branch lets the compiler compute up to
-   sixteen independent outputs together, enough to fill four registers, and nothing larger.
+   enough independent outputs together to fill eight registers, and nothing larger.
 
 The branch departs from the roadmap in the last point, and from `range_ir_2026_12_02/design.md` in having no scatter-add operation, no
 separate in-place proof, and one more step between scheduling and storage.
@@ -374,5 +370,3 @@ Done: the random tester is on `main`, in `tests/fuzz/`, and debug builds check t
 The renderer has three rules about the target that were measured only on ARM: `restrict`, the maximum instruction, and keeping clang from
 vectorizing across loops already written in blocks (needed by one benchmark on the Mac). Switch each off in turn on la015 and keep what matters there.
 
-Also to check on la015: product placement and the lane axis of matrix-vector products. If they do not matter there
-either, delete them.

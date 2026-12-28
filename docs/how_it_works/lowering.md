@@ -190,9 +190,9 @@ prog.module {
 }
 ```
 
-`schedule` groups the rows four at a time, which lets the C compiler keep the
-four partial sums in one or two vector registers. With more rows, a loop with a
-step of four would go around them. The body of a loop known to take a single step
+`schedule` groups the rows eight at a time, which lets the C compiler keep the
+partial sums in vector registers. With more rows, a loop with a step of eight
+would go around them. The body of a loop known to take a single step
 is written without the loop, so the four rows here stand on their own. The four
 sums read the same column of `b`, so each of its entries is loaded once for all
 of them.
@@ -200,9 +200,15 @@ of them.
 Outputs that lie next to each other run in vector lanes instead when each value
 they read is either the same for all of them or moves to the next entry with the
 output, as in a row of `a @ b`. With a single register, every addition would
-wait for the one before it, so a group fills four: sixteen columns of one row,
-eight columns of two rows, or four columns of four rows. With four lanes, a 4x4
-product is then one loop over its terms.
+wait for the one before it, so a group fills eight. With four lanes, that is
+thirty-two columns of one row, eight columns of four rows, or four columns of
+eight rows, and a 4x4 product is one loop over its terms.
+
+In `a @ b.T` the columns of the result are not adjacent in `b`, so the lanes run
+over the rows of the result and a group takes eight columns, with a register for
+each. Such lanes read entries of `a` that are apart in memory. When at least 32
+outputs use them, which is four groups, they are first copied next to each other
+into a small array.
 
 When a value read in part must still be stored, its buffer holds only what is
 asked for. An elementwise value with several axes is stored over the smallest
