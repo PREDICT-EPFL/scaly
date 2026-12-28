@@ -19,12 +19,12 @@ import sys
 import tempfile
 from functools import lru_cache
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from ..solvers.paths import SolverLibraryError, backend_compile_flags, solver_discoverable, solver_loadable, solver_paths
-from ..utils.env import env, env_bool, env_path
+from ..utils.env import ToolchainError, env, env_bool, env_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,6 +323,15 @@ def native_recipe(command: tuple[str, ...]) -> BuildRecipe:
   return BuildRecipe(cpu="native", vector_width=vector_width, vector_libm=vector_libm)
 
 
+def _with_vector_libm_override(recipe: BuildRecipe) -> BuildRecipe:
+  override = env("SCALY_VECTOR_LIBM")
+  if override is None:
+    return recipe
+  if override not in {"none", "glibc"}:
+    raise ToolchainError(f"SCALY_VECTOR_LIBM must be 'none' or 'glibc', got {override!r}")
+  return replace(recipe, vector_libm=override)
+
+
 @lru_cache(maxsize=1)
 def _host_libc() -> tuple[str, str]:
   return platform.libc_ver()
@@ -487,7 +496,8 @@ def _format_report() -> str:
   lines = ["Scaly native toolchain", f"  cache root: {cache_root()}"]
   lines.append(f"  cc: {shlex.join(compiler.command)} ({compiler.source})" if compiler is not None else "  cc: <missing>")
   if compiler is not None:
-    lines.extend(("  native build recipe:", native_recipe(compiler.command).comment("module.c").rstrip()))
+    recipe = _with_vector_libm_override(native_recipe(compiler.command))
+    lines.extend(("  native build recipe:", recipe.comment("module.c").rstrip()))
   lines += [
     f"  solver source: {paths.source}",
     f"  include dirs: {', '.join(str(p) for p in paths.include_dirs) or '<none>'}",

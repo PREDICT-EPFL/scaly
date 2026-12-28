@@ -239,12 +239,12 @@ class ConcreteFunction[Parameters, Result]:
             "pass them as arguments or use an inline callable in sc.cond, sc.scan or sc.while_loop"
           )
         raise ValueError(f"function {name!r} has undeclared symbolic inputs: {missing}")
+      check_prints_reach(prints, output_exprs, f"function {name!r}")
       if trace_tag is not None:
         canonical_inputs = inputs.flatten_symbolic(inputs.symbols(), f"{name} inputs")
         output_exprs = substitute_many(output_exprs, dict(zip(input_exprs, canonical_inputs, strict=True)))
       else:
         canonical_inputs = input_exprs
-      check_prints_reach(prints, output_exprs, f"function {name!r}")
       output_types = outputs.resolved(tuple(expr.type for expr in output_exprs))
       return cls.build(name, inputs, canonical_inputs, outputs.with_types(output_types), output_exprs, symbolic_only=symbolic_only)
 

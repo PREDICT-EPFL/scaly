@@ -517,9 +517,10 @@ def test_solver_system_soname_does_not_add_the_working_directory(monkeypatch: py
 
 @pytest.mark.solver("ipopt")
 def test_solver_oracles_follow_the_module_recipe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-  from scaly.codegen import render_c_module, write_module
+  from scaly.codegen import jit, render_c_module, write_module
   from scaly.codegen.external import prepare_library
   from scaly.codegen.toolchain import find_c_compiler, no_gather_flags, vector_libm_flags
+  from scaly.function.model import as_concrete
   import json
   import platform
 
@@ -558,3 +559,6 @@ def test_solver_oracles_follow_the_module_recipe(monkeypatch: pytest.MonkeyPatch
   manifest = json.loads((tmp_path / "recipe_solver_ipopt.build.json").read_text())
   assert "-O0" not in manifest["libraries"][0]["compile_flags"]
   assert "-O2" in manifest["libraries"][0]["compile_flags"]
+
+  _, builds, _ = jit._render_and_key(as_concrete(solve.function), compiler)
+  assert "-O0" in builds[0].flags

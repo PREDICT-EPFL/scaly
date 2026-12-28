@@ -3026,6 +3026,7 @@ tests/codegen/test_toolchain.py::test_avx512_is_off_with_the_gcc_versions_that_s
 tests/codegen/test_toolchain.py::test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly[gcc-14.3-False]
 tests/codegen/test_toolchain.py::test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly[gcc-15.1-False]
 tests/codegen/test_toolchain.py::test_build_recipe_validates_render_controls
+tests/codegen/test_toolchain.py::test_codegen_console_script_imports_from_cwd
 tests/codegen/test_toolchain.py::test_compiler_command_accepts_zig_subcommand[SCALY_CC]
 tests/codegen/test_toolchain.py::test_compiler_fingerprint_changes_with_the_compiler_and_host[command]
 tests/codegen/test_toolchain.py::test_compiler_fingerprint_changes_with_the_compiler_and_host[environment]
@@ -3110,6 +3111,7 @@ tests/codegen/test_toolchain.py::test_solver_paths_required_needs_both_libraries
 tests/codegen/test_toolchain.py::test_the_compiler_matches_native_avx512_policy[auto]
 tests/codegen/test_toolchain.py::test_the_compiler_matches_native_avx512_policy[forced-off]
 tests/codegen/test_toolchain.py::test_toolchain_extra_compiles_a_jit_function
+tests/codegen/test_toolchain.py::test_toolchain_report_applies_vector_libm_override
 tests/codegen/test_toolchain.py::test_vector_libm_flags_select_libmvec_for_clang[clang-scalar]
 tests/codegen/test_toolchain.py::test_vector_libm_flags_select_libmvec_for_clang[clang]
 tests/codegen/test_toolchain.py::test_vector_libm_flags_select_libmvec_for_clang[gcc]
@@ -3274,7 +3276,8 @@ tests/function/test_api.py::test_print_rebuilt_by_a_transform_still_reaches_the_
 tests/function/test_api.py::test_print_rebuilt_by_a_transform_still_reaches_the_outputs[scalar]
 tests/function/test_api.py::test_print_rebuilt_by_a_transform_still_reaches_the_outputs[simplify]
 tests/function/test_api.py::test_print_rebuilt_by_a_transform_still_reaches_the_outputs[substitute]
-tests/function/test_api.py::test_print_unreachable_from_the_outputs_raises_at_trace_time
+tests/function/test_api.py::test_print_unreachable_from_the_outputs_raises_at_trace_time[False]
+tests/function/test_api.py::test_print_unreachable_from_the_outputs_raises_at_trace_time[True]
 tests/function/test_api.py::test_prints_are_recorded_per_thread
 tests/function/test_api.py::test_scoped_function_decorator_builds_fresh_named_function
 tests/function/test_api.py::test_seeded_factory_outputs_require_seed_inputs

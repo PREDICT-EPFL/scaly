@@ -735,7 +735,13 @@ class Expr(Generic[_Storage]):
   def with_lowering(self, lowering: Lowering) -> Expr:
     if self.op == ExprOp.INPUT and lowering != self.lowering:
       return self._lowering_identity(lowering, name=self.name)
-    return Expr(self.op, self.args, self.type, self.name, self.value, self.attrs, lowering)
+    return self._rebuild(self.args, lowering)
+
+  def _rebuild(self, args: tuple[Expr, ...], lowering: Lowering) -> Expr:
+    rebuilt = Expr(self.op, args, self.type, self.name, self.value, self.attrs, lowering)
+    if self.op == ExprOp.PRINT and rebuilt is not self and (trace := _PRINT_TRACE.get()) is not None and (origins := trace.get(self)):
+      trace.setdefault(rebuilt, set()).update(origins)
+    return rebuilt
 
   def _lowering_identity(self, lowering: Lowering, *, name: str | None = None) -> Expr:
     return Expr(ExprOp.RESHAPE, (self,), self.type, name=name, attrs={"shape": self.shape, "lowering_identity": True}, lowering=lowering)
@@ -1273,7 +1279,8 @@ def print_pieces(fmt: str) -> tuple[str, ...]:
   return tuple(pieces)
 
 
-_PRINT_TRACE: ContextVar[list[Expr] | None] = ContextVar("print_trace", default=None)
+# Map each print expression to the original print nodes it came from during this trace.
+_PRINT_TRACE: ContextVar[dict[Expr, set[Expr]] | None] = ContextVar("print_trace", default=None)
 _TRACE_DEPTH: ContextVar[int] = ContextVar("trace_depth", default=0)
 _ACTIVE_CREATED: ContextVar[tuple[set[int], ...]] = ContextVar("active_created", default=())
 
@@ -1318,9 +1325,9 @@ def pause_tracking_created() -> Generator[None]:
 
 
 @contextmanager
-def recording_prints() -> Generator[list[Expr]]:
+def recording_prints() -> Generator[dict[Expr, set[Expr]]]:
   """Collect the prints this thread builds inside the block, for ``check_prints_reach``."""
-  prints: list[Expr] = []
+  prints: dict[Expr, set[Expr]] = {}
   token = _PRINT_TRACE.set(prints)
   try:
     yield prints
@@ -1328,14 +1335,15 @@ def recording_prints() -> Generator[list[Expr]]:
     _PRINT_TRACE.reset(token)
 
 
-def check_prints_reach(prints: Iterable[Expr], outputs: Iterable[Expr], owner: str) -> None:
-  """Raise for a print with no print of the same format among the ancestors of ``outputs``.
-
-  Matching formats rather than nodes accepts a print that a hint, a rewrite or a substitution rebuilt.
-  """
-  reached = {e.attrs["format"] for e in topo(outputs) if e.op == ExprOp.PRINT}
-  for node in prints:
-    if node.attrs["format"] not in reached:
+def check_prints_reach(prints: dict[Expr, set[Expr]], outputs: Iterable[Expr], owner: str) -> None:
+  """Raise if an original print reaches no output, even through a rebuilt print."""
+  if not prints:
+    return
+  reached: set[Expr] = set()
+  for node in topo(outputs):
+    reached.update(prints.get(node, ()))
+  for node, origins in prints.items():
+    if node in origins and node not in reached:
       raise ValueError(f"print {node.attrs['format']!r} in {owner} does not reach its outputs; use the value it returns")
 
 
@@ -1361,7 +1369,7 @@ def print_(fmt: str, *values: ExprLike) -> Expr:
     raise ValueError(f"print format {fmt!r} has {placeholders} placeholders for {len(exprs)} values")
   node = Expr(ExprOp.PRINT, exprs, exprs[0].type, attrs={"format": fmt}, lowering=exprs[0].lowering)
   if (trace := _PRINT_TRACE.get()) is not None:
-    trace.append(node)
+    trace.setdefault(node, set()).add(node)
   return node
 
 
@@ -2296,11 +2304,7 @@ def substitute_many(exprs: Sequence[Expr], replacements: Mapping[Expr, Expr]) ->
     if node.id in rebuilt:
       continue
     args = tuple(rebuilt[arg.id] for arg in node.args)
-    rebuilt[node.id] = (
-      node
-      if all(before is after for before, after in zip(node.args, args, strict=True))
-      else Expr(node.op, args, node.type, node.name, node.value, dict(node.attrs), node.lowering)
-    )
+    rebuilt[node.id] = node if all(before is after for before, after in zip(node.args, args, strict=True)) else node._rebuild(args, node.lowering)
   return tuple(rebuilt[expr.id] for expr in exprs)
 
 

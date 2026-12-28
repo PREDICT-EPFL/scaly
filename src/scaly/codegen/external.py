@@ -94,7 +94,7 @@ def link_flags(builds: tuple[LibraryBuild, ...]) -> tuple[str, ...]:
   return tuple(reversed(dict.fromkeys(reversed(flags))))
 
 
-def prepare_library(library: CLibrary, compiler: tuple[str, ...]) -> LibraryBuild:
+def prepare_library(library: CLibrary, compiler: tuple[str, ...], *, solver_opt: str = "-O2") -> LibraryBuild:
   """Fingerprint source, expanded headers, flags, compiler and resolved linked libraries."""
   if isinstance(library, _SolverLibrary) and not solver_discoverable(solver_descriptor(library.function).backend):
     raise SolverLibraryError(solver_diagnostic(solver_descriptor(library.function).backend))
@@ -105,6 +105,7 @@ def prepare_library(library: CLibrary, compiler: tuple[str, ...]) -> LibraryBuil
   flags = _compile_flags(library, directory)
   if isinstance(library, _SolverLibrary) and library.recipe is not None:
     flags += (
+      *((solver_opt,) if solver_opt != "-O2" else ()),
       *no_gather_flags(compiler),
       *no_avx512_flags(compiler),
       *no_slp_flags(compiler),

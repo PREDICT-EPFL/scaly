@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import sys
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -639,21 +640,26 @@ def main(argv: list[str] | None = None) -> None:
   module_name, _, attr = args.target.partition(":")
   if not attr:
     parser.error(f"target {args.target!r} is not module:attribute")
-  fun = getattr(importlib.import_module(module_name), attr)
-  if not isinstance(fun, Function | ConcreteFunction | Solver):
-    fun = fun()
-  module = write_module(
-    fun,
-    args.out_dir,
-    lang=args.lang,
-    casadi=args.casadi,
-    cpu=args.cpu,
-    vector_width="auto" if args.vector_width == "auto" else int(args.vector_width),  # ty: ignore[invalid-argument-type]
-    dialect=args.dialect,
-    vector_libm=args.vector_libm,
-    reciprocal=args.reciprocal,
-    frame_budget=args.frame_budget,
-  )
+  cwd = str(Path.cwd())
+  sys.path.insert(0, cwd)
+  try:
+    fun = getattr(importlib.import_module(module_name), attr)
+    if not isinstance(fun, Function | ConcreteFunction | Solver):
+      fun = fun()
+    module = write_module(
+      fun,
+      args.out_dir,
+      lang=args.lang,
+      casadi=args.casadi,
+      cpu=args.cpu,
+      vector_width="auto" if args.vector_width == "auto" else int(args.vector_width),  # ty: ignore[invalid-argument-type]
+      dialect=args.dialect,
+      vector_libm=args.vector_libm,
+      reciprocal=args.reciprocal,
+      frame_budget=args.frame_budget,
+    )
+  finally:
+    sys.path.remove(cwd)
   print(args.out_dir / module.header_name)
   print(args.out_dir / module.source_name)
   print(f"sz_w: {module.workspace_size}")
