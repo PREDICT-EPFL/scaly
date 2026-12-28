@@ -84,9 +84,9 @@ What planning, implementing or reviewing a Scaly change needs to know, whatever 
 - **Consent.** A question that starts with "what if" is brainstorming. Answer it, and start no
   thread, worktree or subagent for it. Merging or queueing a pull request, pushing to the default
   branch, and running a release or deployment workflow each need the maintainer's explicit consent,
-  given for that action. The repository's ruleset requires only the merge queue and the `ci` check,
-  and no deny rule in an agent's settings blocks these actions, by the maintainers' choice. The
-  rule holds only because you follow it.
+  given for that action. The repository's ruleset requires the merge queue and the `ci` check but
+  no approval from a maintainer, and no deny rule in an agent's settings blocks these actions, by
+  the maintainers' choice. The rule holds only because you follow it.
 - **Other proof.** A user-visible feature updates its guide page and API entries and keeps the
   README and `examples/` running. A performance claim needs a measurement with `benchmark-study`;
   a Python-level timing is never evidence.

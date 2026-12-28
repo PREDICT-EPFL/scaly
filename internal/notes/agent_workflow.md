@@ -233,7 +233,8 @@ that, and it gets the ordinary single review. A change to semantics, code genera
 differentiation is high risk: it gets the differential test, the slow random programs, the review
 for bugs and, unless it is a small bug fix, the big-picture review. Until 2026-12-28 every edit
 under those directories counted as high risk, so a rename paid for the review for bugs and a main
-review at raised effort, and the label stopped saying which changes deserve them. A refactor that changes a snapshot or what a test expects is high risk from then on.
+review at raised effort, and the label stopped saying which changes deserve them. A refactor that
+changes a snapshot or what a test expects is high risk from then on.
 
 ## Optional reviews
 
@@ -311,8 +312,8 @@ worktree behind and has to be read by someone.
 Merging or queueing a pull request, pushing to the default branch, and running a release or
 deployment workflow each need the maintainer's explicit consent, given for that action. Consent
 for one merge does not cover the next. Nothing technical asks for that consent. The repository's
-ruleset for `main` requires the merge queue and the `ci` check and no more, and no deny rule in an
-agent's settings blocks these actions. That is the maintainers' choice, so the rule holds only
+ruleset for `main` requires the merge queue and the `ci` check but no approval from a maintainer,
+and no deny rule in an agent's settings blocks these actions. That is the maintainers' choice, so the rule holds only
 because `AGENTS.md` states it and every agent follows it.
 
 ## Rules that came from incidents
