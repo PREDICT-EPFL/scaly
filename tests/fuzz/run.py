@@ -46,7 +46,7 @@ def reference(source: str, inputs: Sequence[np.ndarray]) -> list[np.ndarray]:
 
 
 @cache
-def _runner(flags: tuple[str, ...]) -> str | None:
+def runner(flags: tuple[str, ...]) -> str | None:
   """The compiled runner, or nothing where these flags do not work. One runner serves every program of its flags."""
   path = Path(_KEEP.name, f"runner{len(list(Path(_KEEP.name).iterdir()))}")
   command = [*c_compiler(), *flags, str(Path(__file__).with_name("runner.c")), "-ldl", "-o", str(path)]
@@ -57,7 +57,7 @@ def _runner(flags: tuple[str, ...]) -> str | None:
 
 def sanitizers() -> tuple[str, ...]:
   """Flags that stop a program at a bad address or undefined behaviour, or the usual ones where they do not work."""
-  return _SANITIZE if _runner(_SANITIZE) else NATIVE
+  return _SANITIZE if runner(_SANITIZE) else NATIVE
 
 
 @dataclass(frozen=True)
@@ -68,15 +68,16 @@ class Job:
   points: Sequence[Sequence[np.ndarray]]
   like: Sequence[np.ndarray]
   width: VectorWidth = "auto"
+  frame_budget: int = 65536
 
 
 def execute(jobs: Sequence[Job], flags: tuple[str, ...]) -> list[list[list[np.ndarray]]]:
   """The results of each job at each of its points. The jobs share one library, since a new one is slow to load on macOS."""
-  runner, asked = _runner(flags), []
-  assert runner is not None
+  program, asked = runner(flags), []
+  assert program is not None
   with tempfile.TemporaryDirectory() as work:
     for job in jobs:
-      module = render_c_module(job.fun, vector_width=job.width)
+      module = render_c_module(job.fun, vector_width=job.width, frame_budget=job.frame_budget)
       name = module.fun.name
       # Each workspace is its own type, and the sanitizer of Clang stops a call through a pointer of another type.
       run = f"int {name}_run(const void **arg, void **res, void *w) {{ return {name}_abi((const void *const *)arg, res, w); }}"
@@ -96,7 +97,7 @@ def execute(jobs: Sequence[Job], flags: tuple[str, ...]) -> list[list[list[np.nd
       if not built.returncode:
         break
     assert not built.returncode, built.stderr
-    run = subprocess.run([runner, f"{work}/library.so"], input=b"".join(asked), capture_output=True, timeout=60)
+    run = subprocess.run([program, f"{work}/library.so"], input=b"".join(asked), capture_output=True, timeout=60)
   assert not run.returncode, f"the program stopped with {run.returncode}: {run.stderr.decode()[:3000]}"
   results, at = [], 0
   for job in jobs:
@@ -109,13 +110,16 @@ def execute(jobs: Sequence[Job], flags: tuple[str, ...]) -> list[list[list[np.nd
   return results
 
 
-def check(programs: Sequence[Program], widths: Sequence[VectorWidth], flags: tuple[str, ...]) -> None:
-  """Run each program at each lane width. Every result must equal NumPy's exactly."""
+def check(programs: Sequence[Program], widths: Sequence[VectorWidth], flags: tuple[str, ...], *, frame_budget: int = 65536) -> None:
+  """Run each program at each lane width. Every result must equal NumPy's exactly.
+
+  A frame budget of zero puts every array of a program in the workspace, which starts as NaN like the stack.
+  """
   jobs, expected = [], []
   for j, program in enumerate(programs):
     points = program.points(12)
     results = [reference(program.source, xs) for xs in points]
-    jobs += [Job(load(program.source, sc, f"program{j}_{width}"), points, results[0], width) for width in widths]
+    jobs += [Job(load(program.source, sc, f"program{j}_{width}"), points, results[0], width, frame_budget) for width in widths]
     expected += [results] * len(widths)
   for job, runs, wanted in zip(jobs, execute(jobs, flags), expected, strict=True):
     for xs, got, want in zip(job.points, runs, wanted, strict=True):
