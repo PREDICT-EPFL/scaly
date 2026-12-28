@@ -128,7 +128,7 @@ src/scaly/
 ```
 
 Solver backends are not in this tree. Each is a separate distribution under `plugins/`
-(`scaly-piqp`, `scaly-ipopt`, `scaly-sqp`) discovered through an entry point. See
+(`scaly-piqp`, `scaly-ipopt`, `scaly-sqp`, `scaly-fatrop`) discovered through an entry point. See
 [Solver plugins](solver_plugins.md). `tests/` mirrors this layout directory for directory.
 
 ## Import layers

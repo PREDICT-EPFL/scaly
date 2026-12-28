@@ -190,7 +190,7 @@ print(combined(np.array([2.0, 3.0, 4.0])))  # (array(29.), array([4., 6., 8.]))
 ```
 
 An unbound factory source needs named input declarations. Include every input
-with an open shape in the selected input list. Fixed inputs may be omitted if
+with an open shape, dtype or sparse pattern in the selected input list. Fixed inputs may be omitted if
 the requested outputs do not depend on them. Seed and weight shapes are checked
 against the bound source.
 

@@ -30,6 +30,7 @@ Scaly runs the body with those expressions and records the result as a
 `Function` for evaluation, differentiation, and code generation.
 
 An annotated signature takes up to eight positional arguments without defaults.
+A [symbolic-only helper](#symbolic-only-helpers-and-named-tuples) may take more.
 Pass arguments by position, even when the Python body names them.
 Annotate every input. Scaly infers omitted outputs during tracing and checks
 array shapes at runtime.
@@ -208,8 +209,8 @@ print(apply(np.eye(2, dtype=np.float32), np.array([1.0, 2.0])).dtype)  # float32
 
 An integer array binds an instance that behaves as if the input were declared
 with an integer `TensorType`. An operation that needs floating operands, such as
-`/`, raises and asks for `sc.cast`, and the derivative with respect to the input
-is zero. Use `Annotated[sc.DenseTensor, (2, 2)]` to fix a shape while
+`/`, raises and asks for `sc.cast`. A gradient with respect to the input is
+zero, and a Jacobian or Hessian with respect to it raises `TypeError`. Use `Annotated[sc.DenseTensor, (2, 2)]` to fix a shape while
 leaving the dtype open. `sc.AnyTensor` also leaves the stored pattern open.
 See [sparse matrices](sparse_matrices.md#leaving-the-pattern-open).
 
@@ -482,7 +483,7 @@ print(center_rows(np.arange(6.0).reshape(2, 3)))
 
 `sc.max(x, axis=..., keepdims=...)` and `sc.min` use the same
 axis conventions, as do the methods `x.max()` and `x.min()`.
-They propagate NaN, include structural zeros in sparse
+They take floating-point values, propagate NaN, include structural zeros in sparse
 inputs, and reject empty reduction domains during construction.
 `sc.argmax` and `sc.argmin` accept one axis or `None` and return the first
 extremum's index as `int64`. A NaN takes precedence over finite entries.
@@ -528,7 +529,7 @@ when positive and below when negative.
 
 `sc.einsum(spec, *operands)` contracts labelled axes, as in NumPy. For example,
 `"bij,bjk->bik"` multiplies batches of matrices. A label repeated within one
-operand selects a diagonal, and `...` represents broadcast leading axes.
+operand selects a diagonal, and `...` represents broadcast axes.
 
 ```python
 @sc.function
@@ -577,8 +578,8 @@ print(select_entries(np.array([2.0, 3.0, 5.0, 7.0]), np.array([3, -1, 1])))
 ```
 
 The `positions` input accepts integer arrays. A float array raises `TypeError`.
-This function mixes `float64` and `int64` leaves, so its C entry takes `void`
-pointers, as described in
+This function mixes `float64` and `int64` leaves, so its C entry takes a
+`double` buffer and an `int64_t` buffer, as described in
 [Float32 and integer functions](codegen.md#float32-and-integer-functions).
 
 `sc.dynamic_slice(x, start, size)` reads `size` consecutive entries along the

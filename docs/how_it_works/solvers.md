@@ -65,6 +65,12 @@ extracts a second triangle. Missing bounds are \(\pm\infty\) in the oracle
 output. Each wrapper converts them to its solver's own convention, such as
 \(\pm 2\times 10^{19}\) for IPOPT.
 
+Fatrop takes the same oracles for an ordinary problem with stage-ordered
+variables, and its wrapper scatters their nonzeros into Fatrop's stage blocks.
+For `ocp.stage_problem()`, Scaly builds oracles from the stage Functions
+instead, as the
+[solver guide](../guide/solvers.md#stage-structured-problems-with-fatrop) explains.
+
 ## The wrapper calls the oracles
 
 For a problem named `circle` solved with Scaly SQP, the generated host and
@@ -95,6 +101,7 @@ What persists between calls differs by backend:
 | PIQP      | one workspace, set up on the first call and updated on later calls     |
 | IPOPT     | none, the problem is recreated each call because its bounds can change |
 | Scaly SQP | a PIQP workspace set up per solve, updated each iteration, then freed  |
+| Fatrop    | none, a native solver is created for each call and destroyed after it  |
 
 ## Quadratic programs
 
@@ -233,7 +240,7 @@ Scaly SQP uses the exact Lagrangian Hessian and repairs it as described next.
 
 ### Hessian regularization
 
-PIQP needs a positive definite \(B_k\), and the Lagrangian Hessian of a
+PIQP needs a positive semidefinite \(B_k\), and the Lagrangian Hessian of a
 nonconvex problem is not. The wrapper repairs it on a pattern fixed at code
 generation: the upper triangle of the Hessian, the full diagonal and, if there
 are equalities, the pattern of \(A^\top A\), where \(A=\nabla h(x_k)\).
@@ -291,7 +298,7 @@ iterations at \(x\approx(1, 1)\) for \(p=1\).
 
 The iteration stops with `OK` when the largest constraint or bound violation
 is at most `tol`, and both the largest complementarity product and the largest
-entry of \(\nabla f+\nabla c^\top\lambda+\lambda_{\mathrm{box}}\) are at most
+absolute entry of \(\nabla f+\nabla c^\top\lambda+\lambda_{\mathrm{box}}\) are at most
 `dual_tol`. Every other outcome is one of these:
 
 | Event                                                              | Outcome                                  |

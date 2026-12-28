@@ -261,7 +261,7 @@ Here is the sparse Jacobian of the mapped residual from
 `N = 4`:
 
 ```python
-stage_jac = sc.sparse_jacobian(stages, "residuals", "zs")
+stage_jac = sc.sparse_jacobian(stages)
 print(sc.render_expr_assembly(stage_jac))
 ```
 
@@ -269,7 +269,7 @@ The outer function of the printed module is one mapped call, one gather and a
 `pack` operation (the stage derivative function is omitted):
 
 ```
-  expr.func @stages_spjac_residuals_zs(%zs: tensor<8xfloat64 diff>) -> (%spjac_residuals_zs: tensor<8x8xfloat64 diff nnz=16 pattern=a3f5f14ab331>) {
+  expr.func @stages_spjac_stages_zs(%zs: tensor<8xfloat64 diff>) -> (%spjac_stages_zs: tensor<8x8xfloat64 diff nnz=16 pattern=a3f5f14ab331>) {
     %0 = expr.input {lowering="auto", name="zs"} : tensor<8xfloat64 diff>
     %1 = expr.loop(%0) {callee="stage_fwd_d88f5d3f27", cond=None, index=False, length=4, n_carry=0, output=0, reverse=False, starts=[0], strides=[2]} : tensor<16xfloat64 diff>
     %2 = expr.const {lowering="auto", value=[ 0,  2,  1, ..., 14, 13, 15]} : tensor<16xint64>
@@ -285,11 +285,12 @@ constants inside its body, where the multiplications by zero and one fold away. 
 gather puts the four values each stage returns into row-major pattern order.
 The `pack` gives the resulting 8 by 8 sparse matrix its stored pattern.
 
-This path applies when each mapped input either is the differentiation
-variable itself or does not depend on it. When the mapped inputs are slices of
-it, as in the
-[multiple-shooting example](../guide/getting_started.md#bonus-repeated-stages-with-vmap),
-Scaly colors the global pattern instead. The derivative is still one mapped
+This path applies when each mapped input either consists of fixed slices of the
+differentiation variable or does not depend on it. The
+[multiple-shooting example](../guide/getting_started.md#bonus-repeated-stages-with-vmap)
+is such a case. Scaly then colors one stage pattern for each input that reads
+the variable. When a mapped input is computed from the
+variable, Scaly colors the global pattern instead. The derivative is still one mapped
 call of a stage derivative with constant seeds, and the number of directions
 is the one the global coloring needs.
 

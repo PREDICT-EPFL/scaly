@@ -539,8 +539,8 @@ prog.module {
 and their sum only when `on` is positive, so both are computed under the same
 test. The other case copies `x` and evaluates no exponential. A condition that
 differs from entry to entry stays inside the loop as a choice between two
-values, and both may then be computed. So does a condition inside a step of
-`sc.scan` or `sc.vmap`.
+values, and both may then be computed. So does a condition inside a mapped
+step that runs in vector lanes.
 
 ## Sums of scattered pieces
 

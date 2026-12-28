@@ -34,8 +34,8 @@ print(pattern.cols)   # (0, 1, 2, 3)
 ```
 
 `Function.sparsity` returns the stored pattern of a sparse output and `None`
-for a dense one. For a function with several outputs, select one by name with
-`of="spjac_y_x"`. The assertion makes that distinction explicit to a type
+for a dense one. For a function with several outputs, select one by name, as
+in `of="spjac_model_x"` here. The assertion makes that distinction explicit to a type
 checker. The pattern lists the zero-based `rows` and `cols` of the stored
 entries in row-major order, together with the full matrix `shape`.
 

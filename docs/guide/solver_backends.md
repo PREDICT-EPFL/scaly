@@ -251,7 +251,7 @@ Bundling alone does not guarantee a faster solve.
 
 | Plugin | Solver and bundled dependencies |
 | --- | --- |
-| `scaly-piqp` | PIQP, Eigen, and Blasfeo |
+| `scaly-piqp` | PIQP, Eigen, Blasfeo, and LDL from SuiteSparse |
 | `scaly-ipopt` | IPOPT, MUMPS, METIS, GKlib, and platform linear algebra libraries |
 | `scaly-sqp` | the library supplied by `scaly-piqp` |
 | `scaly-fatrop` | Fatrop and BLASFEO |
@@ -264,7 +264,7 @@ Each binary plugin includes dependency licenses under `licenses/` and a
 `build_config.json`.
 
 Platforms without a compatible wheel require a source build, described in
-[Contributing](../dev/contributing.md#setup). PIQP requires a C++ compiler.
+[Contributing](../dev/contributing.md#setup). PIQP and Fatrop require a C++ compiler.
 IPOPT also requires a Fortran compiler.
 
 On Windows, the `scaly-piqp` wheel's `lib/` directory holds `piqpc.dll` and
@@ -280,6 +280,14 @@ threading runtime DLLs it loads. Those runtime DLLs carry names private to the
 wheel, so they never clash with another copy loaded in the same process, such
 as CasADi's. An exported executable needs every DLL in that directory, found
 the same way as `piqpc.dll`.
+
+The `scaly-fatrop` wheel's `lib/` directory holds `fatrop.dll` and its import
+library, which `-lfatrop` links. The DLL depends only on system libraries.
+The wrapper source of an exported solver includes Fatrop's headers and must be
+compiled with `-DFATROP_SYMBOL_EXPORT=__declspec(dllimport)`. The export's
+[build manifest](codegen.md#solver-export-and-deployment-dependencies) lists
+this flag under `compile_flags`. An exported executable finds
+`fatrop.dll` the same way as `piqpc.dll`.
 
 An exported solver still depends on these native libraries. The
 [code generation guide](codegen.md) covers compiling and linking the generated

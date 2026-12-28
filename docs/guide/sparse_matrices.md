@@ -238,10 +238,11 @@ their values:
 | `A + B`, `A - B`, `sc.minimum(A, B)`, `sc.maximum(A, B)` | The union of the patterns. A dense operand stores every entry |
 | `A * B` | The intersection. With a dense operand, the pattern of the sparse one |
 | `A / B`, `A // B`, `A % B` with a dense `B` | The pattern of `A` |
-| Slicing, transposition, reshaping, `sc.stack`, `sc.concat`, `sc.gather`, `sc.scatter` | The stored entries, moved. Matrices stacked along a batch axis share the union of their patterns. A result with fewer than two axes is dense |
+| Slicing, transposition, reshaping, `sc.stack`, `sc.concat` | The stored entries, moved. Matrices stacked along a batch axis share the union of their patterns. A result with fewer than two axes is dense |
+| `sc.gather`, and `sc.scatter` adding into zeros, with constant indices and the default `mode` | The stored entries, moved. A result with fewer than two axes is dense, and so is one with run-time indices, another `mode` or another base |
 | `sc.where(condition, A, B)` | The union of the branches' patterns. A dense branch, including a scalar, stores every entry |
 | `A @ B` | See [products](#products) |
-| `A.sum(axis)`, `A.mean(axis)` | Over batch axes, the pattern of `A`. Over a matrix axis, the entries the sum reaches. A result with fewer than two axes, such as `A.sum()`, is dense |
+| `A.sum(axis)`, `A.mean(axis)`, `A.max(axis)`, `A.min(axis)` | Over batch axes, the pattern of `A`. Over a matrix axis, the entries the reduction reaches. A result with fewer than two axes, such as `A.sum()`, is dense |
 
 So `A_const + 0.0` stores all nine entries while `A_const * 0.0` keeps seven.
 The unary operations in the table map zero to zero. Any other elementwise
@@ -259,7 +260,7 @@ as `A_const * (1 / s)`. A sparse denominator, as in `1.0 / A_const`, raises,
 because each absent entry would be a division by zero.
 
 `sc.where` chooses between sparse branches entry by entry over the stored
-entries of the result. Its condition comes from a dense expression, since a
+entries of the result. Its condition usually comes from a dense expression, since a
 comparison refuses a sparse operand:
 
 ```python
@@ -316,8 +317,9 @@ depends on the other operand:
 | Dense matrix times sparse `B` | Sparse, storing every row of each column where `B` stores an entry |
 | Sparse times sparse | Sparse, with the Boolean product of the two patterns |
 
-Products take operands with at most two axes, sparse or dense, so a batch of
-matrices is multiplied inside `sc.vmap`.
+Stacks of matrices are multiplied pair by pair, and their leading axes broadcast
+as in NumPy. The table then describes each matrix of the result, and they all
+share one pattern.
 
 The Boolean product stores entry \((i, j)\) of \(AB\) whenever some \(k\) has
 both \(A_{ik}\) and \(B_{kj}\) stored, even if the products cancel numerically.
