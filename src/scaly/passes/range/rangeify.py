@@ -589,6 +589,7 @@ class _Rangeify:
     for e in fun.nodes:
       dependent[e] = e in carries or any(dependent[a] for a in e.args)
     out = {}
+    scan = self.ranges + 1  # the sums of one scan share its limit
     for j, sibling in used.items():
       if j >= nc or len(node.attrs["callee"].results) + 1 + j in used:
         continue
@@ -636,7 +637,7 @@ class _Rangeify:
       total = RangeNode(
         RangeOp.REDUCE,
         (start, value, r),
-        {"kind": kind, "ordered": True, "promoted": True, "block": fun.name if fun._effective_lowering == "block" else None},
+        {"kind": kind, "ordered": True, "promoted": scan, "block": fun.name if fun._effective_lowering == "block" else None},
         dtype=sibling.type.dtype,
       )
       out[j] = self.simplify(store(param(self.private(), max(sibling.type.storage_size, 1), sibling.type.dtype, "private"), position, total, loops))

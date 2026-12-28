@@ -115,7 +115,7 @@ class _ScalarFacts:
 class _Budget:
   remaining: int | None
   work: int | None = WORK_LIMIT
-  longest: int | None = None  # the most terms of one sum, and operations of a scan that became sums
+  longest: int | None = None  # the most terms of one sum, and the operations and results of a scan that became sums
   paid: Container[RangeNode] = field(default_factory=set)
   seen: set[RangeNode] = field(default_factory=set)
 
@@ -219,12 +219,13 @@ class _Evaluator:
     store_buffer: Callable[[RangeNode], _Buffer | None] = lambda _: None,
     has_unroll: Callable[[RangeNode], bool] = lambda _: False,
     simplified: dict[RangeNode, RangeNode] | None = None,
+    scans: dict[int, _Budget] | None = None,
   ) -> None:
     self.budget, self.strict = budget, strict
     self.templates = templates
     self.arrays = dict(bindings or {})
     self.controls: dict[str, dict[int, _Buffer]] = {}
-    self.scans: dict[RangeNode, _Budget] = {}  # what is left for each scan that became sums, by its range
+    self.scans = {} if scans is None else scans  # what is left for each scan that became sums
     self.store_buffer, self.has_unroll = store_buffer, has_unroll
     self.simplified = {} if simplified is None else simplified
     self.scalars: dict[bool | None, dict[RangeNode, RangeNode]] = {None: {}, False: {}, True: {}}
@@ -299,7 +300,9 @@ class _Evaluator:
       if self.budget.longest is not None and terms > self.budget.longest:
         raise _OverBudget(_TOO_LARGE)
     if node.attrs.get("promoted") and self.budget.longest is not None:
-      self.scans.setdefault(loops[0], _Budget(self.budget.longest - 1, paid=self.budget)).spend(result)
+      scan = self.scans.setdefault(node.attrs["promoted"], _Budget(self.budget.longest - 1, paid=self.budget))
+      scan.use(result not in scan)
+      scan.spend(result)
     return result
 
   def value(self, node: RangeNode, env: dict[RangeNode, RangeNode], auto: bool | None = None) -> RangeNode:
@@ -698,6 +701,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     known: dict[RangeNode, _Buffer] = {}
     scalar_stores: dict[RangeNode, _Buffer] = {}
     simplify_memo: dict[RangeNode, RangeNode] = {}
+    scans: dict[int, _Budget] = {}
     paid: set[RangeNode] = set()  # what the stores written out so far compute
     explicit_axes = any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in nodes)
     scan_index = g.inputs[0] if indexed_scan else None
@@ -901,7 +905,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         if auto or explicit:
           if explicit:
             budget = _Budget(None, work=None)
-          partial = _Evaluator(budget, store_buffer=store_buffer, has_unroll=has_unroll, simplified=simplify_memo)
+          partial = _Evaluator(budget, store_buffer=store_buffer, has_unroll=has_unroll, simplified=simplify_memo, scans=scans)
           try:
             if loops and (auto or explicit_store):
               result = expand_store(result, partial, auto)

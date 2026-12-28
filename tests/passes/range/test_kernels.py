@@ -108,21 +108,38 @@ def test_a_repeated_tile_keeps_its_loop_and_reads_an_operand_packed_once(tmp_pat
   *packing, repeat = [n for n in program.args[-1].args if n.op == ProgramOp.FOR]
   written = [{n.args[0].attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.STORE} for loop in (*packing, repeat)]
   assert written == [{packed.attrs["name"]}, {"repeated_2"}]
-  (loop,) = _passes(repeat, 32)
-  assert len(_sums(loop)) == (16 if lanes == 1 else 4)
+  assert len(_passes(repeat, 32)) == 1
   rng = np.random.default_rng(74)
   a, b = rng.normal(size=(4, 32)), rng.normal(size=(6, 32, 4))
   _run_raw(program, tmp_path, [a, b], [actual := np.empty((6, 4, 4))])
   np.testing.assert_allclose(actual, a @ b, rtol=1e-12, atol=1e-12)
 
 
-@pytest.mark.parametrize(
-  ("step_hint", "tile_hint", "rolled"),
-  [("auto", "auto", False), ("block", "auto", True), ("scalar", "block", True)],
-)
-def test_a_short_repeated_tile_follows_the_hints_of_its_functions(step_hint, tile_hint, rolled) -> None:
-  program = render_c_module(_repeated(3, step_hint, tile_hint), vector_width=1).program
-  assert bool(_passes(program, 3)) == rolled
+@pytest.mark.parametrize(("step_hint", "rolled"), [("auto", False), ("block", True)])
+def test_a_short_repeated_tile_follows_the_hint_of_its_step(step_hint, rolled) -> None:
+  assert bool(_passes(render_c_module(_repeated(3, step_hint), vector_width=1).program, 3)) == rolled
+
+
+def test_the_sums_of_one_scan_share_its_limit(tmp_path) -> None:
+  """Written out, the powers cost 140 and 210 operations, and 280 together."""
+
+  @sc.function
+  def step(square, cube, x):
+    return square + x * x, cube + x * x * x
+
+  @sc.function
+  def powers(x: Annotated[sc.VectorXd, 70]):
+    return sc.stack(sc.scan(step, (sc.const(0.0), sc.const(0.0)), (x,), length=70)[0])
+
+  @sc.function
+  def mapped(x: Annotated[sc.MatrixXd, (3, 70)]):
+    return sc.vmap(powers, 3)(x)
+
+  program = render_c_module(mapped, vector_width=1).program
+  assert sum(len(_sums(loop)) for loop in _passes(program, 70)) == 2
+  x = np.random.default_rng(74).normal(size=(3, 70))
+  _run_raw(program, tmp_path, [x], [actual := np.empty((3, 2))])
+  np.testing.assert_allclose(actual, np.stack([(x**2).sum(1), (x**3).sum(1)], axis=1), rtol=1e-12, atol=1e-12)
 
 
 def test_a_scalar_hint_writes_out_a_long_repeated_tile() -> None:

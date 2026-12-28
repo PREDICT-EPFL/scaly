@@ -5251,9 +5251,8 @@ tests/passes/range/test_kernels.py::test_a_product_inside_a_norm_is_stored_unles
 tests/passes/range/test_kernels.py::test_a_repeated_tile_keeps_its_loop_and_reads_an_operand_packed_once[1]
 tests/passes/range/test_kernels.py::test_a_repeated_tile_keeps_its_loop_and_reads_an_operand_packed_once[4]
 tests/passes/range/test_kernels.py::test_a_scalar_hint_writes_out_a_long_repeated_tile
-tests/passes/range/test_kernels.py::test_a_short_repeated_tile_follows_the_hints_of_its_functions[auto-auto-False]
-tests/passes/range/test_kernels.py::test_a_short_repeated_tile_follows_the_hints_of_its_functions[block-auto-True]
-tests/passes/range/test_kernels.py::test_a_short_repeated_tile_follows_the_hints_of_its_functions[scalar-block-True]
+tests/passes/range/test_kernels.py::test_a_short_repeated_tile_follows_the_hint_of_its_step[auto-False]
+tests/passes/range/test_kernels.py::test_a_short_repeated_tile_follows_the_hint_of_its_step[block-True]
 tests/passes/range/test_kernels.py::test_a_short_row_runs_in_lanes_before_a_longer_loop
 tests/passes/range/test_kernels.py::test_a_test_that_stops_early_does_not_compute_its_products_first
 tests/passes/range/test_kernels.py::test_a_tile_called_twice_stays_one_procedure
@@ -5270,6 +5269,7 @@ tests/passes/range/test_kernels.py::test_rows_of_dot_products_keep_a_register_pe
 tests/passes/range/test_kernels.py::test_rows_of_dot_products_keep_a_register_per_row[4]
 tests/passes/range/test_kernels.py::test_rows_of_dot_products_keep_a_register_per_row[8]
 tests/passes/range/test_kernels.py::test_rows_of_dot_products_keep_a_register_per_row[auto]
+tests/passes/range/test_kernels.py::test_the_sums_of_one_scan_share_its_limit
 tests/passes/range/test_kkt_assembly.py::test_kkt_assembly_is_one_loop
 tests/passes/range/test_lowering.py::test_a_runtime_scatter_into_zeros_drops_a_negative_index
 tests/passes/range/test_lowering.py::test_automatic_transpose_normalization_preserves_cancellation_order_and_empty_reduction
