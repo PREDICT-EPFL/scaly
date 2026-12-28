@@ -73,13 +73,16 @@ def test_normalization_counts_the_work_of_each_round_once_per_function() -> None
   pairs = [row for row in counted.work if row.function == "_pair"]
   assert {row.function for row in counted.work} == {"caller", "_pair"}
   assert {row.pass_name for row in counted.work} == {"normalize"}
+  (skipped_strip,) = [row for row in counted.work if row.function == "caller" and row.phase == "strip_stop_gradient"]
+  assert skipped_strip.input_nodes > 0
+  assert skipped_strip.visits == skipped_strip.matcher_attempts == skipped_strip.rewrites == 0
   assert [
     (row.phase, row.round, row.input_nodes, row.result_nodes, row.visits, row.revisits, row.matcher_attempts, row.rewrites) for row in pairs
   ] == [
     ("strip_stop_gradient", 0, 8, 11, 11, 3, 2, 2),
-    ("simplify", 1, 7, 9, 10, 3, 17, 1),
+    ("simplify", 1, 7, 9, 7, 0, 12, 1),
     ("cse", 1, 5, 8, 5, 0, 0, 1),
-    ("simplify", 2, 4, 8, 8, 4, 14, 0),
+    ("simplify", 2, 4, 8, 4, 0, 7, 0),
     ("cse", 2, 4, 8, 4, 0, 0, 0),
   ]
 

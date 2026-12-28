@@ -235,7 +235,8 @@ def test_normalization_keeps_distinct_signed_zeros_and_nan_payloads() -> None:
 
   lower_function(fn, observe_expr=lambda _name, normalized: observed.append(normalized))
 
-  assert observed[0].outputs == tuple(sc.const(value) for value in bits.view(np.float64))
+  values = np.array([out.value for out in observed[0].outputs], dtype=np.float64)
+  np.testing.assert_array_equal(values.view(np.uint64), bits)
 
 
 @pytest.mark.skipif(not _HAVE_CC, reason="no C compiler available for JIT numeric check")

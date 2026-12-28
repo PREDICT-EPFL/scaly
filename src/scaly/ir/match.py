@@ -144,17 +144,32 @@ def rewrite[Node: _HasOpArgs](
   because their lowering hints depend on traversal provenance. A node other than the root that is a
   ``leaf`` stays as it is, with everything below it.
   """
-  if memo is not None and isinstance(root, Expr):
-    raise ValueError("caller memoization is only supported for Program nodes")
-  if memo is not None and root in memo:
+  if memo is not None and not isinstance(root, Expr) and root in memo:
     return memo[root]
+  return _rewrite_many((root,), patterns, rebuild=rebuild, fixpoint=fixpoint, revisit=revisit, max_steps=max_steps, memo=memo, leaf=leaf)[0]
+
+
+def _rewrite_many[Node: _HasOpArgs](
+  roots: tuple[Node, ...],
+  patterns: Iterable[Pattern[Node]] | PatternMatcher[Node],
+  *,
+  rebuild: Callable[[Node, tuple[Node, ...]], Node] | None = None,
+  fixpoint: bool = True,
+  revisit: bool = False,
+  max_steps: int = 1_000_000,
+  memo: dict[Node, Node] | None = None,
+  leaf: Callable[[Node], bool] | None = None,
+) -> tuple[Node, ...]:
+  """Rewrite all roots in one walk, with one replacement budget for the batch."""
+  if memo is not None and roots and isinstance(roots[0], Expr):
+    raise ValueError("caller memoization is only supported for Program nodes")
   matcher = patterns if isinstance(patterns, PatternMatcher) else PatternMatcher(patterns)
   rebuild = rebuild or cast(Callable[[Node, tuple[Node, ...]], Node], rebuild_expr)
   done: dict[Node, Node] = {}
   lowerings: dict[Node, Lowering] = {}
   forward: dict[Node, Node] = {}
   steps = 0
-  stack: list[tuple[Node, bool]] = [(root, False)]
+  stack = [(root, False) for root in reversed(roots)]
   while stack:
     node, ready = stack.pop()
     if node in done:
@@ -162,7 +177,7 @@ def rewrite[Node: _HasOpArgs](
     if memo is not None and node in memo:
       done[node] = memo[node]
       continue
-    if leaf is not None and node is not root and leaf(node):
+    if leaf is not None and node not in roots and leaf(node):
       done[node] = node
       continue
     if not ready:
@@ -189,8 +204,11 @@ def rewrite[Node: _HasOpArgs](
       if steps > max_steps:
         names = sorted({getattr(p.replacement, "__qualname__", repr(p.replacement)) for p in matcher.candidates(cur.op)})
         raise RuntimeError(f"rewrite exceeded {max_steps} steps at {cur.op} with patterns {names}")
-      if isinstance(new, Expr):
-        new = cast(Node, _apply_lowering(new, lowering, preserve_identity=new in lowerings))
+      if isinstance(new, Expr) and lowering != "auto" and new.lowering != lowering:
+        # A replacement may be interned with a node from another result. Only the matched
+        # expression's own operands need an identity wrapper to keep their work shared.
+        reused = new.op not in (ExprOp.CONST, ExprOp.INPUT) and (new in cur.args or new in toposort(cur.args))
+        new = cast(Node, _apply_lowering(new, lowering, preserve_identity=reused))
       if revisit:
         forward[node] = new
         stack.extend(((node, True), (new, False)))
@@ -201,14 +219,13 @@ def rewrite[Node: _HasOpArgs](
       done[node] = cur
       if isinstance(node, Expr):
         lowerings[node] = lowering
-        lowerings[cur] = lowering
       if memo is not None:
         memo[node] = cur
   if isinstance(matcher, _CountingMatcher):
     matcher.visits += len(done)
     matcher.rewrites += steps
     matcher.seen.update(done)
-  return done[root]
+  return tuple(done[root] for root in roots)
 
 
 def _replace_args(expr: Expr, replacements: dict[int, Expr]) -> Expr:

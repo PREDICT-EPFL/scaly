@@ -14,7 +14,7 @@ from ...ir.match import Pattern, _CountingMatcher, rewrite
 from ...ir.program import ProgramNode, ProgramOp
 from ...ir.types import DType, dtypes
 from ...utils.names import NameScope
-from ..expr import SIMPLIFY_PATTERNS, _cse_many, _simplify, simplify
+from ..expr import SIMPLIFY_PATTERNS, _cse_many, _simplify_many
 
 
 ExprObserver = Callable[[str, ConcreteFunction], None]
@@ -88,16 +88,18 @@ def _normalize_function(
   results = fun.results if residuals else fun.outputs
   strip = (Pattern[Expr](ExprOp.STOP_GRADIENT, lambda e: True, lambda e: e.args[0]),)
   strip_matcher = strip if observe_work is None else _CountingMatcher(strip)
-  outputs = tuple(rewrite(out, strip_matcher, revisit=True) for out in results)
+  nodes = fun.nodes if residuals or not (fun.rules and fun.rules.residuals) else topo(results)
+  outputs = tuple(rewrite(out, strip_matcher, revisit=True) for out in results) if any(n.op == ExprOp.STOP_GRADIENT for n in nodes) else results
   if observe_work is not None and isinstance(strip_matcher, _CountingMatcher):
     observe_work(_rewrite_work(symbol, "strip_stop_gradient", 0, results, strip_matcher))
     strip_matcher.seen.clear()
   for round_ in range(1, 5):
+    matcher = _CountingMatcher(SIMPLIFY_PATTERNS) if observe_work is not None else None
+    simplified = _simplify_many(outputs, matcher)
     if observe_work is None:
-      normalized = _cse_many(simplify(output) for output in outputs)
+      normalized = _cse_many(simplified)
     else:
-      matcher = _CountingMatcher(SIMPLIFY_PATTERNS)
-      simplified = tuple(_simplify(output, matcher) for output in outputs)
+      assert matcher is not None
       observe_work(_rewrite_work(symbol, "simplify", round_, outputs, matcher))
       matcher.seen.clear()
       result_nodes = sum(len(topo((root,))) for root in simplified)

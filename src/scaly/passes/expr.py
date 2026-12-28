@@ -12,7 +12,7 @@ import numpy as np
 
 from ..ad.rules import ELEMENTWISE
 from ..ir.expr import _index_values, Expr, ExprOp, _uniform, matmul, stack, topo
-from ..ir.match import Pattern, PatternMatcher, _replace_args, rewrite
+from ..ir.match import Pattern, PatternMatcher, _replace_args, _rewrite_many
 from ..ir.types import _uniform_value
 from .arith import ARITH_EXPR, fold
 
@@ -28,11 +28,11 @@ def simplify(expr: Expr) -> Expr:
   Also folds elementwise and matrix products with no possible nonzero terms, and sums,
   gathers, scatters, stacks and concatenations of known zeros.
   """
-  return _simplify(expr, SIMPLIFY_PATTERNS)
+  return _simplify_many((expr,))[0]
 
 
-def _simplify(expr: Expr, patterns: tuple[Pattern[Expr], ...] | PatternMatcher[Expr]) -> Expr:
-  return rewrite(expr, patterns, fixpoint=False, revisit=True, max_steps=100_000)
+def _simplify_many(outputs: tuple[Expr, ...], patterns: tuple[Pattern[Expr], ...] | PatternMatcher[Expr] | None = None) -> tuple[Expr, ...]:
+  return _rewrite_many(outputs, SIMPLIFY_PATTERNS if patterns is None else patterns, fixpoint=False, revisit=True, max_steps=100_000)
 
 
 def cse(expr: Expr) -> Expr:

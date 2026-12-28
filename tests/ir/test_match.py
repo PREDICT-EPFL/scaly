@@ -6,7 +6,7 @@ import pytest
 
 import scaly as sc
 from scaly.ir.expr import ExprOp
-from scaly.ir.match import Pattern, rewrite
+from scaly.ir.match import Pattern, _rewrite_many, rewrite
 from scaly.ir.program import ProgramNode, ProgramOp, add, buffer, const_float, load, var, view
 from scaly.ir.types import dtypes
 from scaly.passes.program._common import rebuild_program
@@ -70,6 +70,17 @@ def test_max_steps_names_the_offending_pattern() -> None:
 
   with pytest.raises(RuntimeError, match="grow"):
     rewrite(x + 1.0, [Pattern(ExprOp.ADD, lambda e: True, grow)], max_steps=10)
+
+
+def test_batch_budget_counts_each_shared_rewrite_once() -> None:
+  x, y = sc.sym("x"), sc.sym("y")
+  shared, distinct = x + 0.0, y + 0.0
+  outputs = (shared, distinct, shared)
+  pattern = Pattern(ExprOp.ADD, lambda e: True, lambda e: e.args[0])
+
+  assert _rewrite_many(outputs, (pattern,), revisit=True, max_steps=2) == (x, y, x)
+  with pytest.raises(RuntimeError, match="rewrite exceeded 1 steps"):
+    _rewrite_many(outputs, (pattern,), revisit=True, max_steps=1)
 
 
 def test_revisit_rejects_a_replacement_that_contains_the_replaced_node() -> None:

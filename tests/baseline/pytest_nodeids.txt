@@ -4068,6 +4068,7 @@ tests/ir/test_expr.py::test_substitute_rejects_incompatible_shape_or_dtype
 tests/ir/test_expr.py::test_uniform_constant_storage_does_not_depend_on_creation_order[False]
 tests/ir/test_expr.py::test_uniform_constant_storage_does_not_depend_on_creation_order[True]
 tests/ir/test_expr.py::test_uniform_constants_keep_compact_immutable_storage_and_bitwise_keys
+tests/ir/test_match.py::test_batch_budget_counts_each_shared_rewrite_once
 tests/ir/test_match.py::test_deep_program_chain_does_not_recurse
 tests/ir/test_match.py::test_expression_nodes_reject_caller_memo[False]
 tests/ir/test_match.py::test_fixpoint_retries_per_node_and_single_application_does_not
@@ -5314,6 +5315,9 @@ tests/passes/range/test_lowering.py::test_matrix_contractions_keep_reference_ord
 tests/passes/range/test_lowering.py::test_matrix_contractions_keep_reference_order[shape7]
 tests/passes/range/test_lowering.py::test_matrix_contractions_keep_reference_order[shape8]
 tests/passes/range/test_lowering.py::test_normalization_keeps_constant_and_conflicting_function_hints
+tests/passes/range/test_lowering.py::test_normalization_keeps_distinct_signed_zeros_and_nan_payloads
+tests/passes/range/test_lowering.py::test_normalization_keeps_replacement_hints_local_to_each_result[False]
+tests/passes/range/test_lowering.py::test_normalization_keeps_replacement_hints_local_to_each_result[True]
 tests/passes/range/test_lowering.py::test_normalization_preserves_shared_work_across_hinted_outputs[compile]
 tests/passes/range/test_lowering.py::test_normalization_preserves_shared_work_across_hinted_outputs[none]
 tests/passes/range/test_lowering.py::test_normalization_preserves_shared_work_across_hinted_outputs[simplify]

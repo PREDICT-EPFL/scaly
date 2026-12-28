@@ -750,8 +750,7 @@ def fold_table(node: RangeNode) -> RangeNode | None:
       return None
     return index(table(unique.view(data.dtype)), from_box(inverse.reshape(shape).astype(np.int64), ordered))
   out = from_box(data, ordered)
-  affine_position = node.dtype == dtypes.int64 and affine(data) is not None
-  return out if n <= longest or affine_position or _facts(out)[1] < longest else None
+  return out if n <= longest or (node.dtype == dtypes.int64 and affine(data) is not None) or _facts(out)[1] < longest else None
 
 
 def _rule(op: object, predicate: Callable[[RangeNode], bool], rule: Callable[[RangeNode], RangeNode | None]) -> Pattern[RangeNode]:
