@@ -364,16 +364,24 @@ def _join(
   below: dict[RangeNode, set[str]] = {}
   for n in order:
     below[n] = set().union(*(below[a] for a in n.args), {n.attrs["invocation"]} if n.op in CONTROL else ())
+
+  @cache
+  def prologue(body: RangeGraph) -> set[RangeNode]:
+    return set(toposort(body.hoisted))
+
   keys = list(maps)
   for i, a in enumerate(keys):
     for b in keys[i + 1 :]:
       first, second = (next(iter(maps[key].values())) for key in (a, b))
       if first.attrs["length"] != second.attrs["length"] or _kind(maps[a]) != _kind(maps[b]):
         continue
+      consumer = second.attrs["body"]
       direct = {
         s: n
         for s, n in enumerate(second.args)
-        if n in maps[a].values() and _window(_Read(second, None, s), n.attrs["sizes"][n.attrs["output"]]) == _Window(0, first.attrs["length"])
+        if n in maps[a].values()
+        and consumer.inputs[s] not in prologue(consumer)
+        and _window(_Read(second, None, s), n.attrs["sizes"][n.attrs["output"]]) == _Window(0, first.attrs["length"])
       }
       if any(a in below[n] for s, n in enumerate(second.args) if s not in direct) or any(b in below[n] for n in first.args):
         continue

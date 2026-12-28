@@ -309,6 +309,22 @@ def test_a_map_joins_one_that_hands_a_part_of_its_rows_to_a_call():
   np.testing.assert_allclose(fn(np.array([-3.0, 1.0, -2.0, 2.0])), [4.0, 3.0, 3.0, 4.0])
 
 
+def test_a_partial_row_read_in_a_map_prologue_keeps_its_producer():
+  wide, narrow = sc.sym("wide", 3), sc.sym("narrow", 2)
+  producer = _function("prologue_producer", [wide], [(wide.sin() * wide.exp()).block()])
+  consumer = _function("prologue_consumer", [narrow], [(narrow.sin() * narrow.exp()).sum().block()])
+  z = sc.sym("z", (1, 3))
+  rows = sc.vmap(producer, 1)(z)
+  result = sc.vmap(consumer, 1)(sc.window(rows.ravel(), 1, 0))
+  fn = _function("partial_row_prologue", [z], [rows, result])
+  data = np.array([[-0.7, 0.3, 0.5]])
+  expected = np.sin(data) * np.exp(data)
+  part = expected[:, 1:]
+  actual_rows, actual_result = fn(data)
+  np.testing.assert_allclose(actual_rows, expected)
+  np.testing.assert_allclose(actual_result, (np.sin(part) * np.exp(part)).sum(axis=1))
+
+
 def test_two_block_gathers_upstream_of_map_still_fuse():
   length = 8
   x = sc.sym("x", 2)
