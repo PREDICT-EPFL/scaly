@@ -237,7 +237,7 @@ A rule about values is now a function over stores, with no question about memory
 any loop, the prototype's rule B, is six lines. Four kinds of change are still expensive:
 
 - **Conditions.** `demand.py` is the newest file and held both late bugs. Change it only with new random programs running, `uv run pytest -m slow tests/fuzz`.
-- **Products** no longer have choices of their own. The next section but two, *One rule for sums*, says what replaced them.
+- **Products** had five separate choices in `schedule.py`. *One rule for sums* below replaced them.
 - **The cost of a value** is computed by four functions with four purposes.
 - **The number of lanes** is stored in three layers, so running float32 in twice as many lanes touches all of them.
 
@@ -272,8 +272,8 @@ Open:
 2. **May the order of a sum depend on the size budget?** It does on `main` too: a five-term sum is written out in order, or is a
    loop with partial sums, depending on how much else is written out.
 3. **Vector lanes always use the full width**, except in outputs computed together when the target is not known, which use registers of four lanes.
-4. **Who picks block sizes.** Decision 14 of the roadmap leaves them to the author. The branch lets the compiler compute up to
-   enough independent outputs together to fill eight registers, and nothing larger.
+4. **Who picks block sizes.** Decision 14 of the roadmap leaves them to the author. The compiler
+   computes enough independent outputs together to fill eight registers, and nothing larger.
 
 The branch departs from the roadmap in the last point, and from `range_ir_2026_12_02/design.md` in having no scatter-add operation, no
 separate in-place proof, and one more step between scheduling and storage.
@@ -328,6 +328,39 @@ with both compilers, whose loops are interchanged instead of grouped (what the r
 `unbumpercars/hess/4` at 1.19 with GCC on the EPYC, `npmpc_decoder/hess/64` at 1.05 with GCC, `micro_panel/factor/8` at 1.06 and 1.37 with Clang, and
 `cholesky/factor/16` at 1.14 with Clang on the Xeon.
 
+## One rule for sums
+
+On 2026-12-28 the choices made for products were replaced ([#741](https://github.com/PREDICT-EPFL/scaly/issues/741)). The rebuild had made
+products with a transposed operand, and products with few columns, up to 3.5 times slower than before it.
+
+- **The rule.** Neighbouring sums run together until they fill eight registers, and rows fill a group that has registers left. Lanes that read
+  entries apart copy the operand first when at least 32 outputs use the copy, the output of four groups. Both statements are about how operands are read and how large they are.
+- **What it deleted.** The interchange of loops for the cache with its estimate of the L1 size, the copy of a scalar operand, the placement of
+  products, the choice of the lane axis of a matrix-vector product, and the cap of four registers.
+- **Why eight registers.** A core starts two multiply-adds per cycle and each takes four, so fewer sums leave it waiting. Eight sums, the shared operand and one loaded entry fit
+  in the 16 registers of AVX2.
+- **Clang unrolled such a loop once more**, ran out of registers and passed one sum through memory on every turn, which held back the whole loop. The renderer now turns
+  unrolling off for loops with eight vector sums, for Clang only. GCC does not unroll them.
+- **Lanes of 8** fill their registers when the target is known. When it is not, a register has four lanes, because on two-lane targets each is split in two.
+- **Tried and dropped.** Swapping the two outer loops, so that a group runs over rows of the copied operand, gained up to 45% on a few large products and lost up to 60% on
+  others at four lanes. Four sums per group for scalar sums was slower everywhere. A copy that pays off after 16 outputs measured the same as after 32.
+- **Known losses.** On two-lane Apple cores with operands beyond the L1 cache, a 64x512x64 product takes 1.44 times as long as with the interchange, and 1x512x64 takes 1.50. Panels sized
+  for the cache are left to the author (Decision 14).
+
+Timed on hosted machines with GCC 13.3 and Clang 20, time divided by that of the compiler before the rebuild. Every product takes less time, or the same within 1%:
+
+| Product | GCC, 4 lanes | Clang, 4 lanes | Clang, 8 lanes |
+|---|--:|--:|--:|
+| 32x64 by 64x32 | 0.35 to 0.44 | 0.40 to 0.79 | 0.55 |
+| 64x128 by 128x64 | 0.29 to 0.51 | 0.68 to 0.80 | 0.71 |
+| 32x128 by 128x4 | 0.58 to 0.60 | 0.65 to 0.74 | 0.65 |
+| 32x64 by (32x64)ᵀ | 0.71 | 0.69 to 0.74 | 0.92 to 0.94 |
+| 64x128 by (64x128)ᵀ | 0.66 to 0.67 | 0.64 to 0.68 | 0.91 to 0.92 |
+| 32x128 by (4x128)ᵀ | 1.00 to 1.01 | 1.00 to 1.01 | 0.69 |
+
+Four lanes are an Intel Xeon 6975P-C and an AMD EPYC 9V74 (with Clang also an EPYC 7763), eight lanes the Xeon. Zen 5 and la015 were not timed. The last product has four columns, so one pass
+computes all of it both before and after.
+
 ## Tried and dropped: decide which entries are stored in one place
 
 `rangeify` chooses the entries of a stored value from its readers, and `demand.py` cuts stores again later. tinygrad's
@@ -369,4 +402,3 @@ Done: the random tester is on `main`, in `tests/fuzz/`, and debug builds check t
 
 The renderer has three rules about the target that were measured only on ARM: `restrict`, the maximum instruction, and keeping clang from
 vectorizing across loops already written in blocks (needed by one benchmark on the Mac). Switch each off in turn on la015 and keep what matters there.
-
