@@ -202,7 +202,7 @@ def _check_control(n: RangeNode, spec: Spec, checked: _CheckedControls) -> tuple
 
 
 def _same_items(a: object, b: object) -> bool:
-  return a is b or type(a) is tuple is type(b) and len(a) == len(b) and all(map(is_, a, b))
+  return a is b or isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) and all(map(is_, a, b))
 
 
 def _same_invocation(n: RangeNode, previous: RangeNode) -> bool:
@@ -214,7 +214,7 @@ def _same_invocation(n: RangeNode, previous: RangeNode) -> bool:
     if name in {"output", "size"}:
       continue
     other = n.attrs.get(name, _MISSING)
-    if name == "outputs" and type(value) is tuple is type(other) and len(value) == len(other):
+    if name == "outputs" and isinstance(value, tuple) and isinstance(other, tuple) and len(value) == len(other):
       if all(map(_same_items, value, other)):
         continue
     elif _same_items(value, other):

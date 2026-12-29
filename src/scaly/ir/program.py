@@ -31,6 +31,7 @@ import weakref
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -212,8 +213,26 @@ def _attr_key(v: Any) -> Any:
   return v
 
 
+class _KeyedTuple(tuple):
+  """An interned node's tuple attribute, with its key. Nodes rebuilt from the node share both, however long the tuple is."""
+
+  key: Any
+
+
 def _attrs_key(attrs: Mapping[str, Any]) -> tuple[Any, ...]:
-  return tuple((k, _attr_key(v)) for k, v in sorted(attrs.items())) if attrs else ()
+  return tuple((k, v.key if type(v) is _KeyedTuple else _attr_key(v)) for k, v in sorted(attrs.items())) if attrs else ()
+
+
+def _frozen_attrs(attrs: Mapping[str, Any], key: tuple[Any, ...]) -> Mapping[str, Any]:
+  """``attrs`` as an immutable copy that remembers the part of ``key``, its ``_attrs_key``, of each tuple."""
+  keys = dict(key)
+  out = {}
+  for name, value in attrs.items():
+    if type(value) is not _KeyedTuple and type(value := frozen(value)) is tuple:
+      value = _KeyedTuple(value)
+      value.key = keys[name]
+    out[name] = value
+  return MappingProxyType(out)
 
 
 # ``init=False``: ``__new__`` is the whole constructor. A generated ``__init__`` would run again on
@@ -242,14 +261,15 @@ class ProgramNode:
     dtype: DType,
   ) -> "ProgramNode":
     attrs = attrs or {}
-    key = (op.value, tuple(weakref.ref(a) for a in args), _attrs_key(attrs), dtype)
+    attrs_key = _attrs_key(attrs)
+    key = (op.value, tuple(weakref.ref(a) for a in args), attrs_key, dtype)
     cached = _PROGRAM_NODE_CACHE.get(key)
     if cached is not None:
       return cached
     instance = object.__new__(cls)
     object.__setattr__(instance, "op", op)
     object.__setattr__(instance, "args", tuple(args))
-    object.__setattr__(instance, "attrs", frozen(attrs))
+    object.__setattr__(instance, "attrs", _frozen_attrs(attrs, attrs_key))
     object.__setattr__(instance, "dtype", dtype)
     _PROGRAM_NODE_CACHE[key] = instance
     return instance
