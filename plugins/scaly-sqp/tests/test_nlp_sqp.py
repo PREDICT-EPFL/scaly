@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
+from typing import Annotated
 
 import numpy as np
 import pytest
 
 from scaly.function.model import as_concrete
 import scaly as sc
+from examples.closed_loop.race_car import race_car_mpc
 from tests.solvers.problem_helpers import render_solver_source as render_c_source
 from scaly.ir.types import SparsityPattern
 from scaly_piqp import PIQP_VERSION
@@ -264,6 +266,33 @@ def test_sqp_sparse_and_dense_qp_interfaces_agree() -> None:
     np.testing.assert_allclose(sparse_out[key], dense_out[key], rtol=1e-6, atol=1e-8, err_msg=key)
   assert sparse_stats is not None and dense_stats is not None
   assert sparse_stats.iter == dense_stats.iter
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("qp", ["sparse", "dense"])
+@pytest.mark.parametrize("hub", range(7))
+def test_sqp_solves_a_shared_variable_at_every_position(hub: int, qp: str) -> None:
+  """One variable multiplies six others that have no curvature of their own. Eliminating those first
+  leaves pivots the size of the regularization, which a correction taken from the pivots amplifies."""
+  leaves = [i for i in range(7) if i != hub]
+
+  @sc.problem(f"sqp_hub_{hub}")
+  def problem(x: Annotated[sc.VectorXd, 7]) -> sc.ProblemSpec[sc.Expr]:
+    h = x[hub]
+    cost = 0.5 * (h - 1) ** 2 + (2 + h) * sum(x[i] for i in leaves)
+    return sc.ProblemSpec(minimize=cost, lb=sc.const(np.zeros(7)), ub=sc.const(np.full(7, 2.0)))
+
+  solver = sc.solver(problem, "sqp", options={"qp": qp})
+  x, *_ = solver(())
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  assert x[hub] == pytest.approx(1.0, abs=1e-4)
+
+
+def test_sqp_factorizes_the_race_car_once_in_a_low_fill_order() -> None:
+  source = render_c_source(sc.solver(race_car_mpc, "sqp").function)
+  factor = re.findall(r"static double ldl_x\[(\d+)\]", source)
+  assert len(factor) == 1 and int(factor[0]) < 2000
+  assert source.count("ldl_x[p] * yi") == 1
 
 
 @pytest.mark.solver("sqp")
