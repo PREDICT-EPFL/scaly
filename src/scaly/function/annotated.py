@@ -763,7 +763,16 @@ def _read_spec(
 
 def annotation_scope(frame: FrameType) -> Callable[[Callable[..., Any]], Mapping[str, Any]]:
   """Use local aliases only in the scope that defined the body."""
-  module, localns = frame.f_globals, frame.f_locals
+  module = frame.f_globals
+  localns: Mapping[str, Any] = frame.f_locals
+  if "__qualname__" in frame.f_locals:
+    merged = dict(frame.f_locals)
+    parent = frame.f_back
+    while parent is not None and parent.f_globals is module and parent.f_code.co_name != "<module>":
+      for k, v in parent.f_locals.items():
+        merged.setdefault(k, v)
+      parent = parent.f_back
+    localns = merged
   code = frame.f_code
   arguments = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
 
@@ -777,20 +786,36 @@ def annotation_scope(frame: FrameType) -> Callable[[Callable[..., Any]], Mapping
   return scope
 
 
-def signature(fn: Callable[..., Any], name: str, localns: Mapping[str, Any], *, symbolic_only: bool = False) -> tuple[tuple[_Spec, ...], Any] | None:
+def signature(
+  fn: Callable[..., Any],
+  name: str,
+  localns: Mapping[str, Any],
+  *,
+  symbolic_only: bool = False,
+  skip_first: bool = False,
+) -> tuple[tuple[_Spec, ...], Any] | None:
   """Read positional inputs, leaving the return annotation to the respective decorator."""
-  parameters = inspect.signature(fn).parameters
+  parameters = list(inspect.signature(fn).parameters.values())
+  first: inspect.Parameter | None = None
+  if skip_first:
+    if not parameters:
+      raise TypeError(f"{name}: bound method requires at least one parameter")
+    first = parameters.pop(0)
+    if first.kind not in (first.POSITIONAL_ONLY, first.POSITIONAL_OR_KEYWORD):
+      raise TypeError(f"{name}: bound method receiver {first.name!r} must be positional")
   try:
     hints = get_type_hints(fn, localns=dict(localns), include_extras=True)
   except NameError as exc:
     raise TypeError(f"{name}: cannot resolve annotation {exc.name!r}; define it in the decorating scope or at module level") from exc
+  if first is not None:
+    hints.pop(first.name, None)
   if not hints:
     return None
   if not symbolic_only and len(parameters) > 8:
     raise TypeError(f"{name}: annotated functions take at most 8 parameters; nest more in Tup")
   owner = getattr(fn, "__qualname__", "").rpartition(".")[0] if localns else None
   specs = []
-  for parameter in parameters.values():
+  for parameter in parameters:
     if parameter.kind not in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD) or parameter.default is not parameter.empty:
       raise TypeError(f"{name}: parameter {parameter.name!r} must be positional and have no default")
     if parameter.name not in hints:
@@ -799,9 +824,16 @@ def signature(fn: Callable[..., Any], name: str, localns: Mapping[str, Any], *, 
   return tuple(specs), hints.get("return")
 
 
-def declarations(fn: Callable[..., Any], name: str, localns: Mapping[str, Any], *, symbolic_only: bool = False) -> tuple[_Spec, _Spec | None] | None:
+def declarations(
+  fn: Callable[..., Any],
+  name: str,
+  localns: Mapping[str, Any],
+  *,
+  symbolic_only: bool = False,
+  skip_first: bool = False,
+) -> tuple[_Spec, _Spec | None] | None:
   """Build the function specs. A missing return annotation leaves outputs to tracing."""
-  declared = signature(fn, name, localns, symbolic_only=symbolic_only)
+  declared = signature(fn, name, localns, symbolic_only=symbolic_only, skip_first=skip_first)
   if declared is None:
     return None
   inputs, result = declared

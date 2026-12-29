@@ -294,21 +294,10 @@ class RiccatiAugmentedKKT:
       n=n, m_a=self.m_a, hess_pat=hess_pat, a_all_pat=a_all_pat, orig_to_all=orig_to_all, layout=layout
     )
 
-    # Pre-build per-segment scan body Functions and outlined factor/substitution Functions once (O(1) C in horizon N).
+    # Pre-build per-segment scan body Functions once (O(1) C in horizon N).
     self._fac_bodies = [self._build_seg_factor_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
     self._bwd_bodies = [self._build_seg_bwd_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
     self._fwd_bodies = [self._build_seg_fwd_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
-
-    @function("riccati_factor", symbolic_only=True)
-    def factor_fn(stage_in: _StageInputs) -> tuple[Expr, RiccatiFactors]:
-      return self._factor_impl(stage_in)
-
-    @function("riccati_sub", symbolic_only=True)
-    def sub_fn(res_x: Expr, res_z: Expr, factors: RiccatiFactors) -> tuple[Expr, Expr]:
-      return self._substitute_impl(res_x, res_z, factors)
-
-    self._factor_fn = factor_fn
-    self._sub_fn = sub_fn
 
   def _build_seg_factor_fn(self, seg: _StageSegment, s_idx: int) -> Any:
     nx, nu, ml = seg.nx, seg.nu, seg.m_loc
@@ -438,7 +427,8 @@ class RiccatiAugmentedKKT:
     Dloc_N = gather(D_eff, index(t.loc_idx.ravel())) if t.m_loc > 0 else zeros(0)
     return _StageInputs(tuple(segs), e_valid, H_t, C_N, Dx_N, Dloc_N)
 
-  def _factor_impl(self, v: _StageInputs) -> tuple[Expr, RiccatiFactors]:
+  @function("riccati_factor", symbolic_only=True, outline=True)
+  def _factor_fn(self, v: _StageInputs) -> tuple[Expr, RiccatiFactors]:
     t = self._term
     M_N = v.H_N + diag(v.Dx_N)
     if t.m_loc > 0:
@@ -469,7 +459,8 @@ class RiccatiAugmentedKKT:
     ok = ok & v.e_valid & equal(st_0, const_int(0))
     return ok, RiccatiFactors(tuple(s for s in seg_states if s is not None), v.C_N, v.Dloc_N, L_N, K_N, L_0, P)
 
-  def _substitute_impl(self, res_x: Expr, res_z: Expr, fac: RiccatiFactors) -> tuple[Expr, Expr]:
+  @function("riccati_sub", symbolic_only=True, outline=True)
+  def _sub_fn(self, res_x: Expr, res_z: Expr, fac: RiccatiFactors) -> tuple[Expr, Expr]:
     """One O(N) backward + forward Riccati substitution for ``[H+Dx, A^T; A, -D_eff] [dx; dlam] = [res_x; res_z]``."""
     t = self._term
     m_N = -gather(res_x, index(t.z_idx.ravel()))

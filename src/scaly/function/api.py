@@ -20,7 +20,7 @@ from ..ir.types import SparsityPattern
 from .annotated import AnyTensor, Bare, BareResult, DenseTensor, DerivativeLayout, Seeded, Symbolic, Tup, annotation_scope, declarations
 from .concrete import ConcreteFunction, CustomRules
 from .factory import Adj, Fwd, Grad, Hess, Jac, SpHess, SpJac
-from .model import Function, _traced, derived_name, lift
+from .model import Function, _MethodFunction, _traced, derived_name, lift
 from .spec import _Spec, _DenseNumerical, _Tuple, _Hole, _Leaf, append_parameter
 
 
@@ -50,19 +50,22 @@ class _SymbolicOnly(Protocol):
 @overload
 def function[*Ps, R](fn: Callable[[*Ps], R], /) -> Function[Tup[*Ps], R]: ...
 @overload
-def function(label: str, /) -> _Named: ...
+def function(label: str, /, *, outline: bool = False) -> _Named: ...
 @overload
-def function(*, bare: Literal[True]) -> _BareDecorator: ...
+def function(*, outline: Literal[True]) -> _Named: ...
 @overload
-def function(*, symbolic_only: Literal[True]) -> _SymbolicOnly: ...
+def function(*, bare: Literal[True], outline: bool = False) -> _BareDecorator: ...
 @overload
-def function(label: str, /, *, symbolic_only: Literal[True]) -> _SymbolicOnly: ...
+def function(*, symbolic_only: Literal[True], outline: bool = False) -> _SymbolicOnly: ...
+@overload
+def function(label: str, /, *, symbolic_only: Literal[True], outline: bool = False) -> _SymbolicOnly: ...
 def function(
   body: Callable[..., Any] | str | None = None,
   /,
   *,
   bare: bool = False,
   symbolic_only: bool = False,
+  outline: bool = False,
 ) -> Any:
   """Trace a body once for each combination of input shapes, dtypes and sparsity patterns.
 
@@ -71,50 +74,92 @@ def function(
   determines the input structure too. Use ``@function(bare=True)`` to ignore annotations,
   or ``@function(symbolic_only=True)`` (optionally with a name) for graph-internal functions
   that accept ``sc.Expr``, plain tuples and ``NamedTuple`` records and are called symbolically only.
+
+  Pass ``outline=True`` to keep the function as its own C procedure at every call site:
+  ``scalarize`` will not expand calls to it into callers, and C codegen marks it ``noinline``.
+  This is orthogonal to ``.scalar()`` / ``.block()``, which govern the function's own body.
   """
   if bare and symbolic_only:
     raise TypeError("choose bare=True or symbolic_only=True, not both")
+  frame = sys._getframe(1)
+  in_class = "__qualname__" in frame.f_locals
   if body is None:
     if bare:
-      return _bare
+      return lambda fn: _bare(fn, None, outline=outline)
     if symbolic_only:
-      scope = annotation_scope(sys._getframe(1))
-      return lambda fn: _symbolic_only(fn, None, scope(fn))
+      scope = annotation_scope(frame)
+      return lambda fn: _symbolic_only(fn, None, scope(fn), in_class=in_class, outline=outline)
+    if outline:
+      scope = annotation_scope(frame)
+      return lambda fn: _annotated(fn, None, scope(fn), in_class=in_class, outline=True)
     raise TypeError(
       "use @sc.function to read annotations, @sc.function(symbolic_only=True) for symbolic-only functions, or @sc.function(bare=True) to ignore them"
     )
   if bare:
     raise TypeError("use @sc.function(bare=True) without a body or name")
-  scope = annotation_scope(sys._getframe(1))
+  scope = annotation_scope(frame)
   if isinstance(body, str):
     if symbolic_only:
-      return lambda fn: _symbolic_only(fn, body, scope(fn))
-    return lambda fn: _annotated(fn, body, scope(fn))
+      return lambda fn: _symbolic_only(fn, body, scope(fn), in_class=in_class, outline=outline)
+    return lambda fn: _annotated(fn, body, scope(fn), in_class=in_class, outline=outline)
   if symbolic_only:
     raise TypeError("use @sc.function(symbolic_only=True) or @sc.function('name', symbolic_only=True)")
-  return _annotated(body, None, scope(body))
+  if outline:
+    raise TypeError("use @sc.function(outline=True) or @sc.function('name', outline=True)")
+  return _annotated(body, None, scope(body), in_class=in_class, outline=False)
 
 
-def _bare(fn: Callable[..., Any], name: str | None = None) -> Function[Any, Any]:
+def _is_method_receiver(fn: Callable[..., Any]) -> bool:
+  params = tuple(inspect.signature(fn).parameters.values())
+  if not params or params[0].kind not in (params[0].POSITIONAL_ONLY, params[0].POSITIONAL_OR_KEYWORD):
+    return False
+  return params[0].name not in getattr(fn, "__annotations__", {})
+
+
+def _bare(fn: Callable[..., Any], name: str | None = None, *, outline: bool = False) -> Function[Any, Any]:
   inputs = None if inspect.signature(fn).parameters else _Tuple(())
-  return _traced(Function(name or getattr(fn, "__name__", "fn"), fn, inputs, None))
+  return _traced(Function(name or getattr(fn, "__name__", "fn"), fn, inputs, None, outline=outline))
 
 
-def _symbolic_only(fn: Callable[..., Any], name: str | None, localns: Mapping[str, Any]) -> Function[Any, Any]:
+def _symbolic_only(
+  fn: Callable[..., Any],
+  name: str | None,
+  localns: Mapping[str, Any],
+  *,
+  in_class: bool = False,
+  outline: bool = False,
+) -> Any:
   function_name = name or getattr(fn, "__name__", "fn")
-  declared = declarations(fn, function_name, localns, symbolic_only=True)
+  if in_class and _is_method_receiver(fn):
+    declared = declarations(fn, function_name, localns, symbolic_only=True, skip_first=True)
+    if declared is not None:
+      return _MethodFunction(function_name, fn, *declared, symbolic_only=True, outline=outline)
+  else:
+    declared = declarations(fn, function_name, localns, symbolic_only=True)
   if declared is None:
     inputs = None if inspect.signature(fn).parameters else _Tuple(())
-    return _traced(Function(function_name, fn, inputs, None, symbolic_only=True))
-  return _traced(Function(function_name, fn, *declared, symbolic_only=True))
+    return _traced(Function(function_name, fn, inputs, None, symbolic_only=True, outline=outline))
+  return _traced(Function(function_name, fn, *declared, symbolic_only=True, outline=outline))
 
 
-def _annotated(fn: Callable[..., Any], name: str | None, localns: Mapping[str, Any]) -> Function[Any, Any]:
+def _annotated(
+  fn: Callable[..., Any],
+  name: str | None,
+  localns: Mapping[str, Any],
+  *,
+  in_class: bool = False,
+  outline: bool = False,
+) -> Any:
   function_name = name or getattr(fn, "__name__", "fn")
-  declared = declarations(fn, function_name, localns)
+  if in_class and _is_method_receiver(fn):
+    declared = declarations(fn, function_name, localns, skip_first=True)
+    if declared is not None:
+      return _MethodFunction(function_name, fn, *declared, outline=outline)
+  else:
+    declared = declarations(fn, function_name, localns)
   if declared is None:
-    return _bare(fn, function_name)
-  return _traced(Function(function_name, fn, *declared))
+    return _bare(fn, function_name, outline=outline)
+  return _traced(Function(function_name, fn, *declared, outline=outline))
 
 
 def _expr_wrt(

@@ -549,7 +549,11 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           source = n.args[2].args[0]
           # The C preparation folds scalar callee layout copies into the callee's accesses.
           if n.args[0].attrs.get("kind") == "private" or (
-            source.op == RangeOp.CALL and source.attrs.get("pure") and templates is not None and templates(source.attrs["callee"]).scalar_kernel
+            source.op == RangeOp.CALL
+            and source.attrs.get("pure")
+            and templates is not None
+            and (callee := templates(source.attrs["callee"])).scalar_kernel
+            and not callee.outline
           ):
             continue
         _, position, value, *loops = n.args

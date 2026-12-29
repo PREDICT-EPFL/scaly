@@ -30,7 +30,7 @@ class Unkeyed(Exception):
 # The fields of a ConcreteFunction the digest reads, and the ones it leaves out: of the specs, which
 # group the flat inputs and outputs, rendering reads only the names and the sparse layouts, and the
 # memo is computed state.
-_FIELDS = ("name", "inputs", "outputs", "output_coloring_widths", "device", "descriptor", "role", "rules")
+_FIELDS = ("name", "inputs", "outputs", "output_coloring_widths", "device", "descriptor", "role", "rules", "outline")
 _NOT_READ = ("input_spec", "output_spec", "symbolic_only", "_memo")
 # The JIT calls the flat ABI. Struct names and nesting affect the optional C header wrapper only.
 _SPEC_READ = ("names", "layouts")

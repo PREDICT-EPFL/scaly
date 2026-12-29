@@ -171,6 +171,7 @@ class ConcreteFunction[Parameters, Result]:
   role: Role | None = None
   rules: CustomRules | None = None
   symbolic_only: bool = False
+  outline: bool = False
   _memo: _Memo = field(init=False, repr=False, default_factory=_Memo)
 
   @classmethod
@@ -187,6 +188,7 @@ class ConcreteFunction[Parameters, Result]:
     descriptor: SolverDescriptor | None = None,
     role: Role | None = None,
     symbolic_only: bool = False,
+    outline: bool = False,
   ) -> ConcreteFunction[Any, Any]:
     """Build a function from a signature and the expressions at its leaves.
 
@@ -205,6 +207,7 @@ class ConcreteFunction[Parameters, Result]:
       descriptor,
       role,
       symbolic_only=symbolic_only,
+      outline=outline,
     )
 
   @classmethod
@@ -217,6 +220,7 @@ class ConcreteFunction[Parameters, Result]:
     output_name: str | None = None,
     output_layout: Literal["csr"] | None = None,
     symbolic_only: bool = False,
+    outline: bool = False,
   ) -> ConcreteFunction[Any, Any]:
     with pause_tracking_created(), trace_scope() as trace_tag:
       symbolic_inputs = inputs.symbols(trace=trace_tag)
@@ -247,7 +251,7 @@ class ConcreteFunction[Parameters, Result]:
       else:
         canonical_inputs = input_exprs
       output_types = outputs.resolved(tuple(expr.type for expr in output_exprs))
-      return cls.build(name, inputs, canonical_inputs, outputs.with_types(output_types), output_exprs, symbolic_only=symbolic_only)
+      return cls.build(name, inputs, canonical_inputs, outputs.with_types(output_types), output_exprs, symbolic_only=symbolic_only, outline=outline)
 
   @classmethod
   def _from_exprs(

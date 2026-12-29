@@ -127,7 +127,7 @@ def lower_function(
       graphs=nested,
       normalize=normalize,
     )
-    graph = replace(graph, auto_scalarize=original not in entries)
+    graph = replace(graph, auto_scalarize=original not in entries, outline=original.outline)
     local = partial(scope.allocate, "s")
     for name, run in (
       ("rangeify", lambda g: g),
@@ -179,7 +179,7 @@ def lower_function(
           "input_count": len(graph.inputs),
           "lowering": normalized._effective_lowering,
           **({"scalarized": True} if graph.scalar_kernel and all(n.op in {ProgramOp.STORE, ProgramOp.ASSIGN} for n in body) else {}),
-          **({"noinline": True} if original.role == "forward" else {}),
+          **({"noinline": True} if original.role == "forward" or original.outline else {}),
         },
         dtype=proc.dtype,
       )
@@ -208,7 +208,9 @@ def lower_function(
   for entry in entries:
     lower(symbols[entry])
   finished = {proc.attrs["name"]: proc for proc in procs}
-  kept = {name for name, proc in finished.items() if proc.attrs.get("lowering") in {"block", "opaque"}}
+  kept = {
+    name for name, proc in finished.items() if proc.attrs.get("lowering") in {"block", "opaque"} or (name in functions and functions[name][0].outline)
+  }
   left: dict[str, dict[str, None]] = {}
   for symbol, operations in refused.items():
     if operations and loops(symbol):  # a later pass can drop the loop of a refused operation

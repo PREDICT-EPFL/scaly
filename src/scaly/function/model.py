@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import cached_property, partial
 import hashlib
 import inspect
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
@@ -36,7 +36,7 @@ from .spec import (
 if TYPE_CHECKING:
   from typing_extensions import TypeForm
   from ..solvers.stats import SolverStats
-  from .annotated import Dual, HasSym, Tup, _Dispatch, _NumericalCall, _SymbolicCall
+  from .annotated import Bare, Dual, HasSym, Symbolic, Tup, _Dispatch, _NumericalCall, _SymbolicCall
 
   class _Instances:
     @overload
@@ -169,6 +169,7 @@ class Function[Parameters, Result]:
   inputs: _Spec | None
   outputs: _Spec | None
   symbolic_only: bool = False
+  outline: bool = False
   if TYPE_CHECKING:
 
     def _declarations(self) -> tuple[Parameters, Result]: ...
@@ -254,6 +255,7 @@ class Function[Parameters, Result]:
       output_name=self.name,
       output_layout="csr" if self.symbolic_only else None,
       symbolic_only=self.symbolic_only,
+      outline=self.outline,
     )
 
   def _build_materialized(self, spec: _Spec, skeleton: Any) -> ConcreteFunction[Any, Any]:
@@ -268,6 +270,7 @@ class Function[Parameters, Result]:
       output_name=self.name,
       output_layout="csr" if self.symbolic_only else None,
       symbolic_only=self.symbolic_only,
+      outline=self.outline,
     )
 
   def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any]:
@@ -282,6 +285,7 @@ class Function[Parameters, Result]:
       output_name=self.name,
       output_layout=layout,
       symbolic_only=self.symbolic_only,
+      outline=self.outline,
     )
 
   def _key_classes(self, skeleton: Any) -> Any:
@@ -497,6 +501,7 @@ class Function[Parameters, Result]:
         instance.input_spec,
         instance.output_spec,
         symbolic_only=instance.symbolic_only,
+        outline=instance.outline,
       ),
     )
     function._cache(function._instance_key(instance.input_spec.types), lambda: instance)
@@ -589,6 +594,98 @@ class Function[Parameters, Result]:
     if self.symbolic_only:
       raise TypeError(f"{self.name}: symbolic-only function has no standalone solver statistics")
     return self.instantiate().solver_stats(name)
+
+  if TYPE_CHECKING:
+
+    @overload
+    def __get__(self, instance: None, owner: type | None = None) -> Function[Parameters, Result]: ...
+    @overload
+    def __get__[Obj, *Ps](
+      self: Function[Symbolic[Obj, *Ps], Result], instance: Obj, owner: type[Obj] | None = None
+    ) -> Function[Symbolic[*Ps], Result]: ...
+    @overload
+    def __get__[Obj, *Ps](self: Function[Tup[Obj, *Ps], Result], instance: Obj, owner: type[Obj] | None = None) -> Function[Tup[*Ps], Result]: ...
+    @overload
+    def __get__[Obj, *Ps](self: Function[Bare[Obj, *Ps], Result], instance: Obj, owner: type[Obj] | None = None) -> Function[Bare[*Ps], Result]: ...
+    @overload
+    def __get__(self, instance: object, owner: type | None = None) -> Function[Any, Result]: ...
+    def __get__(self, instance: Any, owner: type | None = None) -> Any: ...
+  else:
+
+    def __get__(self, instance: Any, owner: type | None = None) -> Function[Any, Any]:
+      if instance is None or self.inputs is not None:
+        return self
+      return _bind_method(
+        self,
+        instance,
+        self.name,
+        self._fn,
+        None,
+        self.outputs,
+        symbolic_only=self.symbolic_only,
+        outline=self.outline,
+      )
+
+
+_BOUND_METHODS_ATTR = "_scaly_bound_methods"
+
+
+def _bind_method(
+  descriptor: object,
+  instance: Any,
+  name: str,
+  fn: Callable[..., Any],
+  inputs: _Spec | None,
+  outputs: _Spec | None,
+  *,
+  symbolic_only: bool,
+  outline: bool,
+) -> Function[Any, Any]:
+  inst_dict = getattr(instance, "__dict__", None)
+  cache: dict[object, Function[Any, Any]] | None = None
+  if isinstance(inst_dict, dict):
+    cache = inst_dict.get(_BOUND_METHODS_ATTR)
+    if cache is None:
+      cache = {}
+      inst_dict[_BOUND_METHODS_ATTR] = cache
+    cached = cache.get(descriptor)
+    if cached is not None:
+      return cached
+  bound_fn = partial(fn, instance)
+  bound_inputs = inputs if inputs is not None else (_Tuple(()) if not inspect.signature(bound_fn).parameters else None)
+  bound = _traced(Function(name, bound_fn, bound_inputs, outputs, symbolic_only=symbolic_only, outline=outline))
+  if cache is not None:
+    cache[descriptor] = bound
+  return bound
+
+
+@dataclass(frozen=True, eq=False, repr=False)
+class _MethodFunction:
+  """Descriptor binding an annotated ``@sc.function`` method per instance without retaining dead instances."""
+
+  name: str
+  _fn: Callable[..., Any]
+  inputs: _Spec | None
+  outputs: _Spec | None
+  symbolic_only: bool = False
+  outline: bool = False
+
+  def __get__(self, instance: Any, owner: type | None = None) -> Any:
+    if instance is None:
+      return self
+    return _bind_method(
+      self,
+      instance,
+      self.name,
+      self._fn,
+      self.inputs,
+      self.outputs,
+      symbolic_only=self.symbolic_only,
+      outline=self.outline,
+    )
+
+  def __call__(self, instance: Any, *args: Any, **kwargs: Any) -> Any:
+    return self.__get__(instance, type(instance))(*args, **kwargs)
 
 
 def as_concrete[P, R](function: Function[P, R] | ConcreteFunction[P, R]) -> ConcreteFunction[P, R]:

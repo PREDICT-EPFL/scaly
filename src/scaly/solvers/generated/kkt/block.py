@@ -176,66 +176,59 @@ class MultistageKKT(KKT[BlockFactors]):
     self._fac_pack = _KKTPack.of(fac0)
     self._n_AT_blocks = len(self._AT_pack.pack(AT0))
 
-    # Build reusable symbolic-only Functions once per instance so each operation emits one shared C procedure.
-    @function("factor_kkt", symbolic_only=True)
-    def factor_fn(
-      P_flat: tuple[Expr, ...], A_flat: tuple[Expr, ...], G_flat: tuple[Expr, ...], delta: Expr, x_reg: Expr, z_reg: Expr
-    ) -> tuple[Expr, BlockFactors]:
-      P_blk = self._P_pack.unpack(P_flat)
-      _, AtA_blk = self._split_A(A_flat)
-      GT_blk = self._GT_pack.unpack(G_flat)
-      z_reg_inv = 1.0 / z_reg
-      G_scaling = self.row_blocks_of(GT_blk, z_reg_inv.sqrt())
-      GT_scaled = self.scale_columns(GT_blk, G_scaling)
-      GtG_blk = self.transpose_product(GT_scaled, self.GtG_entries)
-      assembled = self.assemble_kkt_factor(P_blk, AtA_blk, GtG_blk, delta, x_reg)
-      ok, fac = self.factor_kkt(assembled)
-      return ok, BlockFactors(delta, z_reg_inv, self._fac_pack.pack(fac))
+  @function("factor_kkt", symbolic_only=True, outline=True)
+  def _factor_fn(
+    self, P_flat: tuple[Expr, ...], A_flat: tuple[Expr, ...], G_flat: tuple[Expr, ...], delta: Expr, x_reg: Expr, z_reg: Expr
+  ) -> tuple[Expr, BlockFactors]:
+    P_blk = self._P_pack.unpack(P_flat)
+    _, AtA_blk = self._split_A(A_flat)
+    GT_blk = self._GT_pack.unpack(G_flat)
+    z_reg_inv = 1.0 / z_reg
+    G_scaling = self.row_blocks_of(GT_blk, z_reg_inv.sqrt())
+    GT_scaled = self.scale_columns(GT_blk, G_scaling)
+    GtG_blk = self.transpose_product(GT_scaled, self.GtG_entries)
+    assembled = self.assemble_kkt_factor(P_blk, AtA_blk, GtG_blk, delta, x_reg)
+    ok, fac = self.factor_kkt(assembled)
+    return ok, BlockFactors(delta, z_reg_inv, self._fac_pack.pack(fac))
 
-    @function("kkt_solve", symbolic_only=True)
-    def solve_fn(
-      AT_flat: tuple[Expr, ...], GT_flat: tuple[Expr, ...], factors: BlockFactors, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr
-    ) -> tuple[Expr, Expr, Expr]:
-      AT_blk = self._AT_pack.unpack(AT_flat)
-      GT_blk = self._GT_pack.unpack(GT_flat)
-      fac_blk = self._fac_pack.unpack(factors.blocks)
-      delta_inv = 1.0 / factors.delta
-      work_z = factors.z_reg_inv * rhs_z
+  @function("kkt_solve", symbolic_only=True, outline=True)
+  def _solve_fn(
+    self, AT_flat: tuple[Expr, ...], GT_flat: tuple[Expr, ...], factors: BlockFactors, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr
+  ) -> tuple[Expr, Expr, Expr]:
+    AT_blk = self._AT_pack.unpack(AT_flat)
+    GT_blk = self._GT_pack.unpack(GT_flat)
+    fac_blk = self._fac_pack.unpack(factors.blocks)
+    delta_inv = 1.0 / factors.delta
+    work_z = factors.z_reg_inv * rhs_z
 
-      block_rhs = BlockVec.of_vector(self.layout, rhs_x)
-      block_rhs_y = self.row_blocks_of(AT_blk, rhs_y)
-      block_rhs_z_bar = self.row_blocks_of(GT_blk, work_z)
+    block_rhs = BlockVec.of_vector(self.layout, rhs_x)
+    block_rhs_y = self.row_blocks_of(AT_blk, rhs_y)
+    block_rhs_z_bar = self.row_blocks_of(GT_blk, work_z)
 
-      block_rhs = self.add_transpose_times(1.0, GT_blk, block_rhs_z_bar, block_rhs)
-      block_rhs = self.add_transpose_times(delta_inv, AT_blk, block_rhs_y, block_rhs)
+    block_rhs = self.add_transpose_times(1.0, GT_blk, block_rhs_z_bar, block_rhs)
+    block_rhs = self.add_transpose_times(delta_inv, AT_blk, block_rhs_y, block_rhs)
 
-      lhs_x = self.solve_llt_in_place(fac_blk, BlockVec.of_vector(self.factor_layout, block_rhs.load(self.layout))).load(self.factor_layout)
-      block_lhs_x = BlockVec.of_vector(self.layout, lhs_x)
+    lhs_x = self.solve_llt_in_place(fac_blk, BlockVec.of_vector(self.factor_layout, block_rhs.load(self.layout))).load(self.factor_layout)
+    block_lhs_x = BlockVec.of_vector(self.layout, lhs_x)
 
-      block_lhs_y = self.times(delta_inv, AT_blk, block_lhs_x)
-      block_lhs_z = self.times(1.0, GT_blk, block_lhs_x)
+    block_lhs_y = self.times(delta_inv, AT_blk, block_lhs_x)
+    block_lhs_z = self.times(1.0, GT_blk, block_lhs_x)
 
-      lhs_y = self.rows_of(AT_blk, block_lhs_y, self.p) - delta_inv * rhs_y
-      lhs_z = (self.rows_of(GT_blk, block_lhs_z, self.m) - rhs_z) * factors.z_reg_inv
-      return lhs_x, lhs_y, lhs_z
+    lhs_y = self.rows_of(AT_blk, block_lhs_y, self.p) - delta_inv * rhs_y
+    lhs_z = (self.rows_of(GT_blk, block_lhs_z, self.m) - rhs_z) * factors.z_reg_inv
+    return lhs_x, lhs_y, lhs_z
 
-    @function("eval_P_x", symbolic_only=True)
-    def eval_P_x_fn(P_flat: tuple[Expr, ...], x: Expr) -> Expr:
-      return self.symmetric_times(1.0, self._P_pack.unpack(P_flat), BlockVec.of_vector(self.layout, x)).load(self.layout)
+  @function("eval_P_x", symbolic_only=True, outline=True)
+  def _eval_P_x_fn(self, P_flat: tuple[Expr, ...], x: Expr) -> Expr:
+    return self.symmetric_times(1.0, self._P_pack.unpack(P_flat), BlockVec.of_vector(self.layout, x)).load(self.layout)
 
-    @function("eval_A_xn_and_AT_xt", symbolic_only=True)
-    def eval_A_fn(AT_flat: tuple[Expr, ...], xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
-      return self.eval_xn_and_transpose_xt(self._AT_pack.unpack(AT_flat), self.p, xn, xt)
+  @function("eval_A_xn_and_AT_xt", symbolic_only=True, outline=True)
+  def _eval_A_fn(self, AT_flat: tuple[Expr, ...], xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+    return self.eval_xn_and_transpose_xt(self._AT_pack.unpack(AT_flat), self.p, xn, xt)
 
-    @function("eval_G_xn_and_GT_xt", symbolic_only=True)
-    def eval_G_fn(GT_flat: tuple[Expr, ...], xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
-      return self.eval_xn_and_transpose_xt(self._GT_pack.unpack(GT_flat), self.m, xn, xt)
-
-    self._factor_fn = factor_fn
-    self._solve_fn = solve_fn
-    self._eval_P_x_fn = eval_P_x_fn
-    self._eval_A_fn = eval_A_fn
-    self._eval_G_fn = eval_G_fn
+  @function("eval_G_xn_and_GT_xt", symbolic_only=True, outline=True)
+  def _eval_G_fn(self, GT_flat: tuple[Expr, ...], xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+    return self.eval_xn_and_transpose_xt(self._GT_pack.unpack(GT_flat), self.m, xn, xt)
 
   def prepared_field_names(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     return (

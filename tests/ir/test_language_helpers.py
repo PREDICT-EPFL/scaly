@@ -1,14 +1,20 @@
-"""Tests for solver-driven language helpers: array indexing, zeros/eye/clip, empty norm_inf, IntEnum int32, tree_map, all_finite, zeros_like, triu/tril, nondifferentiable."""
+"""Tests for solver-driven language helpers: array indexing, zeros/eye/clip, empty norm_inf, IntEnum int32, tree_map, all_finite, zeros_like, triu/tril, nondifferentiable, outline, and method binding."""
 
 from __future__ import annotations
 
-from typing import Annotated, NamedTuple
+import gc
+import weakref
+from typing import Annotated, Any, NamedTuple, cast
 
 import numpy as np
 import pytest
 from scipy import sparse
 
 import scaly as sc
+from scaly.codegen.aot import render_c_source
+from scaly.function.digest import graph_digest
+from scaly.ir.program import ProgramOp, walk_program
+from scaly.passes.range import lower_function
 
 
 def test_numpy_array_and_bool_indexing() -> None:
@@ -221,3 +227,142 @@ def test_nondifferentiable_and_zero_carry_scan() -> None:
     return ys_out
 
   np.testing.assert_allclose(squares(np.array(2.0)), [2.0, 8.0, 18.0, 32.0])
+
+
+def test_outline_boundary_lowering_hint() -> None:
+  """``outline=True`` keeps a callee as a ``noinline`` C procedure while allowing its own body to scalarize."""
+
+  @sc.function("step_plain")
+  def step_plain(x: sc.Vector3d) -> sc.Vector3d:
+    return (x * x + 1.0).scalar()
+
+  @sc.function("step_outlined", outline=True)
+  def step_outlined(x: sc.Vector3d) -> sc.Vector3d:
+    return (x * x + 1.0).scalar()
+
+  @sc.function("host_plain")
+  def host_plain(x: sc.Vector3d) -> sc.Vector3d:
+    return (step_plain(x) + step_plain(x + 1.0)).scalar()
+
+  @sc.function("host_outlined")
+  def host_outlined(x: sc.Vector3d) -> sc.Vector3d:
+    return (step_outlined(x) + step_outlined(x + 1.0)).scalar()
+
+  # Plain scalar callee is expanded into the caller; outlined callee stays its own noinline scalarized procedure.
+  prog_plain = lower_function(host_plain)
+  prog_outlined = lower_function(host_outlined)
+  assert len(prog_plain.args) == 1
+  assert len(prog_outlined.args) == 2
+
+  callee_proc, host_proc = prog_outlined.args
+  assert callee_proc.attrs["name"] == "step_outlined"
+  assert callee_proc.attrs.get("noinline") is True
+  assert callee_proc.attrs.get("scalarized") is True
+  calls = [n for n in walk_program(host_proc) if n.op == ProgramOp.CALL and n.attrs["callee"] == "step_outlined"]
+  assert len(calls) == 2
+
+  c_src = render_c_source(host_outlined, dialect="gnu")
+  assert "static __attribute__((noinline)) void step_outlined_raw(" in c_src
+
+  # Numerical values and derivatives match the inlined version identically.
+  x = np.array([1.0, -2.0, 3.0])
+  np.testing.assert_allclose(host_outlined(x), host_plain(x))
+  np.testing.assert_allclose(sc.jacobian(host_outlined)(x), sc.jacobian(host_plain)(x))
+
+  # JIT digest distinguishes outline=False from outline=True on an otherwise identical graph.
+  @sc.function("same_name")
+  def plain_copy(x: sc.Vector2d) -> sc.Vector2d:
+    return x + 1.0
+
+  @sc.function("same_name", outline=True)
+  def outlined_copy(x: sc.Vector2d) -> sc.Vector2d:
+    return x + 1.0
+
+  assert graph_digest(plain_copy.instantiate()) != graph_digest(outlined_copy.instantiate())
+
+
+def test_function_method_binding() -> None:
+  """``@sc.function`` binds methods per instance without leaking dead instances or capturing outer Exprs."""
+
+  class Pair(NamedTuple):
+    a: sc.Expr
+    b: sc.Expr
+
+  class Affine:
+    def __init__(self, scale: float, shift: float) -> None:
+      self.scale = scale
+      self.shift = shift
+
+    @sc.function("affine_apply", outline=True)
+    def apply(self, x: sc.Vector2d) -> sc.Vector2d:
+      return self.scale * x + self.shift
+
+    @sc.function("affine_pair", symbolic_only=True, outline=True)
+    def pair_op(self, p: Pair) -> Pair:
+      return Pair(self.scale * p.a, p.b + self.shift)
+
+    @sc.function(bare=True)
+    def bare_op(self, x):
+      return self.scale * x
+
+    @sc.function
+    def bias(self) -> sc.Vector2d:
+      return sc.const(np.array([self.shift, self.shift]))
+
+    @staticmethod
+    @sc.function
+    def static_add(x: sc.Vector2d, y: sc.Vector2d) -> sc.Vector2d:
+      return x + y
+
+  a1 = Affine(2.0, 1.0)
+  a2 = Affine(5.0, -3.0)
+  x = np.array([3.0, 4.0])
+  np.testing.assert_allclose(a1.apply(x), [7.0, 9.0])
+  np.testing.assert_allclose(a2.apply(x), [12.0, 17.0])
+  np.testing.assert_allclose(cast(Any, Affine.apply)(a1, x), [7.0, 9.0])
+  np.testing.assert_allclose(sc.jacobian(a1.apply)(x), 2.0 * np.eye(2))
+  np.testing.assert_allclose(a1.bare_op(x), [6.0, 8.0])
+  np.testing.assert_allclose(a1.bias(), [1.0, 1.0])
+  np.testing.assert_allclose(Affine.static_add(x, x), [6.0, 8.0])
+  np.testing.assert_allclose(a1.static_add(x, x), [6.0, 8.0])
+
+  # Bound symbolic_only + outline method emits a shared noinline C procedure.
+  @sc.function("pair_host")
+  def pair_host(u: sc.Vector2d, v: sc.Vector2d):
+    out = a1.pair_op(a1.pair_op(Pair(u, v)))
+    return out.a, out.b
+
+  out_a, out_b = pair_host(np.array([1.0, 2.0]), np.array([10.0, 20.0]))
+  np.testing.assert_allclose(out_a, [4.0, 8.0])
+  np.testing.assert_allclose(out_b, [12.0, 22.0])
+  pair_prog = lower_function(pair_host)
+  pair_procs = {proc.attrs["name"]: proc for proc in pair_prog.args}
+  assert any(name.startswith("affine_pair") and proc.attrs.get("noinline") for name, proc in pair_procs.items())
+
+  # Bound method cache must not leak dead instances.
+  ephemeral = Affine(3.0, 0.0)
+  ref = weakref.ref(ephemeral)
+  np.testing.assert_allclose(ephemeral.apply(x), [9.0, 12.0])
+  del ephemeral
+  gc.collect()
+  assert ref() is None
+
+  # Capturing an outer symbolic Expr stored on self is refused (no silent stale cache).
+  class CapturesExpr:
+    def __init__(self, expr: sc.Expr) -> None:
+      self.expr = expr
+
+    @sc.function(symbolic_only=True)
+    def bad(self, x: sc.Expr) -> sc.Expr:
+      return x + self.expr
+
+  with pytest.raises(ValueError, match="undeclared symbolic inputs"):
+    CapturesExpr(sc.sym("outer", 2)).bad(sc.sym("x", 2))
+
+  # Missing annotations on non-receiver parameters fail eagerly at class definition time.
+  with pytest.raises(TypeError, match="needs an annotation"):
+
+    class BadMethod:
+      @sc.function
+      def broken(self, x, y: sc.Vector2d) -> sc.Vector2d:
+        return x + y

@@ -444,6 +444,8 @@ class _Evaluator:
       else:
         assert self.templates is not None
         graph = self.templates(attrs["callee"])
+        if graph.outline:
+          raise _Dynamic("an `outline=True` hint keeps it")
       return dict(enumerate(self.graph(graph, inputs)))
     raise _Dynamic(_EFFECTS)
 
@@ -652,7 +654,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       )
     kind = n.attrs["kind"]
     called = n.attrs["branches"] if kind == "cond" else (templates(n.attrs["callee"]),) if kind == "call" and templates is not None else ()
-    return kind == "loop" or any(g.lowering not in {"block", "opaque"} and loops_in(g) for g in called)
+    return kind == "loop" or any(g.lowering not in {"block", "opaque"} and not g.outline and loops_in(g) for g in called)
 
   def report(g: RangeGraph) -> None:
     left = [n for n in order(g) if rolled(n)]
@@ -825,12 +827,13 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           sequential = allowed and carried and isinstance(domain, Carried)
           small_call = available > 0 if in_branch else small
           unroll_map = isinstance(domain, Mapped) and (forced or target.vector_width == 1 or domain.length < target.mapped_width)
-          can_expand = unroll_map or attrs["kind"] == "cond" or attrs.get("pure") and templates is not None
+          callee_graph = templates(attrs["callee"]) if attrs["kind"] == "call" and templates is not None else None
+          can_expand = unroll_map or attrs["kind"] == "cond" or (attrs.get("pure") and callee_graph is not None and not callee_graph.outline)
           # The entry expands its only call of a scalar callee when copies that reorder its arguments or results fold into it.
           moved = (
             (allowed and not enabled and calls[attrs.get("callee")] == 1 and attrs.get("pure"))
             and (invocation in reordered or not reordered.isdisjoint(node.args))
-            and (templates is not None and templates(attrs["callee"]).scalar_kernel)
+            and (callee_graph is not None and callee_graph.scalar_kernel and not callee_graph.outline)
           )
           if (sequential or moved or enabled and (forced or small_call) and can_expand) and not effectful(result, effects):
             cap = available if in_branch else target.scalarize_budget
