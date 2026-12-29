@@ -299,7 +299,7 @@ def test_second_derivatives_of_a_masked_product_match_its_unrolled_form():
   unrolled = sc.stack([sc.stack([sc.stack([a[i, k] * b[k, j] for k in range(3)]).sum() for j in range(3)]) for i in range(3)])
   outputs = []
   for product in (a @ b, unrolled):
-    grad = sc.gradient(sc.where(chosen, product, 0.0).sum(), x)
+    grad = sc.gradient(sc.sumsqr(sc.where(chosen, product, 0.0)), x)
     outputs += [sc.jacobian(grad, x), sc.gradient(grad @ sc.const(np.arange(1.0, 10.0)), x)]
   hessian, product, expected, expected_product = _evaluate([x], outputs, [np.linspace(-2.0, 2.5, 9)])
   np.testing.assert_allclose(hessian, expected, rtol=1e-12, atol=1e-13)
