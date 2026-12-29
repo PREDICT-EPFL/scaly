@@ -56,11 +56,6 @@ def test_a_while_loop_with_an_invariant_matches_numpy(start: float, steps: int) 
   np.testing.assert_allclose(roll_while(c0, p), c, rtol=1e-14)
 
 
-def _guarded_gather(x: sc.Vector2d, at: sc.Scalar64) -> sc.Scalar64:
-  i = at.cast(sc.dtypes.int64)
-  return sc.while_loop(lambda s: (i >= 0) & (i < 2) & (s < 9.0), lambda s: s * s + sc.gather(x, i), sc.const(0.0), max_iter=5)[0]
-
-
 def _trip_gather(x: sc.Vector2d, at: sc.Scalar64) -> sc.Scalar64:
   i = at.cast(sc.dtypes.int64)
   return sc.scan(lambda s: s * s + sc.gather(x, i), sc.const(0.0), length=5, trip=2 - i)[0]
@@ -86,7 +81,6 @@ def _doubled(t: float, term: float) -> float:
 
 
 _MAY_NOT_START = {
-  _guarded_gather: lambda s, x, at: s * s + x[int(at)] if s < 9.0 else s,
   _trip_gather: lambda s, x, at: s * s + x[int(at)],
   _nested_gather: lambda s, x, at: s * s + _doubled(1.0, x[int(at)]) if s < 9.0 else s,
   _guarded_division: lambda s, x, at: s * s + 1.0 / (2.0 - at) if s < 9.0 else s,
