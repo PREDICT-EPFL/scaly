@@ -507,8 +507,10 @@ for the limits of dependency analysis.
 Comparisons, `sc.isfinite` and casts to integer or `bool` types have no
 derivative, and a gradient of an integer or `bool` value raises `TypeError`.
 
-Reverse matrix products can propagate a nonfinite partial through a zero
-coefficient. For example, `(x @ M).sqrt().sum()` with a zero column in `M` can
-give a NaN gradient even when the composed function has a finite derivative.
+Matrix products can propagate a nonfinite partial through a zero coefficient.
+For example, `(x @ M).sqrt().sum()` with a zero column in `M` can give a NaN
+gradient even when the composed function has a finite derivative. The rows that
+`sc.sparse_jacobian` computes in reverse mode skip the zeros of a constant `M`,
+so they can be finite where `sc.jacobian` gives NaN.
 
 See [How differentiation works](../how_it_works/autodiff.md) for the algorithms.

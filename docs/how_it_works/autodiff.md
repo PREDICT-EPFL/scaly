@@ -211,7 +211,8 @@ is computed in reverse from five entries on, and a dense block with as many rows
 as columns stays in forward mode.
 
 The two modes must also give the same derivative, apart from the
-[overflow and underflow](../guide/derivatives.md#jacobians-and-flattened-dimensions) the guide describes. Forward mode keeps every row
+[overflow and underflow](../guide/derivatives.md#jacobians-and-flattened-dimensions) and the
+[zeros of a constant matrix](../guide/derivatives.md#current-limitations) that the guide describes. Forward mode keeps every row
 when the graph contains a custom derivative rule, whose two directions the user
 writes separately, or a loop longer than its trajectory limit, which reverse mode
 cannot store. It also keeps them when the graph converts between `float32` and

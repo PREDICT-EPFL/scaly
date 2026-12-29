@@ -128,6 +128,7 @@ def vjp(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr
 def reverse_agrees(outputs: Sequence[Expr]) -> bool:
   """Whether reverse mode computes the same derivative of ``outputs`` as forward mode, apart from overflow and rounding.
 
+  A product also skips a constant's zeros under a condition, so it can be finite where forward mode gives NaN.
   Three things can make them differ. A custom rule applies to one mode or states each separately. An
   operation that changes the float dtype rounds tangents and cotangents at different places. A loop
   that may not store its trajectory has no reverse sweep.
@@ -339,8 +340,8 @@ def _batched_stored_matmul_vjp(
     else:
       # A masked-out term must add nothing even against an infinite coefficient, which a dense product cannot skip.
       if coefficient.type.pattern is None and (condition is not None or other is not None):
-        # Its structural zeros are absent terms too, as in forward mode. The batch entries share one
-        # pattern, so a zero that only some of them have needs a condition.
+        # Its structural zeros are absent terms too. The batch entries share one pattern, so a zero that
+        # only some of them have needs a condition.
         support, dense_shape = coefficient.support, coefficient.shape
         coefficient = sparsify(coefficient)
         if support is not None and len(support) < coefficient.type.storage_size:
