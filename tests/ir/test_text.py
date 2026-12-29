@@ -219,16 +219,18 @@ def test_a_chain_deeper_than_the_recursion_limit_prints_in_memory_linear_in_its_
 
 @pytest.mark.slow
 def test_a_chain_prints_in_time_linear_in_its_depth() -> None:
-  def seconds(depth: int) -> float:
+  def seconds(depth: int, renders: int) -> float:
     stages = _chain(depth)
     times = []
     for _ in range(3):
-      started = time.perf_counter()
-      render_range_assembly(stages)
-      times.append(time.perf_counter() - started)
+      started = time.process_time()
+      for _ in range(renders):
+        render_range_assembly(stages)
+      times.append(time.process_time() - started)
     return min(times)
 
-  assert seconds(160_000) < 20 * seconds(20_000)
+  # Both sides print 320,000 nodes, so a busy machine slows both and linear printing keeps them about equal.
+  assert seconds(320_000, renders=1) < 4 * seconds(5_000, renders=64)
 
 
 def test_casts_constants_and_long_tables_print_whole() -> None:
