@@ -88,7 +88,10 @@ _MAY_NOT_START = {
 
 
 def _always_runs(body: Sequence[ProgramNode]) -> Iterator[ProgramNode]:
-  """What ``body`` computes when every test fails and every loop with a run-time bound is empty."""
+  """What ``body`` computes when every test that reads a buffer fails and every loop with a run-time bound is empty.
+
+  A test that reads no buffer depends on the step alone, and the first step takes it.
+  """
   for stmt in body:
     if stmt.op == ProgramOp.FOR:
       yield from _always_runs(stmt.args[1:]) if trip_count(stmt.args[0]) else ()
@@ -96,6 +99,8 @@ def _always_runs(body: Sequence[ProgramNode]) -> Iterator[ProgramNode]:
       yield from walk_program(stmt.args[0])
       if stmt.op == ProgramOp.BREAK_IF:
         return
+      if not any(n.op == ProgramOp.LOAD for n in walk_program(stmt.args[0])):
+        yield from _always_runs(stmt.args[1].args)
     else:
       yield from walk_program(stmt)
 
@@ -115,6 +120,8 @@ def test_a_loop_without_a_step_does_not_run_its_invariants(fn) -> None:
     assert not any(n.op == ProgramOp.VIEW and n.attrs["buffer"] == source for n in runs)
     reads = [n for n in walk_program(proc) if n.op == ProgramOp.VIEW and n.attrs["buffer"] == source]
     assert len(reads) == 1
+    # The inner loop of the nested case is known to take a step, so only the outer one has a guard.
+    assert sum(n.op == ProgramOp.IF for n in walk_program(proc)) == 1
   x = np.array([0.5, 1.25])
   start = x[0] if fn is _guarded_division else 0.0
   np.testing.assert_array_equal(loop(x, np.asarray(2.0 if fn is _guarded_division else 1e15)), start)
