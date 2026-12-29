@@ -1024,7 +1024,7 @@ class _Bufferize:
     body += [*first, *self.inline(graph, ins, outs, sharing=sharing, lanes=lanes)]
     body += [p.store(_view(slots[j], p.const_int(e)), p.load(_view(outs[j], p.const_int(e)))) for j, size in entries.items() for e in range(size)]
     local = self.top.statements[local_start:]
-    outer_uses = {name for stmt in (*local, *first) if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}
+    outer_uses = {name for stmt in local if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}
     scratch = [buf for buf in local if buf.op == ProgramOp.BUFFER and buf.attrs["address_space"] == "private" and buf.attrs["name"] not in outer_uses]
     if scratch:
       body = self.share([*scratch, *body], scoped=True, lanes=lanes, renames=renames)
