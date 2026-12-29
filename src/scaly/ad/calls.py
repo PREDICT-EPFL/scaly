@@ -216,7 +216,7 @@ def _cond_adj_function(
     inputs, input_names = (*branch.inputs, lam), (*branch.input_names, f"lam:{name}")
     seed = lam
     if masked:
-      condition = Expr(ExprOp.INPUT, type=TensorType(lam.type.storage_shape, dtypes.bool_), name=f"mask:{name}")
+      condition = _condition_symbol(f"mask:{name}", lam)
       seed = _masked_seed(lam, condition)
       inputs, input_names = (*inputs, condition), (*input_names, f"mask:{name}")
     results = tuple(simplify_cse_fixpoint(result) for result in body_cotangents(branch, output, formals, seed, pullback))
@@ -1427,7 +1427,7 @@ def _call_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None, *, pullback
   condition = _condition(cot)
   seed = lam
   if condition is not None:
-    mask = Expr(ExprOp.INPUT, type=TensorType(lam.type.storage_shape, dtypes.bool_), name=f"mask:{callee.result_names[output_idx]}")
+    mask = _condition_symbol(f"mask:{callee.result_names[output_idx]}", lam)
     replacements[mask.id] = condition
     seed = _masked_seed(lam, mask)
   indices = tuple(range(len(args))) if active is None else active
