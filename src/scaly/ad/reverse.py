@@ -13,6 +13,7 @@ from ..ir.expr import (
   invocation_key,
   _uniform,
   callees_of,
+  as_expr,
   cast,
   from_dense,
   gather,
@@ -338,7 +339,14 @@ def _batched_stored_matmul_vjp(
     else:
       # A masked-out term must add nothing even against an infinite coefficient, which a dense product cannot skip.
       if coefficient.type.pattern is None and (condition is not None or other is not None):
-        coefficient = sparsify(coefficient)  # Its structural zeros are absent terms too, as in forward mode.
+        # Its structural zeros are absent terms too, as in forward mode. The batch entries share one
+        # pattern, so a zero that only some of them have needs a condition.
+        support, dense_shape = coefficient.support, coefficient.shape
+        coefficient = sparsify(coefficient)
+        if support is not None and len(support) < coefficient.type.storage_size:
+          present = np.zeros(dense_shape, dtype=np.bool_)
+          present.reshape(-1)[support_indices(support)] = True
+          other = as_expr(present) if other is None else other & as_expr(present)
         assert coefficient.type.pattern is not None
         other = None if other is None else from_dense(other, coefficient.type.pattern)
       m, n = operand.shape[-2:]

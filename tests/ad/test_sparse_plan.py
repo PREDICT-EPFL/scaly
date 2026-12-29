@@ -256,20 +256,24 @@ def test_a_long_row_overflows_where_its_gradient_does():
 
 @pytest.mark.parametrize("left", [False, True])
 @pytest.mark.parametrize("stored", [False, True])
-def test_a_reverse_product_skips_the_zeros_of_a_constant(plans, left, stored):
-  """The first output is always zero, where the square root has an infinite partial."""
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_reverse_product_skips_the_zeros_of_a_constant(plans, left, stored, batched):
+  """One output is always zero, where the square root has an infinite partial. It is the first, and
+  in a second batch entry the last."""
   n = 8
   coefficient = np.ones((n, 2))
   coefficient[:, 0] = 0.0
+  if batched:
+    coefficient = np.stack([coefficient, coefficient[:, ::-1]])
   x = sc.sym("x", n)
   positive = sc.where(x > 0.0, x, 0.0)
   if stored:
     positive = sc.pack(positive, CanonicalPattern((n, n), tuple(range(n)), tuple(range(n))))
-  y = sc.const(coefficient.T) @ positive if left else positive @ sc.const(coefficient)
+  y = sc.const(coefficient.swapaxes(-1, -2)) @ positive if left else positive @ sc.const(coefficient)
   jac = sc.to_dense(sc.sparse_jacobian(y.sqrt().sum().reshape((1,)), x))
   assert plans == [(1, 0)]
   point = np.arange(1.0, n + 1)
-  expected = 0.5 / np.sqrt(point if stored else np.full(n, point.sum()))
+  expected = (1.0 if batched else 0.5) / np.sqrt(point if stored else np.full(n, point.sum()))
   np.testing.assert_allclose(_evaluate([x], [jac], [point])[0], expected, rtol=1e-15)
 
 
