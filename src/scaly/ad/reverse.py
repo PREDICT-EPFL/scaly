@@ -33,6 +33,7 @@ from .rules import (
   operand_mask,
   _masked,
   carry_mask,
+  move_mask,
   cotangent,
   _unbroadcast,
   reduction_partial,
@@ -194,6 +195,8 @@ def _local_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None = None) -> 
   if expr.op == ExprOp.CONCAT:
     return _concat_vjp(cot, args, expr.attrs.get("axis", 0))
   if expr.op == ExprOp.MATMUL:
+    if operand_mask(cot) is not None and not any(arg.type.pattern is not None for arg in args):
+      return _masked_matmul_vjp(args[0], args[1], cot)
     if any(arg.type.pattern is not None for arg in args):
       return (*_stored_matmul_vjp(args[0], args[1], cot, active, sampled_conditions(expr)), *(None,) * (len(args) - 2))
     return _matmul_vjp(args[0], args[1], cot)
@@ -358,6 +361,34 @@ def _concat_vjp(cot: Expr, args: Sequence[Expr], axis: int) -> tuple[Expr, ...]:
     ret.append(cot[tuple(index)])
     start += arg.shape[axis]
   return tuple(ret)
+
+
+def _masked_matmul_vjp(x: Expr, y: Expr, cot: Expr) -> tuple[Expr, Expr]:
+  """The adjoints of a dense product whose cotangent has a condition, skipping each term where it is false."""
+  a = x.reshape((1, *x.shape)) if len(x.shape) == 1 else x
+  b = y.reshape((*y.shape, 1)) if len(y.shape) == 1 else y
+  batch = (a @ b).shape[:-2]
+  swap = (*range(len(batch)), len(batch) + 1, len(batch))
+
+  def product(c: Expr, coefficient: Expr) -> Expr:
+    """``c @ coefficient.T``, zero in each row where the condition on ``c`` never holds."""
+    condition = operand_mask(c)
+    assert condition is not None
+    *lead, rows, inner = c.shape
+    factor = coefficient.reshape((*coefficient.shape[:-2], 1, *coefficient.shape[-2:]))
+    total = _masked(move_mask(c, lambda t: t.reshape((*lead, rows, 1, inner))), lambda t: t * factor).sum(-1)
+    return where(condition.any(axis=-1, keepdims=True), total, zeros_like(total))
+
+  c = move_mask(cot, lambda t: t.reshape((*batch, a.shape[-2], b.shape[-1])))
+  da = product(c, b)
+  db = move_mask(
+    product(move_mask(c, lambda t: t.transpose(swap)), a.transpose((*range(len(a.shape) - 2), len(a.shape) - 1, len(a.shape) - 2))),
+    lambda t: t.transpose(swap),
+  )
+  return (
+    move_mask(da, lambda t: _unbroadcast(t, a.shape, t.shape).reshape(x.shape)),
+    move_mask(db, lambda t: _unbroadcast(t, b.shape, t.shape).reshape(y.shape)),
+  )
 
 
 def _matmul_vjp(x: Expr, y: Expr, cot: Expr) -> tuple[Expr, Expr]:
