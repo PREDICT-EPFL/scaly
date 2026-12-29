@@ -65,7 +65,7 @@ yields \(J^Tw\). Every derivative request is built from these two passes:
 | `sc.adjoint`, `sc.vjp`, `sc.gradient`       | One reverse pass                                      |
 | `sc.jacobian`                               | One batched forward pass seeded with the identity     |
 | `sc.hessian`                                | Forward over reverse: the Jacobian of the gradient    |
-| `sc.sparse_jacobian`                        | One batched forward pass seeded by column coloring    |
+| `sc.sparse_jacobian`                        | A colored forward pass, and reverse sweeps for long rows |
 | `sc.sparse_hessian`                         | Forward over reverse, seeded by star coloring         |
 | `sc.lagrangian_hessian` and its sparse form | The Hessian of the scalar \(\sigma f+\lambda^Tg\)     |
 
@@ -182,6 +182,41 @@ needs three colors whether the horizon has 6 stages or 50. CasADi computes
 sparse Jacobians and Hessians in the same way, from a propagated pattern and a
 graph coloring[^casadi].
 
+## Reverse sweeps for long rows
+
+A row with many entries forces as many colors, because no two of its columns can
+share a direction. One reverse pass computes that whole row. Scaly therefore
+gives each row of a sparse Jacobian to one of the two modes. Here a model has one
+equation per variable and a budget that sums over all of them:
+
+```python
+n = 16
+
+@sc.function
+def budgeted(x: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n + 1]:
+    return sc.concat([x.sin(), sc.sumsqr(x).reshape((1,))])
+```
+
+Forward mode alone needs 16 directions. With the last row in reverse, one
+direction gives the diagonal and one reverse sweep gives the budget row. Rows
+that share no column can share a sweep, just as columns that share no row can
+share a direction.
+
+Scaly compares passes over the graph. A batched forward pass evaluates its
+directions together in vector lanes, while reverse sweeps run one after another,
+so four forward directions count as one pass and each sweep counts as one. The
+longest rows go to reverse mode if the total is then smaller. A single dense row
+is computed in reverse from five entries on, and a dense block with as many rows
+as columns stays in forward mode.
+
+The two modes must also give the same derivative. Forward mode keeps every row
+when the graph contains a custom derivative rule, whose two directions the user
+writes separately, or a loop longer than its trajectory limit, which reverse mode
+cannot store. It also keeps them when the graph widens a value from `float32` to
+`float64`, because reverse mode would round the derivative to the narrow type.
+Each sweep selects its rows with a condition rather than a zero weight, so an
+infinite partial derivative of another row does not turn an entry into NaN.
+
 ## Star coloring for Hessians
 
 A parameter shared by every stage gives the Hessian an arrow shape, with a
@@ -286,7 +321,9 @@ gather puts the four values each stage returns into row-major pattern order.
 The `pack` gives the resulting 8 by 8 sparse matrix its stored pattern. When
 the stage reads the variable through several arguments, such as a state and a
 control, one mapped call returns every derivative that depends on the stage's
-inputs, so each stage runs its forward pass once.
+inputs, so each stage runs its forward pass once. The choice between directions
+and reverse sweeps is made on the stage's pattern too, so a stage with few
+outputs and many inputs becomes a mapped call of reverse sweeps.
 
 This path applies when each mapped input either consists of fixed slices of the
 differentiation variable or does not depend on it. The

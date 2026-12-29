@@ -18,14 +18,14 @@ class HelperKey:
   key lives rather than a field of it. ``nseed`` is ``None`` for one seed shaped like its input (or
   one cotangent shaped like its output) and the seed count of a seed-major ``(nseed, *shape)`` seed
   otherwise. ``constants`` holds, per active input, the dtype and bytes of a seed baked into the
-  body, or ``None`` for a seed passed at run time. ``members`` are the helpers a pack concatenates.
+  body, or ``None`` for a seed passed at run time. An adjoint of ``nseed`` sweeps holds the entries they select. ``members`` are the helpers a pack concatenates.
   ``separate_results`` keeps each member's selected result as its own output of the shared helper.
   ``n_carry`` distinguishes a loop body's carry partition from an ordinary call.
   ``broadcasts`` identifies a loop adjoint's shared-parameter accumulators.
   ``index`` distinguishes its step-number formal from an ordinary int64 input.
   ``rules`` names the callee's custom rules, so its helpers and those of the function it was made
   from are named apart. ``masked`` lists the forward formals with select conditions, or is a
-  boolean for an adjoint helper's cotangent condition.
+  boolean for an adjoint helper's cotangent condition. A loop's adjoint lists the per-step cotangents with one.
   """
 
   role: Role

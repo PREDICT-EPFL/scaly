@@ -365,6 +365,9 @@ def sparse_jacobian(
   tensor of shape ``(source.size, wrt.size)``. For a Function, the output is a sparse leaf whose
   values are stored in ``layout``: ``"csc"`` (the default), ``"csr"``, or a ``SparsityPattern``
   listing the same coordinates in the order the caller wants.
+
+  Long rows are computed in reverse mode when that takes fewer passes. Like ``gradient``, they can
+  overflow on very large intermediate factors where ``jacobian`` stays finite.
   """
   if isinstance(source, Expr):
     if layout != "csc":

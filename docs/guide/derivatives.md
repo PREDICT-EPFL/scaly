@@ -90,6 +90,17 @@ For large problems with many known zeros, use `sc.sparse_jacobian` or
 SciPy sparse arrays. See [Sparse derivatives](sparsity.md) for their patterns and
 layouts. Sparse Hessians accept `triangle="full"`, `"lower"`, or `"upper"`.
 
+!!! note "Very large intermediate factors"
+
+    `sc.sparse_jacobian` computes long rows in reverse mode, as `sc.gradient`
+    does, when that takes fewer passes than forward mode. The partial derivatives
+    are then multiplied from the output back to the input. A product of factors
+    near `1e200` can overflow in that order and give `inf` or NaN, even where
+    `sc.jacobian`, which multiplies them from the input on, stays finite. For
+    example, the derivative of `((x * 1e-200) * 1e200) * 1e200` is `1e200`, but
+    reverse mode first forms `1e200 * 1e200`. Scale the problem to avoid such
+    intermediate values.
+
 ## Products with a Jacobian
 
 If you only need `J @ direction`, use `sc.forward`. The direction, also called a
@@ -472,8 +483,9 @@ combine by union.
 | Boundary | Forward select activity | Reverse select activity |
 | --- | --- | --- |
 | Ordinary calls and `vmap` | Preserved | Preserved |
-| Carried `scan` and `while_loop` | Preserved through iterations and on results | Conditions guard each step. Activity is not passed between steps. |
-| Conditional branches | Dropped | Dropped |
+| Carried `scan` and `while_loop` | Preserved through iterations and on results | Preserved through iterations and on results |
+| Conditional branches | Dropped | Preserved |
+| Matrix products | Preserved | Preserved |
 | Custom rules, external functions and solver calls | No activity protocol | No activity protocol |
 
 `argmin` and `argmax` return integer indices and have no derivative.
@@ -497,10 +509,5 @@ derivative, and a gradient of an integer or `bool` value raises `TypeError`.
 Reverse matrix products can propagate a nonfinite partial through a zero
 coefficient. For example, `(x @ M).sqrt().sum()` with a zero column in `M` can
 give a NaN gradient even when the composed function has a finite derivative.
-
-Dense matrix products also drop a select's condition in reverse mode. For
-`sc.where(x > 0, x.sqrt() @ sc.const(np.ones((2, 2))), 0.0).sum()` at
-`x = [0.0, 0.0]`, a forward product with seed `[1.0, 1.0]` is zero, but
-the gradient is `[NaN, NaN]`.
 
 See [How differentiation works](../how_it_works/autodiff.md) for the algorithms.

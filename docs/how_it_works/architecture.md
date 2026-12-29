@@ -218,8 +218,9 @@ A sparse Jacobian shows how passes compose. Asking for one runs, in order:
    element can depend on. No numbers and no derivatives are involved, and the result is the
    structural pattern of the Jacobian.
 2. **Coloring.** Groups the pattern's columns so that each group can share one forward-mode
-   direction. This works on the pattern alone.
-3. **Differentiation.** Applies the chain rule node by node for each direction, building new
+   direction, and long rows so that each group can share one reverse sweep. The pattern gives the
+   cost of each choice, and the graph tells whether reverse mode is allowed.
+3. **Differentiation.** Applies the chain rule node by node for each direction and sweep, building new
    expression nodes, then gathers the compressed results into an array of nonzero values. The
    result is a new `Function` whose output carries the pattern.
 

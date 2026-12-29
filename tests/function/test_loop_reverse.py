@@ -612,24 +612,19 @@ def test_runtime_index_reverse_preserves_primal_trajectory():
     np.testing.assert_allclose(a, b, atol=1e-12)
 
 
-def test_carried_reverse_drops_select_activity():
-  from scaly.ad.rules import _mask_of
-  from scaly.ir.expr import ExprOp, topo
+@pytest.mark.parametrize("guarded", ["seed", "step"])
+def test_carried_reverse_keeps_a_select_out_of_earlier_partials(guarded):
+  """An unselected entry has a zero cotangent, which the infinite partial of the square root must not turn into NaN."""
 
   @sc.function
-  def step(carry: sc.Vector2d):
-    return carry.sin()
+  def step(carry: sc.Vector2d, k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
+    return sc.where(sc.equal(k, 0), carry.sqrt(), sc.where(carry > 0.0, carry, 0.0) if guarded == "step" else carry)
 
   x = sc.sym("x", 2)
-  final, _ = sc.scan(step, x, length=2)
-  seed = sc.where(x > 0.0, sc.const(np.ones(2)), 0.0)
+  final, _ = sc.scan(step, x, length=2, index=True)
+  seed = sc.const(np.ones(2)) if guarded == "step" else sc.where(x > 0.0, sc.const(np.ones(2)), 0.0)
   (grad,) = sc.vjp((final,), (x,), (seed,))
-  assert _mask_of(grad) is None
-  backward = next(node for node in topo((grad,)) if node.op == ExprOp.LOOP and node.attrs["reverse"])
-  assert all(not name.startswith("mask:") for name in backward.attrs["callee"].input_names)
-  point = np.array([-0.2, 0.4])
-  expected = np.where(point > 0.0, np.cos(np.sin(point)) * np.cos(point), 0.0)
-  np.testing.assert_allclose(evaluate([x], [grad], [point]), expected, atol=1e-12)
+  np.testing.assert_allclose(evaluate([x], [grad], [np.array([0.0, 4.0])]), [0.0, 0.25])
 
 
 @pytest.mark.parametrize("hint", ["block", "scalar"])

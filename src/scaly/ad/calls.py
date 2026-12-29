@@ -9,6 +9,7 @@ import numpy as np
 from ..function.concrete import ConcreteFunction, _JVP, _JVPMany, _VmapAdjoint
 from ..function.sugar import _loop_node, _mapped_call, _cond_node
 from ..ir.expr import (
+  _full_like,
   _uniform,
   Expr,
   ExprOp,
@@ -1130,6 +1131,49 @@ def _vmap_adj_function(
   return cast(_VmapAdjoint, cache[key])
 
 
+def sweeps(result: Expr, wrts: Sequence[Expr], seeds: np.ndarray, pullback: _Pullback) -> tuple[Expr, ...]:
+  """For each of ``wrts``, its adjoints from every sweep in turn, where sweep ``k`` seeds the stored entries ``seeds[k]`` of ``result`` selects."""
+  adjoints = []
+  for selected in seeds:
+    # The condition keeps the entries of other sweeps out even where their partials are infinite.
+    seed = _masked_seed(_full_like(1, result), Expr.const(selected.reshape(result.type.storage_shape), dtype=dtypes.bool_))
+    adjoints.append(pullback((result,), wrts, (seed,)))
+  return tuple(concat([values(adjoint).ravel() for adjoint in per_sweep]) for per_sweep in zip(*adjoints, strict=True))
+
+
+def _call_sweeps_function(
+  callee: ConcreteFunction[Any, Any], output: int, formals: tuple[int, ...], seeds: np.ndarray, *, pullback: _Pullback
+) -> _VmapAdjoint:
+  """A helper returning ``sweeps`` of one result, one output per formal, and the indices of the inputs it reads."""
+  key = HelperKey.of(callee, "adjoint", (output,), formals, nseed=len(seeds), constants=((seeds.dtype.str, seeds.tobytes()),))
+  cache = callee._memo.helpers
+  if key not in cache:
+    adjoints = sweeps(callee.results[output], tuple(callee.inputs[k] for k in formals), seeds, pullback)
+    outputs = tuple(callee._inherit_lowering(simplify_cse_fixpoint(adjoint)) for adjoint in adjoints)
+    used = set(topo(outputs))
+    arg_indices = tuple(i for i, inp in enumerate(callee.inputs) if inp in used)
+    fn = ConcreteFunction._from_exprs(
+      helper_name(callee, key),
+      tuple(callee.inputs[i] for i in arg_indices),
+      outputs,
+      tuple(callee.input_names[i] for i in arg_indices),
+      tuple(f"adj:{callee.input_names[k]}" for k in formals),
+      role="adjoint",
+    )
+    cache[key] = (fn, arg_indices)
+  return cast(_VmapAdjoint, cache[key])
+
+
+def _trajectory_size(loop: Expr) -> int:
+  return loop.attrs["length"] * sum(inp.type.storage_size for inp in loop.attrs["callee"].inputs[: loop.attrs["n_carry"]])
+
+
+def trajectory_over_limit(expr: Expr) -> bool:
+  """Whether ``expr`` is a loop whose reverse sweep would store more than its ``max_trajectory``."""
+  limit = expr.attrs.get("max_trajectory")
+  return limit is not None and _trajectory_size(expr) > limit
+
+
 def _loop_vjp(
   expr: Expr, cots: dict[int, Expr], wrts: Sequence[Expr], dep_memo: dict[tuple[int, int], bool], *, pullback: _Pullback
 ) -> list[tuple[Expr, Expr]]:
@@ -1240,10 +1284,11 @@ def _loop_vjp(
     )
     cache[key] = (fn, masked_running, masked_slices)
   fn, masked_running, masked_slices = cast(_JVP, cache[key])
-  limit = attrs.get("max_trajectory")
-  stored = length * sum(inp.type.storage_size for inp in callee.inputs[:nc])
-  if limit is not None and stored > limit:
-    raise ValueError(f"loop {callee.name!r} would store {stored} trajectory elements, exceeding max_trajectory={limit}; use sc.custom_derivative")
+  if trajectory_over_limit(expr):
+    raise ValueError(
+      f"loop {callee.name!r} would store {_trajectory_size(expr)} trajectory elements, "
+      f"exceeding max_trajectory={attrs['max_trajectory']}; use sc.custom_derivative"
+    )
   initial = {i: cots.get(i, zeros_like(expr.args[i])) for i in carries}
   initial.update({skip + i: zeros_like(callee.inputs[skip + i]) for i in params})
   args = [*initial.values(), *(conditions[i] if i < nc and i in conditions else _live(initial[i]) for i in masked_running)]

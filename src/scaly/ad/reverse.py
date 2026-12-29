@@ -12,6 +12,7 @@ from ..ir.expr import (
   ExprOp,
   invocation_key,
   _uniform,
+  callees_of,
   cast,
   gather,
   matmul,
@@ -27,7 +28,7 @@ from ..ir.expr import (
 )
 from ..ir.support import slice_indices, support_indices
 from ..ir.types import CanonicalPattern, dtypes, stored_indices
-from .calls import _accumulate, _call_vjp, _cond_vjp, _loop_vjp
+from .calls import _accumulate, _call_vjp, _cond_vjp, _loop_vjp, trajectory_over_limit
 from .rules import (
   ELEMENTWISE,
   operand_mask,
@@ -119,6 +120,31 @@ def vjp(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr
         adjoints[arg.id] = arg_cot if arg.id not in adjoints else _accumulate(adjoints[arg.id], arg_cot)
 
   return tuple(adjoints.get(wrt.id, zeros_like(wrt)) for wrt in wrts)
+
+
+def reverse_agrees(outputs: Sequence[Expr]) -> bool:
+  """Whether reverse mode computes the same derivative of ``outputs`` as forward mode, apart from overflow and rounding.
+
+  Three things can make them differ. A custom rule applies to one mode or states each separately. An
+  operation that widens its operand's dtype narrows the cotangent. A loop that may not store its
+  trajectory has no reverse sweep.
+  """
+  seen: set[Any] = set()
+  pending = [tuple(outputs)]
+  while pending:
+    for node in topo(pending.pop()):
+      callees = callees_of(node)
+      if any(callee.rules is not None or node.op == ExprOp.EXTERN for callee in callees) or trajectory_over_limit(node):
+        return False
+      if (
+        not callees
+        and node.type.dtype.is_floating
+        and any(arg.type.dtype.is_floating and arg.type.dtype.itemsize < node.type.dtype.itemsize for arg in node.args)
+      ):
+        return False
+      pending.extend(callee.results for callee in callees if callee not in seen)
+      seen.update(callees)
+  return True
 
 
 # Transpose rules with nonnegative weights let a select's mask pass through them.
