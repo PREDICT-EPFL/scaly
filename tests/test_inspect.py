@@ -103,24 +103,6 @@ def test_work_report_does_not_keep_intermediate_expressions_alive(monkeypatch: p
   assert report.work
 
 
-def test_work_report_labels_a_merged_map_body_separately() -> None:
-  @sc.function
-  def above(x: sc.Vector2d) -> sc.Vector2d:
-    return x.sin() + 1
-
-  @sc.function
-  def below(x: sc.Vector2d) -> sc.Vector2d:
-    return x.sin() - 1
-
-  @sc.function
-  def mapped(x: Annotated[sc.MatrixXd, (3, 2)]) -> Annotated[sc.MatrixXd, (3, 2)]:
-    return sc.vmap(above, 3)(x) + sc.vmap(below, 3)(x)
-
-  report = inspect_function(mapped, work_counts=True)
-  assert report.source == inspect_function(mapped).source
-  assert [row.function for row in report.work if row.round == 0] == ["mapped", "above", "below", "above_merged"]
-
-
 @pytest.mark.parametrize(
   ("fun", "vector_width", "counts"),
   [

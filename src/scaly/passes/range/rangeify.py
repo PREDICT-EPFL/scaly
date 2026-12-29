@@ -28,7 +28,6 @@ from ...ad.rules import ELEMENTWISE
 from ...function.concrete import ConcreteFunction
 from ...function.digest import expr_digest
 from ...function.extern import _Extern
-from ...function.spec import flat_spec
 from ...ir.expr import OP_INFO, Expr, ExprOp, callees_of, invocation_key, is_map, topo
 from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
 from ...ir.program import ProgramOp
@@ -190,7 +189,7 @@ class _Rangeify:
     self.varying = varying
     # The scatters that update a carry, each written as an update of its operand's buffer.
     self.links = links
-    self.fun = self.share(fun)
+    self.fun = fun
     self.graphs = {} if graphs is None else graphs
     self.symbols, self.residuals = symbols, residuals
     self.specialize = specialize
@@ -420,65 +419,6 @@ class _Rangeify:
     self.values.clear()
     self.materialized.clear()
     return prologue.stores
-
-  def share(self, fun: ConcreteFunction) -> ConcreteFunction:
-    """``fun`` with mapped loops over the same arguments merged into one loop when their bodies share work.
-
-    Forward-mode seed groups map one stage's derivative body per group over the same windows.
-    Interning makes the bodies' common primal nodes identical, so the merged body computes them once.
-    A body with calls or loops runs its stages one at a time, so it is left alone: merging it would
-    take vector lanes from a sibling that had them. Other bodies the scheduler keeps scalar, such as
-    one with a max reduction or a wide stage store, are still merged and can cost a sibling its lanes.
-    """
-    groups: dict[tuple, dict[ConcreteFunction, list[Expr]]] = {}
-    for e in fun.nodes:
-      if not is_map(e):
-        continue
-      callee = e.attrs["callee"]
-      if not any(n.op in _CONTROL for n in self.normalize(callee).nodes):
-        op, _, args, attrs = invocation_key(e)
-        key = op, args, attrs, e.lowering, callee._effective_lowering, tuple(map(id, callee.inputs))
-        groups.setdefault(key, {}).setdefault(callee, []).append(e)
-    loops: dict[Expr, tuple[ConcreteFunction, int]] = {}
-    for users in groups.values():
-      bodies = {c: self.normalize(c) for c in users}
-      parts: list[tuple[list[ConcreteFunction], set[Expr]]] = []
-      for c in users:
-        members, work = [c], {n for n in bodies[c].nodes if n.op not in (ExprOp.INPUT, ExprOp.CONST) and not _reindexes(n)}
-        for part in [p for p in parts if p[1] & work]:
-          parts.remove(part)
-          members, work = part[0] + members, part[1] | work
-        parts.append((members, work))
-      for members, _ in parts:
-        if len(members) < 2:
-          continue
-        outputs = tuple(o for c in members for o in bodies[c].outputs)
-        merged = bodies[members[0]]._replace(
-          outputs=outputs,
-          output_spec=flat_spec(
-            tuple(f"{k}:{name}" for k, c in enumerate(members) for name in bodies[c].output_names),
-            tuple(o.type for o in outputs),
-            layouts=tuple(layout for c in members for layout in bodies[c].output_spec.layouts),
-          ),
-          output_coloring_widths=(None,) * len(outputs),
-        )
-        offset = 0
-        for c in members:
-          loops.update((e, (merged, offset)) for e in users[c])
-          offset += len(bodies[c].outputs)
-    if not loops:
-      return fun
-    # Rebuilt in order, so a loop's arguments and the links see every other replacement.
-    rebuilt: dict[Expr, Expr] = {}
-    for e in topo(fun.outputs):
-      args = tuple(rebuilt[a] for a in e.args)
-      if e in loops:
-        merged, offset = loops[e]
-        rebuilt[e] = Expr(e.op, args, e.type, attrs={**e.attrs, "callee": merged, "output": offset + e.attrs["output"]}, lowering=e.lowering)
-      else:
-        rebuilt[e] = e if args == e.args else Expr(e.op, args, e.type, e.name, e.value, dict(e.attrs), e.lowering)
-    self.links = frozenset(rebuilt.get(link, link) for link in self.links)
-    return fun._replace(outputs=tuple(rebuilt[o] for o in fun.outputs))
 
   def effectful(self, node: Expr) -> bool:
     if node.op in (ExprOp.PRINT, ExprOp.EXTERN):

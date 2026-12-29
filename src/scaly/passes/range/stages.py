@@ -3,6 +3,7 @@
 The maps of a transcribed problem run over ranges of stages that differ at the ends, and what is read from
 them is often laid out by kind before stage. Stores follow the order of the stages that read them, maps
 are cut where readers or arguments change stages, and maps over the same stages can join before `fuse`.
+Joined maps compute a statement they share once.
 """
 
 from __future__ import annotations
@@ -41,9 +42,9 @@ from ...ir.range import (
   table,
   toposort,
 )
-from .fuse import _Loop, row_tables, substitute_values
+from .fuse import _Loop, _renumber, row_tables, substitute_values
 from .inline_stores import read_store
-from .schedule import ScheduleTarget
+from .schedule import ScheduleTarget, lane_eligible
 from .symbolic import (
   TABULATE_LIMIT,
   affine_box,
@@ -80,6 +81,7 @@ class _Window(NamedTuple):
   steps: int
 
 
+type _Slice = tuple[RangeNode, int, int, int]
 type _Rule = Callable[[list[RangeNode], set[RangeNode], set[RangeNode], Callable[[], str], Iterator[int]], dict[RangeNode, RangeNode] | None]
 
 
@@ -93,7 +95,7 @@ def align_maps(g: RangeGraph, fresh: Callable[[], str]) -> RangeGraph:
 
   Splitting stores can expose regular reads under a mask. Order those pieces too before cutting maps.
   """
-  return _rewrite(g, fresh, (_fill, _by_stage, _cut, _local_args, _cut, _join, _forward))
+  return _rewrite(g, fresh, (_join, _fill, _by_stage, _cut, _local_args, _cut, _join, _forward))
 
 
 def _rewrite(g: RangeGraph, fresh: Callable[[], str], rewrites: Sequence[_Rule]) -> RangeGraph:
@@ -349,10 +351,13 @@ def _cut(
 def _join(
   roots: list[RangeNode], once: set[RangeNode], done: set[RangeNode], fresh: Callable[[], str], ids: Iterator[int]
 ) -> dict[RangeNode, RangeNode] | None:
-  """Run two maps over the same steps as one when they fill the same rows, or when one reads the other at its own step."""
+  """Run two maps over the same steps as one when they fill the same rows, or when one reads the other at its own step.
+
+  Two maps that read the same slices also join when their readers want the same steps and lanes can run both bodies or neither.
+  """
   order = toposort(roots)
   maps = {next(iter(outs.values())).attrs["invocation"]: outs for outs in _maps(order, once)}
-  reads, _ = _reads(order, roots)
+  reads, whole = _reads(order, roots)
   feeds: dict[str, set[tuple[RangeNode, int]]] = defaultdict(set)
   for key, outs in maps.items():
     for j, n in outs.items():
@@ -370,6 +375,19 @@ def _join(
   def prologue(body: RangeGraph) -> set[RangeNode]:
     return set(toposort(body.hoisted))
 
+  @cache
+  def demand(key: str) -> tuple[Set[_Slice], set[int], bool]:
+    """The slices a map reads, the steps its readers want, and whether lanes can run its body."""
+    outs = maps[key]
+    first = next(iter(outs.values()))
+    full = _Window(0, first.attrs["length"])
+    steps: set[int] = set()
+    for j, n in outs.items():
+      for w in [full] if n in whole else [_window(read, n.attrs["sizes"][j]) or full for read in reads[n]]:
+        steps.update(range(w.start, w.start + w.steps))
+    stores = [n for n in toposort(first.attrs["body"].roots) if n.op == RangeOp.STORE]
+    return _slices(first).keys(), steps, all(lane_eligible(n.args[2], mapped_body=True) for n in stores)
+
   keys = list(maps)
   for i, a in enumerate(keys):
     for b in keys[i + 1 :]:
@@ -386,10 +404,19 @@ def _join(
       }
       if any(a in below[n] for s, n in enumerate(second.args) if s not in direct) or any(b in below[n] for n in first.args):
         continue
-      if not direct and feeds[a].isdisjoint(feeds[b]):
+      if not direct and feeds[a].isdisjoint(feeds[b]) and demand(a) != demand(b):
         continue
       return _joined(maps[a], maps[b], direct, fresh, ids)
   return None
+
+
+def _slices(node: RangeNode) -> dict[_Slice, RangeNode]:
+  """The slices of its arguments that each step of a map reads, as (argument, start, stride, size), with the input that takes each."""
+  attrs = node.attrs
+  return {
+    (arg, start, stride, formal.attrs["size"]): formal
+    for arg, formal, start, stride in zip(node.args, attrs["body"].inputs, attrs["starts"], attrs["strides"], strict=True)
+  }
 
 
 def _joined(
@@ -398,7 +425,7 @@ def _joined(
   first, second = (next(iter(outs.values())) for outs in (a, b))
   one, two = first.attrs, second.attrs
   body, other = one["body"], two["body"]
-  slices = {(arg, *at, formal.attrs["size"]): formal for arg, formal, *at in zip(first.args, body.inputs, one["starts"], one["strides"], strict=True)}
+  slices = _slices(first)
   args, inputs, starts, strides = list(first.args), list(body.inputs), list(one["starts"]), list(one["strides"])
   copy: dict[RangeNode, RangeNode] = {}
   for s, (arg, formal, start, stride) in enumerate(zip(second.args, other.inputs, two["starts"], two["strides"], strict=True)):
@@ -417,6 +444,7 @@ def _joined(
       args, inputs, starts, strides = [*args, arg], [*inputs, copy[formal]], [*starts, start], [*strides, stride]
   # The bodies may be of one function, so everything that has a name gets a new one.
   invocations: dict[str, str] = defaultdict(fresh)
+  known, reusable = {_unnamed(n): n for n in _values(body)}, set(_values(other))
   for n in toposort(other.roots):
     if n in copy:
       continue
@@ -431,6 +459,8 @@ def _joined(
         copy.setdefault(buf, _fresh_param(buf, fresh))
       attrs = {**attrs, "invocation": invocations[attrs["invocation"]], "outputs": tuple((j, copy[buf]) for j, buf in attrs["outputs"])}
     copy[n] = RangeNode(n.op, new, attrs, dtype=n.dtype)
+    if n in reusable:
+      copy[n] = known.get(_unnamed(copy[n]), copy[n])
   count, hoisted, roots = len(body.outputs), len(other.hoisted), [copy[r] for r in other.roots]
   graph = replace(
     body,
@@ -452,6 +482,19 @@ def _joined(
   }
   new = {j: RangeNode(first.op, tuple(args), {**attrs, "output": j, "size": buf.attrs["size"]}, dtype=buf.dtype) for j, buf in attrs["outputs"]}
   return {**{n: new[j] for j, n in a.items()}, **{n: new[count + j] for j, n in b.items()}}
+
+
+def _values(body: RangeGraph) -> list[RangeNode]:
+  """The statements of ``body``, other than its roots, whose buffer no other statement goes on to update."""
+  order = toposort(body.roots)
+  taken = {*body.roots, *(n.args[0] for n in order if n.op == RangeOp.STORE)}
+  return [n for n in order if n.op == RangeOp.STORE and n.args[0].op == RangeOp.PARAM and n not in taken]
+
+
+def _unnamed(stmt: RangeNode) -> RangeNode:
+  """``stmt`` without the names of its buffer and ranges, the same node for two statements that compute the same."""
+  dest = _fresh_param(stmt.args[0], str)
+  return _renumber([RangeNode(stmt.op, (dest, *stmt.args[1:]), stmt.attrs, dtype=stmt.dtype)], set(), fresh_ids(()))[0]
 
 
 def _fresh_param(buffer: RangeNode, fresh: Callable[[], str]) -> RangeNode:

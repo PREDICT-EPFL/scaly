@@ -26,7 +26,6 @@ from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.range import RangeGraph, RangeNode
 from ...ir.support import Support
 from ...ir.range_spec import spec_expanded, verify_range
-from ...utils.names import NameScope
 from .functions import ExprObserver, LoweringError, _WorkObserver, _function_names, _normalize_function, main_proc, workspace_dtype
 from ..program import PassTimer, ProgramObserver, optimize_program
 from ..program.vector import lower_vectors
@@ -65,7 +64,6 @@ def lower_function(
   target = ScheduleTarget(vector_width=vector_width)
   fun = as_concrete(fun)
   names, symbols, residuals = _function_names(fun, reserved_names)
-  work_names = None if observe_work is None else NameScope(symbols.values())
   procs = []
   lowered: set[str] = set()
   functions = {symbol: (fn, None) for fn, symbol in symbols.items() if not isinstance(fn, _Extern)}
@@ -79,10 +77,7 @@ def lower_function(
 
   @cache
   def normalize(fn: ConcreteFunction) -> ConcreteFunction:
-    if work_names is not None:
-      symbol = symbols.get(fn) or work_names.allocate(f"{fn.name}_merged")
-      return timed("normalize", _normalize_function, fn, residuals=fn in residuals, observe_work=observe_work, symbol=symbol)
-    return timed("normalize", _normalize_function, fn, residuals=fn in residuals)
+    return timed("normalize", _normalize_function, fn, residuals=fn in residuals, observe_work=observe_work, symbol=symbols[fn])
 
   def specialize(callee: ConcreteFunction, arguments: tuple[Support, ...]) -> str:
     arguments = tuple(
