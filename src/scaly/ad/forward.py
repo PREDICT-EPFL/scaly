@@ -225,8 +225,8 @@ def _pushforward(outputs: Sequence[Expr], seeds: dict[Expr, Expr], nseed: int, c
 def _both(a: Expr | None, b: Expr | None) -> Expr | None:
   if a is None or b is None:
     return b if a is None else a
-  assert a.type.pattern is not None and a.type.pattern is b.type.pattern
-  return pack(values(a) & values(b), a.type.pattern, shape=a.shape)
+  assert a.type.pattern is b.type.pattern
+  return a & b if a.type.pattern is None else pack(values(a) & values(b), a.type.pattern, shape=a.shape)
 
 
 def _coefficient_activity(arg: Expr) -> Expr:

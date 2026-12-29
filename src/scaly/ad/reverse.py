@@ -14,6 +14,7 @@ from ..ir.expr import (
   _uniform,
   callees_of,
   cast,
+  from_dense,
   gather,
   sparsify,
   matmul,
@@ -336,8 +337,10 @@ def _batched_stored_matmul_vjp(
       result = c @ coefficient if left else coefficient @ c
     else:
       # A masked-out term must add nothing even against an infinite coefficient, which a dense product cannot skip.
-      if condition is not None and other is None:
+      if coefficient.type.pattern is None and (condition is not None or other is not None):
         coefficient = sparsify(coefficient)  # Its structural zeros are absent terms too, as in forward mode.
+        assert coefficient.type.pattern is not None
+        other = None if other is None else from_dense(other, coefficient.type.pattern)
       m, n = operand.shape[-2:]
       entries = (tuple(i for i in range(m) for _ in range(n)), tuple(j for _ in range(m) for j in range(n)))
       pattern = operand.type.pattern or CanonicalPattern((m, n), *entries)

@@ -290,3 +290,17 @@ def test_a_masked_product_keeps_its_width_in_a_second_derivative():
   rng = np.random.default_rng(0)
   zv, bv, xv = rng.normal(size=(n, n)), rng.normal(size=(n, n)), rng.normal(size=n)
   np.testing.assert_allclose(_evaluate([z, b, x], [adjoint], [zv, bv, xv]), expected(zv, bv, xv), rtol=1e-13)
+
+
+def test_second_derivatives_of_a_masked_product_match_its_unrolled_form():
+  x = sc.sym("x", 9)
+  a, b = x.sin().reshape((3, 3)), (x * x).reshape((3, 3))
+  chosen = a > 0.0
+  unrolled = sc.stack([sc.stack([sc.stack([a[i, k] * b[k, j] for k in range(3)]).sum() for j in range(3)]) for i in range(3)])
+  outputs = []
+  for product in (a @ b, unrolled):
+    grad = sc.gradient(sc.where(chosen, product, 0.0).sum(), x)
+    outputs += [sc.jacobian(grad, x), sc.gradient(grad @ sc.const(np.arange(1.0, 10.0)), x)]
+  hessian, product, expected, expected_product = _evaluate([x], outputs, [np.linspace(-2.0, 2.5, 9)])
+  np.testing.assert_allclose(hessian, expected, rtol=1e-12, atol=1e-13)
+  np.testing.assert_allclose(product, expected_product, rtol=1e-12, atol=1e-13)
