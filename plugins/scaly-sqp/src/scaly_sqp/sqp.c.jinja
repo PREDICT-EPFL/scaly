@@ -1,45 +1,6 @@
 {% macro int_table(ctype, name, values) %}
   static {{ ctype }} {{ name }}[{{ [values|length, 1]|max }}] = { {{ values|join(', ') if values else '0' }} };
 {%- endmacro %}
-{# Assemble P = H + normal_shift * A.T @ A + min_reg * I and convexify it
-with a modified sparse LDL^T: factorize, and whenever a pivot is not at
-least min_reg raise it to its own magnitude. Because only diagonal entries
-are touched, L*D*L^T equals the assembled P plus that diagonal, so the
-correction is an exact diagonal shift and `shift` is zero wherever the
-assembled matrix is already positive definite. The whole pass costs
-O(nnz(L)) instead of a dense O(n^3) probe. #}
-{% macro convexify() %}
-for (int k = 0; k < {{ nnz_p }}; ++k) { int src = P_src[k]; P_x[k] = src >= 0 ? hess_buf[src] : 0.0; }
-{% if nh %}
-if (normal_shift > 0.0) for (int k = 0; k < {{ n_normal }}; ++k) P_x[normal_slot[k]] += normal_shift * jac_buf[normal_a[k]] * jac_buf[normal_b[k]];
-{% endif %}
-for (int i = 0; i < {{ n }}; ++i) P_x[P_diag[i]] += min_reg;
-shift = 0.0;
-for (int i = 0; i < {{ n }}; ++i) { ldl_flag[i] = -1; ldl_y[i] = 0.0; }
-for (int k = 0; k < {{ n }}; ++k) {
-  int top = {{ n }}; ldl_flag[k] = k; ldl_nz[k] = 0;
-  for (int p = P_p[k]; p < P_p[k + 1]; ++p) {
-    int i = (int)P_i[p]; if (i > k) continue;
-    ldl_y[i] += P_x[p];
-    int len = 0;
-    for (; ldl_flag[i] != k; i = ldl_parent[i]) { ldl_pattern[len++] = i; ldl_flag[i] = k; }
-    while (len > 0) ldl_pattern[--top] = ldl_pattern[--len];
-  }
-  double dk = ldl_y[k]; ldl_y[k] = 0.0;
-  for (; top < {{ n }}; ++top) {
-    int i = ldl_pattern[top]; double yi = ldl_y[i]; ldl_y[i] = 0.0;
-    for (int p = ldl_p[i]; p < ldl_p[i] + ldl_nz[i]; ++p) ldl_y[ldl_i[p]] -= ldl_x[p] * yi;
-    double lki = yi / ldl_d[i]; dk -= lki * yi;
-    ldl_i[ldl_p[i] + ldl_nz[i]] = k; ldl_x[ldl_p[i] + ldl_nz[i]] = lki; ldl_nz[i]++;
-  }
-{# Raise a small pivot to its magnitude, never clamp it to min_reg: dividing
-   by a near-zero pivot drives subsequent pivots negative and the shift
-   runs away (9.4e19 -> 2.0e46 -> 4.8e89 on canonical race). #}
-  double target = fabs(dk); if (target < min_reg) target = min_reg;
-  if (target > dk) { double e = target - dk; P_x[P_diag[k]] += e; if (e > shift) shift = e; dk = target; }
-  ldl_d[k] = dk;
-}
-{%- endmacro %}
 {% macro violation(values, point, target) %}
 double {{ target }} = 0.0;
 {% if nh %}
@@ -92,7 +53,10 @@ static void {{ raw_symbol }}({{ signature }}) {
 {{ int_table('const int', 'P_src', p_src) }}
 {{ int_table('const int', 'P_diag', p_diag) }}
   static double P_x[{{ nnz_p }}];
-{# Symbolic LDL^T of the P pattern for the modified factorization. #}
+{# The upper triangle of P in the factorization's fill-reducing order, and its symbolic LDL^T. #}
+{{ int_table('const int', 'ldl_a_p', ldl_a_ptr) }}
+{{ int_table('const int', 'ldl_a_i', ldl_a_rows) }}
+{{ int_table('const int', 'ldl_a_src', ldl_a_src) }}
 {{ int_table('const int', 'ldl_parent', ldl_parent) }}
 {{ int_table('const int', 'ldl_p', ldl_ptr) }}
 {% if nh %}
@@ -101,7 +65,7 @@ static void {{ raw_symbol }}({{ signature }}) {
 {{ int_table('const int', 'normal_b', normal_b) }}
 {% endif %}
   static int ldl_i[{{ [nnz_l, 1]|max }}], ldl_nz[{{ n }}], ldl_flag[{{ n }}], ldl_pattern[{{ n }}];
-  static double ldl_x[{{ [nnz_l, 1]|max }}], ldl_y[{{ n }}], ldl_d[{{ n }}];
+  static double ldl_x[{{ [nnz_l, 1]|max }}], ldl_y[{{ n }}], ldl_d[{{ n }}], row_sum[{{ n }}], row_weight[{{ n }}];
 {% if qp_mode == 'sparse' %}
   static piqp_csc P_csc = { {{ n }}, {{ n }}, {{ nnz_p }}, P_p, P_i, P_x };
 {% else %}
@@ -199,35 +163,80 @@ static void {{ raw_symbol }}({{ signature }}) {
     int hess_ok = 1;
     for (int i = 0; i < {{ nnz_h }}; ++i) hess_ok = hess_ok && isfinite(hess_buf[i]);
     if (!hess_ok) { status = SCALY_SOLVE_NUMERICS; break; }
+{# Assemble P = H + normal_shift * A.T @ A + min_reg * I and factorize it only to
+learn whether it is positive definite. That answer and every change made to P
+depend on the matrix alone, so the factorization is free to use the order with
+the least fill. While P is indefinite:
+ 1. With equalities, damp curvature normal to the linearized constraint
+    manifold: A.T @ A is constant over that manifold, so it convexifies the QP
+    without shrinking the feasible SQP direction, which a diagonal shift does.
+ 2. If negative reduced curvature survives that, drop the constraint
+    multipliers and use the objective Hessian.
+ 3. Raise negative diagonal entries to their magnitude (fraction 0), then move
+    every entry a growing fraction of the way to its row's sum of magnitudes.
+    At 1 the matrix is diagonally dominant, so that needs no factorization.
+    A variable held at a bound does not move in the QP, so its entry can grow
+    for free. The weights charge its couplings to it, which keeps the steps of
+    the free variables long. They stay moderate because PIQP places it only to
+    within qp_tol, an error that its entry multiplies in the stationarity. #}
+    double shift, fraction = -1.0;
 {% if nh %}
-{# With equalities, damp curvature normal to the linearized constraint
-manifold before damping the diagonal: A.T @ A is constant over that
-manifold, so it convexifies the QP without shrinking the feasible SQP
-direction, which a diagonal shift does (it costs canonical race its
-superlinear rate — stationarity then decays by only ~0.7 per iteration). #}
-    double normal_shift = 0.0, shift = 0.0;
-    for (int attempt = 0; attempt < 10; ++attempt) {
-{{ convexify()|indent(6, true) }}
-      if (shift == 0.0) break;
-      normal_shift = normal_shift == 0.0 ? 1.0 : 10.0 * normal_shift;
-    }
-{% else %}
-    double shift = 0.0;
-{{ convexify()|indent(4, true) }}
+    double normal_shift = 0.0; int damping = 1;
 {% endif %}
-{# If negative reduced curvature survived normal-space damping, drop the
-   constraint multipliers and convexify the objective Hessian instead. #}
+    for (;;) {
+      shift = 0.0;
+      for (int k = 0; k < {{ nnz_p }}; ++k) { int src = P_src[k]; P_x[k] = src >= 0 ? hess_buf[src] : 0.0; }
 {% if nh %}
-    if (exact_hessian && shift > 0.0) {
-      double objective_hess_fe0 = scaly_clock_s();
-      {{ hess_raw }}({{ objective_hess_args }}); n_eval_h++;
-      stats_t_fe += scaly_clock_s() - objective_hess_fe0; hess_ok = 1;
-      for (int i = 0; i < {{ nnz_h }}; ++i) hess_ok = hess_ok && isfinite(hess_buf[i]);
-      if (!hess_ok) { status = SCALY_SOLVE_NUMERICS; break; }
-      normal_shift = 0.0;
-{{ convexify()|indent(6, true) }}
-    }
+      if (normal_shift > 0.0) for (int k = 0; k < {{ n_normal }}; ++k) P_x[normal_slot[k]] += normal_shift * jac_buf[normal_a[k]] * jac_buf[normal_b[k]];
 {% endif %}
+      if (fraction >= 0.0) {
+        for (int i = 0; i < {{ n }}; ++i) row_sum[i] = 0.0;
+        if (fraction > 0.0) {
+          for (int i = 0; i < {{ n }}; ++i) { double pull = dual_buf[i] - lam_box[i]; row_weight[i] = (pull > 0.0 && x[i] - xlb[i] <= fmax(sqp_tol, qp_tol)) || (pull < 0.0 && xub[i] - x[i] <= fmax(sqp_tol, qp_tol)) ? 1e-2 : 1.0; }
+          for (int j = 0; j < {{ n }}; ++j) for (int p = (int)P_p[j]; p < P_p[j + 1]; ++p) { int i = (int)P_i[p]; if (i != j) { row_sum[i] += fabs(P_x[p]) * row_weight[j] / row_weight[i]; row_sum[j] += fabs(P_x[p]) * row_weight[i] / row_weight[j]; } }
+        }
+        for (int i = 0; i < {{ n }}; ++i) { double entry = P_x[P_diag[i]], raised = fmax(fabs(entry), entry + fraction * (row_sum[i] - entry)); P_x[P_diag[i]] = raised; shift = fmax(shift, raised - entry); }
+      }
+      for (int i = 0; i < {{ n }}; ++i) P_x[P_diag[i]] += min_reg;
+      if (fraction == 1.0) break;
+      int definite = 1;
+      for (int i = 0; i < {{ n }}; ++i) { ldl_flag[i] = -1; ldl_y[i] = 0.0; }
+      for (int k = 0; k < {{ n }} && definite; ++k) {
+        int top = {{ n }}; ldl_flag[k] = k; ldl_nz[k] = 0;
+        for (int p = ldl_a_p[k]; p < ldl_a_p[k + 1]; ++p) {
+          int i = ldl_a_i[p]; ldl_y[i] = P_x[ldl_a_src[p]];
+          int len = 0;
+          for (; ldl_flag[i] != k; i = ldl_parent[i]) { ldl_pattern[len++] = i; ldl_flag[i] = k; }
+          while (len > 0) ldl_pattern[--top] = ldl_pattern[--len];
+        }
+{# Round-off in a semidefinite P can turn a zero pivot negative. #}
+        double noise = 1e-14 * fabs(ldl_y[k]); ldl_d[k] = ldl_y[k]; ldl_y[k] = 0.0;
+        for (; top < {{ n }}; ++top) {
+          int i = ldl_pattern[top]; double yi = ldl_y[i]; ldl_y[i] = 0.0;
+          for (int p = ldl_p[i]; p < ldl_p[i] + ldl_nz[i]; ++p) ldl_y[ldl_i[p]] -= ldl_x[p] * yi;
+          double lki = yi / ldl_d[i]; ldl_d[k] -= lki * yi;
+          ldl_i[ldl_p[i] + ldl_nz[i]] = k; ldl_x[ldl_p[i] + ldl_nz[i]] = lki; ldl_nz[i]++;
+        }
+        definite = ldl_d[k] > -noise; ldl_d[k] = fmax(ldl_d[k], noise);
+      }
+      if (definite) break;
+{% if nh %}
+      if (damping) {
+        if (normal_shift < 1e8) { normal_shift = normal_shift == 0.0 ? 1.0 : 10.0 * normal_shift; continue; }
+        normal_shift = 0.0; damping = 0;
+        if (exact_hessian) {
+          double objective_hess_fe0 = scaly_clock_s();
+          {{ hess_raw }}({{ objective_hess_args }}); n_eval_h++;
+          stats_t_fe += scaly_clock_s() - objective_hess_fe0;
+          for (int i = 0; i < {{ nnz_h }}; ++i) hess_ok = hess_ok && isfinite(hess_buf[i]);
+          if (!hess_ok) break;
+          continue;
+        }
+      }
+{% endif %}
+      fraction = fraction < 0.0 ? 0.0 : (fraction == 0.0 ? 0.015625 : 4.0 * fraction);
+    }
+    if (!hess_ok) { status = SCALY_SOLVE_NUMERICS; break; }
     for (int i = 0; i < {{ n }}; ++i) cq[i] = grad_buf[i];
 {% if qp_mode == 'dense' %}
     for (size_t i = 0; i < {{ n * n }}ULL; ++i) Pcol[i] = 0.0;

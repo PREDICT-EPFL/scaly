@@ -215,7 +215,7 @@ option is passed at run time, so enabling it reuses the compiled solver.
 | `dual_tol` | `1e-4` | stationarity and complementarity tolerance |
 | `max_iter` | `50` | nonlinear iteration limit |
 | `hessian` | `"exact"` | `"exact"` Lagrangian or `"objective"` Hessian |
-| `regularization` | `1e-6` | diagonal shift added to the QP Hessian, and the pivot floor when repairing it |
+| `regularization` | `1e-6` | diagonal shift always added to the QP Hessian |
 | `line_search_beta` | `0.7` | factor used to reduce a rejected step length |
 | `merit` | `10` | penalty offset for the `"l1"` mode |
 | `qp` | `"sparse"` | `"sparse"` or `"dense"` PIQP subproblems |

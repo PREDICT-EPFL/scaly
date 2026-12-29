@@ -295,29 +295,65 @@ def test_sqp_factorizes_the_race_car_once_in_a_low_fill_order() -> None:
   assert source.count("ldl_x[p] * yi") == 1
 
 
+type RandomQP = sc.Tup[Annotated[sc.MatrixXd, (8, 8), "H"], Annotated[sc.VectorXd, 8, "g"]]
+
+
+@sc.problem("sqp_random_qp")
+def random_qp(x: Annotated[sc.VectorXd, 8], data: RandomQP) -> sc.ProblemSpec[sc.Expr]:
+  H, g = data
+  return sc.ProblemSpec(minimize=0.5 * sc.dot(x, H @ x) + sc.dot(g, x), lb=sc.const(-1.0), ub=sc.const(1.0))
+
+
 @pytest.mark.solver("sqp")
-def test_sqp_raises_a_negative_pivot_to_its_magnitude(capfd: pytest.CaptureFixture[str]) -> None:
-  """H = [[1, 2], [2, 1]] factors with the pivots 1 and 1 - 4 = -3. Raising -3 to its magnitude
-  shifts the diagonal by 6; clamping it to the regularization would shift by about 3."""
-  x = sc.sym("x", 2)
+def test_sqp_takes_the_same_steps_in_every_variable_order() -> None:
+  solver = sc.solver(random_qp, "sqp")
+  for seed in range(20):
+    rng = np.random.default_rng(seed)
+    root, g, start = rng.normal(size=(8, 8)), rng.normal(size=8), rng.uniform(-0.5, 0.5, 8)
+    H = root @ root.T - 0.5 * np.eye(8)
+    x, *_ = solver((H, g), x0=start)
+    stats = solver.stats()
+    assert stats.status == sc.ScalySolveStatus.OK, seed
+    order = rng.permutation(8)
+    permuted, *_ = solver((H[np.ix_(order, order)], g[order]), x0=start[order])
+    assert solver.stats().iter == stats.iter, seed
+    np.testing.assert_allclose(permuted, x[order], atol=1e-6, err_msg=str(seed))
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_leaves_a_stiff_semidefinite_hessian_alone(capfd: pytest.CaptureFixture[str]) -> None:
+  """The Hessian 1e10 * a a^T has seven zero pivots, which round-off turns negative."""
+  solver = sc.solver(random_qp, "sqp", options={"trace": True, "max_iter": 1})
+  for seed in range(10):
+    a = np.random.default_rng(seed).normal(size=8)
+    solver((1e10 * np.outer(a, a), np.ones(8)))
+  shifts = [float(value) for value in re.findall(r" shift=(\S+)", capfd.readouterr().err)]
+  assert shifts == [0.0] * 10
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_raises_only_the_negative_curvature_when_that_is_enough(capfd: pytest.CaptureFixture[str]) -> None:
+  """x[0] has the curvature -1, which becomes 1. The definite block [[100, 9], [9, 1]] is not diagonally
+  dominant, and making it so would raise its last entry by 8."""
+  x = sc.sym("x", 3)
   solver = build_nlp(
     x=x,
-    f=0.5 * x[0] ** 2 + 0.5 * x[1] ** 2 + 2.0 * x[0] * x[1],
-    x_lb=np.full(2, -1.0),
-    x_ub=np.full(2, 1.0),
+    f=-0.5 * x[0] ** 2 + 50.0 * x[1] ** 2 + 9.0 * x[1] * x[2] + 0.5 * x[2] ** 2,
+    x_lb=np.full(3, -1.0),
+    x_ub=np.full(3, 1.0),
     solver="sqp",
-    name="sqp_negative_pivot_shift",
-    options={"tol": 1e-8, "max_iter": 40, "trace": True},
+    name="sqp_negative_curvature_shift",
+    options={"tol": 1e-8, "trace": True},
   )
-  solve_nlp(solver, np.array([0.3, -0.2]), np.zeros(0), np.zeros(0), np.zeros(2))
+  solve_nlp(solver, np.array([0.3, -0.2, 0.1]), np.zeros(0), np.zeros(0), np.zeros(3))
   shifts = [float(value) for value in re.findall(r" shift=(\S+)", capfd.readouterr().err)]
-  assert shifts and shifts == pytest.approx([6.0] * len(shifts), rel=1e-3)
+  assert shifts and shifts == pytest.approx([2.0] * len(shifts), rel=1e-3)
 
 
 @pytest.mark.solver("sqp")
 def test_sqp_solves_an_indefinite_coupled_hessian() -> None:
   # H = [[1, 2], [2, 1]] has eigenvalues -1 and 3, so PIQP cannot take it
-  # unregularized; the modified factorization shifts it positive definite
+  # unregularized; the correction makes it diagonally dominant
   x = sc.sym("x", 2)
   solver = build_nlp(
     x=x,
@@ -326,7 +362,7 @@ def test_sqp_solves_an_indefinite_coupled_hessian() -> None:
     x_ub=np.full(2, 1.0),
     solver="sqp",
     name="sqp_indefinite_coupled",
-    options={"tol": 1e-8, "max_iter": 40},
+    options={"tol": 1e-8, "qp_tol": 1e-8, "max_iter": 40},
   )
   out = solve_nlp(solver, np.array([0.3, -0.2]), np.zeros(0), np.zeros(0), np.zeros(2))
   assert solver.stats().to_solver_status() is not None and solver.stats().to_solver_status().ok

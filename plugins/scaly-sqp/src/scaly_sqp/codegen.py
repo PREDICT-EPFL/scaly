@@ -87,7 +87,9 @@ def render_wrapper(fun: ConcreteFunction, ctx: SolverWrapperCtx) -> list[str]:
   a_ptr, a_rows, _, a_src = _csc([(r, c, k) for k, (r, c) in enumerate(zip(jrows, jcols, strict=True)) if r < nh], n)
   g_ptr, g_rows, _, g_src = _csc([(r - nh, c, k) for k, (r, c) in enumerate(zip(jrows, jcols, strict=True)) if r >= nh], n)
   nnz_j, nnz_h, nnz_p = len(jrows), len(hrows), len(p_rows)
-  analysis = symbolic.ldl(CanonicalPattern((n, n), tuple(p_rows), tuple(p_cols)), "natural")
+  analysis = symbolic.ldl(CanonicalPattern((n, n), tuple(p_rows), tuple(p_cols)), "amd")
+  permuted = [(analysis.iperm[r], analysis.iperm[c], k) for k, (r, c) in enumerate(zip(p_rows, p_cols, strict=True))]
+  ldl_a_ptr, ldl_a_rows, _, ldl_a_src = _csc([(min(r, c), max(r, c), k) for r, c, k in permuted], n)
   ldl_parent, ldl_ptr, nnz_l = list(analysis.parent), list(analysis.l_ptr), analysis.nnz_l
   normal_slot = [p_slot[(r, c)] for r, c, _, _ in normal_terms]
   normal_a = [ka for _, _, ka, _ in normal_terms]
@@ -141,6 +143,9 @@ def render_wrapper(fun: ConcreteFunction, ctx: SolverWrapperCtx) -> list[str]:
     g_ptr=g_ptr,
     g_rows=g_rows,
     g_src=g_src,
+    ldl_a_ptr=ldl_a_ptr,
+    ldl_a_rows=ldl_a_rows,
+    ldl_a_src=ldl_a_src,
     ldl_parent=ldl_parent,
     ldl_ptr=ldl_ptr,
     normal_slot=normal_slot,
