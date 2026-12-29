@@ -4984,7 +4984,6 @@ tests/passes/range/test_carried.py::test_a_loop_state_through_a_cond_matches_num
 tests/passes/range/test_carried.py::test_a_loop_state_through_a_cond_matches_numpy[shared_operand]
 tests/passes/range/test_carried.py::test_a_loop_updates_a_dying_start_in_place
 tests/passes/range/test_carried.py::test_a_loop_without_a_step_does_not_run_its_invariants[guarded_division]
-tests/passes/range/test_carried.py::test_a_loop_without_a_step_does_not_run_its_invariants[guarded_gather]
 tests/passes/range/test_carried.py::test_a_loop_without_a_step_does_not_run_its_invariants[nested_gather]
 tests/passes/range/test_carried.py::test_a_loop_without_a_step_does_not_run_its_invariants[trip_gather]
 tests/passes/range/test_carried.py::test_a_while_loop_computes_its_invariant_once
