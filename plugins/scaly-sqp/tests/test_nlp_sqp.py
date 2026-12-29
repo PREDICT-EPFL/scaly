@@ -333,12 +333,12 @@ def test_sqp_leaves_a_stiff_semidefinite_hessian_alone(capfd: pytest.CaptureFixt
 
 @pytest.mark.solver("sqp")
 def test_sqp_raises_only_the_negative_curvature_when_that_is_enough(capfd: pytest.CaptureFixture[str]) -> None:
-  """x[0] has the curvature -1, which becomes 1. The definite block [[100, 9], [9, 1]] is not diagonally
-  dominant, and making it so would raise its last entry by 8."""
+  """x[0] has the curvature -1, which becomes 1. The definite block [[1e6, 900], [900, 1]] is far from
+  diagonally dominant, so moving it even 1/64 of the way would raise its last entry by 14."""
   x = sc.sym("x", 3)
   solver = build_nlp(
     x=x,
-    f=-0.5 * x[0] ** 2 + 50.0 * x[1] ** 2 + 9.0 * x[1] * x[2] + 0.5 * x[2] ** 2,
+    f=-0.5 * x[0] ** 2 + 5e5 * x[1] ** 2 + 900.0 * x[1] * x[2] + 0.5 * x[2] ** 2,
     x_lb=np.full(3, -1.0),
     x_ub=np.full(3, 1.0),
     solver="sqp",
