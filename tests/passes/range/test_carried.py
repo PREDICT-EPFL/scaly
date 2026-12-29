@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from typing import Annotated
 
@@ -15,11 +15,12 @@ import scaly as sc
 from scaly.codegen import jit, render_c_source
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.ir.layout import Layout
-from scaly.ir.program import ProgramNode, ProgramOp
+from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir import range as range_ir
 from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.range import lower_function
+from scaly.passes.program._common import trip_count
+from scaly.passes.range import lower_function, main_proc
 from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
 
@@ -53,6 +54,81 @@ def test_a_while_loop_with_an_invariant_matches_numpy(start: float, steps: int) 
     c, taken = c * 0.5 + np.exp(p * p), taken + 1
   assert taken == steps
   np.testing.assert_allclose(roll_while(c0, p), c, rtol=1e-14)
+
+
+def _guarded_gather(x: sc.Vector2d, at: sc.Scalar64) -> sc.Scalar64:
+  i = at.cast(sc.dtypes.int64)
+  return sc.while_loop(lambda s: (i >= 0) & (i < 2) & (s < 9.0), lambda s: s * s + sc.gather(x, i), sc.const(0.0), max_iter=5)[0]
+
+
+def _trip_gather(x: sc.Vector2d, at: sc.Scalar64) -> sc.Scalar64:
+  i = at.cast(sc.dtypes.int64)
+  return sc.scan(lambda s: s * s + sc.gather(x, i), sc.const(0.0), length=5, trip=2 - i)[0]
+
+
+def _nested_gather(x: sc.Vector2d, at: sc.Scalar64) -> sc.Scalar64:
+  i = at.cast(sc.dtypes.int64)
+
+  def body(s):
+    return s * s + sc.while_loop(lambda t: t < 3.0, lambda t: t * 2.0 + sc.gather(x, i), sc.const(1.0), max_iter=4)[0]
+
+  return sc.while_loop(lambda s: (i >= 0) & (i < 2) & (s < 9.0), body, sc.const(0.0), max_iter=5)[0]
+
+
+def _guarded_division(x: sc.Vector2d, at: sc.Scalar64) -> sc.Scalar64:
+  return sc.while_loop(lambda s: (at < 2.0) & (s < 9.0), lambda s: s * s + 1.0 / (2.0 - at), x[0], max_iter=5)[0]
+
+
+def _doubled(t: float, term: float) -> float:
+  while t < 3.0:
+    t = t * 2.0 + term
+  return t
+
+
+_MAY_NOT_START = {
+  _guarded_gather: lambda s, x, at: s * s + x[int(at)] if s < 9.0 else s,
+  _trip_gather: lambda s, x, at: s * s + x[int(at)],
+  _nested_gather: lambda s, x, at: s * s + _doubled(1.0, x[int(at)]) if s < 9.0 else s,
+  _guarded_division: lambda s, x, at: s * s + 1.0 / (2.0 - at) if s < 9.0 else s,
+}
+
+
+def _always_runs(body: Sequence[ProgramNode]) -> Iterator[ProgramNode]:
+  """What ``body`` computes when every test fails and every loop with a run-time bound is empty."""
+  for stmt in body:
+    if stmt.op == ProgramOp.FOR:
+      yield from _always_runs(stmt.args[1:]) if trip_count(stmt.args[0]) else ()
+    elif stmt.op in (ProgramOp.IF, ProgramOp.BREAK_IF):
+      yield from walk_program(stmt.args[0])
+      if stmt.op == ProgramOp.BREAK_IF:
+        return
+    else:
+      yield from walk_program(stmt)
+
+
+@needs_cc
+@pytest.mark.parametrize("fn", _MAY_NOT_START, ids=lambda fn: fn.__name__.strip("_"))
+def test_a_loop_without_a_step_does_not_run_its_invariants(fn) -> None:
+  loop, step = sc.function(fn), _MAY_NOT_START[fn]
+  program = lower_function(loop)
+  proc = main_proc(program)
+  source = proc.args[0].attrs["name"]
+  runs = list(_always_runs(proc.args[proc.attrs["param_count"] :]))
+  if fn is _guarded_division:
+    assert not any(n.op == ProgramOp.DIV for n in runs)
+    assert executed(program)[ProgramOp.DIV] == 1
+  else:
+    assert not any(n.op == ProgramOp.VIEW and n.attrs["buffer"] == source for n in runs)
+    reads = [n for n in walk_program(proc) if n.op == ProgramOp.VIEW and n.attrs["buffer"] == source]
+    assert len(reads) == 1
+  x = np.array([0.5, 1.25])
+  start = x[0] if fn is _guarded_division else 0.0
+  np.testing.assert_array_equal(loop(x, np.asarray(2.0 if fn is _guarded_division else 1e15)), start)
+  for at in (0.0, 1.0):
+    expected = start
+    for _ in range(2 - int(at) if fn is _trip_gather else 5):
+      expected = step(expected, x, at)
+    np.testing.assert_allclose(loop(x, np.asarray(at)), expected, rtol=1e-14)
 
 
 _PATTERN = CanonicalPattern((3, 4), (0, 0, 1, 2, 2), (0, 3, 1, 1, 2))
