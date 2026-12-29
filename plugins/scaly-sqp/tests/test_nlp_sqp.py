@@ -332,6 +332,48 @@ def test_sqp_leaves_a_stiff_semidefinite_hessian_alone(capfd: pytest.CaptureFixt
 
 
 @pytest.mark.solver("sqp")
+def test_sqp_damps_curvature_normal_to_the_equalities_first(capfd: pytest.CaptureFixture[str]) -> None:
+  @sc.problem("sqp_normal_curvature")
+  def problem(x: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=x[0] * x[1], eq=(x[0] - x[1],), lb=sc.const(-2.0), ub=sc.const(2.0))
+
+  solver = sc.solver(problem, "sqp", options={"trace": True})
+  solver((), x0=np.array([1.0, 0.5]))
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  shifts = [float(value) for value in re.findall(r" shift=(\S+)", capfd.readouterr().err)]
+  assert shifts and not any(shifts)
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_falls_back_to_the_objective_hessian(capfd: pytest.CaptureFixture[str]) -> None:
+  """With the multiplier -1, the Lagrangian of x[0] on the unit circle is concave along the circle."""
+  x = sc.sym("x", 2)
+  solver = build_nlp(
+    x=x, f=x[0], h_eq=sc.stack([sc.sumsqr(x) - 1.0]), solver="sqp", name="sqp_objective_fallback", options={"max_iter": 1, "trace": True}
+  )
+  solve_nlp(solver, np.array([-0.8, 0.6]), np.array([-1.0]), np.zeros(0), np.zeros(2))
+  assert solver.stats().n_eval_h == 2
+  assert re.findall(r" shift=(\S+)", capfd.readouterr().err) == ["0.000e+00"]
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1)])
+def test_sqp_sees_negative_curvature_behind_a_steep_equality(order: tuple[int, ...]) -> None:
+  """Damping scales the diagonal to 1e14, where a relative pivot tolerance hides the curvature -2 along (1, -1, 0)."""
+  curvature, slope = np.array([-1.0, -1.0, 0.2])[list(order)], np.array([-0.1, 0.0, 0.0])[list(order)]
+
+  @sc.problem("sqp_steep_equality_" + "".join(map(str, order)))
+  def problem(x: sc.Vector3d) -> sc.ProblemSpec[sc.Expr]:
+    cost = 0.5 * sc.dot(sc.const(curvature) * x, x) + sc.dot(sc.const(slope), x)
+    return sc.ProblemSpec(minimize=cost, eq=(1000.0 * x.sum(),), lb=sc.const(-1.0), ub=sc.const(1.0))
+
+  solver = sc.solver(problem, "sqp")
+  x, *_ = solver(())
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  np.testing.assert_allclose(x, np.array([1.0, -1.0, 0.0])[list(order)], atol=1e-6)
+
+
+@pytest.mark.solver("sqp")
 def test_sqp_raises_only_the_negative_curvature_when_that_is_enough(capfd: pytest.CaptureFixture[str]) -> None:
   """x[0] has the curvature -1, which becomes 1. The definite block [[1e6, 900], [900, 1]] is far from
   diagonally dominant, so moving it even 1/64 of the way would raise its last entry by 14."""
@@ -362,7 +404,7 @@ def test_sqp_solves_an_indefinite_coupled_hessian() -> None:
     x_ub=np.full(2, 1.0),
     solver="sqp",
     name="sqp_indefinite_coupled",
-    options={"tol": 1e-8, "qp_tol": 1e-8, "max_iter": 40},
+    options={"tol": 1e-8, "max_iter": 40},
   )
   out = solve_nlp(solver, np.array([0.3, -0.2]), np.zeros(0), np.zeros(0), np.zeros(2))
   assert solver.stats().to_solver_status() is not None and solver.stats().to_solver_status().ok

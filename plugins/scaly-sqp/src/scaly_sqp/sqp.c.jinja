@@ -209,8 +209,9 @@ the least fill. While P is indefinite:
           for (; ldl_flag[i] != k; i = ldl_parent[i]) { ldl_pattern[len++] = i; ldl_flag[i] = k; }
           while (len > 0) ldl_pattern[--top] = ldl_pattern[--len];
         }
-{# Round-off in a semidefinite P can turn a zero pivot negative. #}
-        double noise = 1e-14 * fabs(ldl_y[k]); ldl_d[k] = ldl_y[k]; ldl_y[k] = 0.0;
+{# Round-off in a semidefinite P can turn a zero pivot negative. Damping makes
+   the diagonal so large that this tolerance would hide negative curvature. #}
+        double noise = {{ '(normal_shift > 0.0 ? 0.0 : 1e-14)' if nh else '1e-14' }} * fabs(ldl_y[k]); ldl_d[k] = ldl_y[k]; ldl_y[k] = 0.0;
         for (; top < {{ n }}; ++top) {
           int i = ldl_pattern[top]; double yi = ldl_y[i]; ldl_y[i] = 0.0;
           for (int p = ldl_p[i]; p < ldl_p[i] + ldl_nz[i]; ++p) ldl_y[ldl_i[p]] -= ldl_x[p] * yi;

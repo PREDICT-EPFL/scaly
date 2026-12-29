@@ -79,11 +79,13 @@ plugins/scaly-sqp/tests/test_nlp_sqp.py::test_same_sqp_wrapper_accepts_casadi_co
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_bakes_csc_patterns_from_the_descriptor_sparsity
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_bound_complementarity_uses_the_slack_selected_by_multiplier_sign
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_continues_with_best_iterate_after_qp_max_iter
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_damps_curvature_normal_to_the_equalities_first
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_diagnostics_stats_fields
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_does_not_accept_unconverged_unconstrained_iterate
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_enforces_coupled_constraints_and_reports_box_multiplier
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_factorizes_the_race_car_once_in_a_low_fill_order
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_fails_when_filter_has_no_acceptable_trial
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_falls_back_to_the_objective_hessian
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_generated_wrapper_reuses_one_qp_workspace[dense]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_generated_wrapper_reuses_one_qp_workspace[sparse]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_globalizations_backtrack_before_accepting[filter]
@@ -105,6 +107,8 @@ plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_invalid_options[option
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_invalid_options[options5-only to globalization='l1']
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_invalid_options[options6-qp must be 'sparse' or 'dense']
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_nonfinite_warm_starts_before_the_kkt_check
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_sees_negative_curvature_behind_a_steep_equality[order0]
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_sees_negative_curvature_behind_a_steep_equality[order1]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_solves_a_shared_variable_at_every_position[0-dense]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_solves_a_shared_variable_at_every_position[0-sparse]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_solves_a_shared_variable_at_every_position[1-dense]
