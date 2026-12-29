@@ -20,7 +20,6 @@ from ..ir.expr import (
   ExprOp,
   is_map,
   _index_values,
-  cast,
   concat,
   gather,
   pack,
@@ -142,8 +141,6 @@ def _colored(expr: Expr, wrt: Expr) -> _Compact:
   swept = np.flatnonzero(sweep >= 0)
   (adjoints,) = sweeps(expr, (wrt,), plan.seeds, vjp)
   recovery = sweep[swept] * width + col_slots[swept]
-  # Reverse mode ends in the input's dtype, which may be wider than the output's.
-  adjoints = cast(adjoints, expr.type.dtype)
   values = simplify_cse_fixpoint(gather(adjoints, recovery))
   if len(swept) == sparsity.nnz:
     return _Compact(sparsity, values, plan.directions, adjoints, recovery)
@@ -180,12 +177,13 @@ class _Plan:
   @property
   def passes(self) -> int:
     forward = self.directions - len(self.seeds)
-    return len(self.seeds) + -(-forward // _BATCH_LANES)
+    return len(self.seeds) + -(-forward // _DIRECTIONS_PER_SWEEP)
 
 
-# A forward pass carries its directions as one batch, which C evaluates in vector lanes. Reverse sweeps run one
-# after another. The width is the one the scheduler assumes when the C compiler chooses the lanes.
-_BATCH_LANES = 4
+# A forward direction is cheaper than a reverse sweep: a batch shares the primal work and its loops vectorize, while
+# sweeps run one after another. Four to one is an estimate that holds for every target, because differentiation may not
+# read the target. It equals the vector width that lowering assumes when the C compiler chooses the lanes.
+_DIRECTIONS_PER_SWEEP = 4
 
 
 def _color_count(colors: tuple[int, ...]) -> int:
@@ -230,7 +228,7 @@ def _plan(blocks: Sequence[SparsityPattern], result: Expr) -> _Plan:
   _, starts, counts = np.unique(cols[by_column], return_index=True, return_counts=True)
   shared = np.zeros(size + 1, dtype=np.int64)
   np.maximum.at(shared, rank[rows[by_column]] + 1, np.arange(1, rows.size + 1) - np.repeat(starts, counts))
-  bound = -(-longest.sum(axis=0) // _BATCH_LANES) + np.maximum.accumulate(shared)
+  bound = -(-longest.sum(axis=0) // _DIRECTIONS_PER_SWEEP) + np.maximum.accumulate(shared)
   best = int(np.argmin(bound))
   forward = np.zeros(size, dtype=bool)
   if not best or not reverse_agrees((result,)):
@@ -252,7 +250,7 @@ def _sparse_jacobian_colored(
   """Build compact values from a coloring and an optional compressed-row recovery table."""
   if sparsity.nnz == 0:
     return _Compact(sparsity, Expr.const(np.zeros((0,), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype), 0)
-  ncolors = max(colors) + 1 if colors else 0
+  ncolors = _color_count(colors)
   seeds = np.zeros((ncolors, wrt.type.storage_size), dtype=wrt.type.dtype.numpy())
   for col, color in enumerate(colors):
     seeds[color, col] = 1.0
@@ -277,7 +275,7 @@ def _star_recovery_indices(sparsity: SparsityPattern, colors: tuple[int, ...]) -
     raise ValueError(f"star recovery requires a square sparsity pattern, got {sparsity.shape}")
   if len(colors) != sparsity.shape[1]:
     raise ValueError(f"star recovery colors have length {len(colors)}, expected {sparsity.shape[1]}")
-  ncolors = max(colors) + 1 if colors else 0
+  ncolors = _color_count(colors)
   neighbors = [set() for _ in range(sparsity.shape[0])]
   for row, col in zip(sparsity.rows, sparsity.cols, strict=True):
     if row != col:
@@ -322,6 +320,8 @@ def sparse_jacobian(expr: Expr, wrt: Expr) -> Expr:
 
 def _sparse_jacobian(expr: Expr, wrt: Expr) -> _Compact:
   wrt = _wrt_input(wrt)
+  if not wrt.type.dtype.is_floating:
+    raise TypeError("integer and boolean values have no tangent")
   structured = _sparse_jacobian_structured(expr, wrt)
   if structured is not None:
     return structured
@@ -466,7 +466,7 @@ def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr) -> _Compact:
     if valid.size:
       mapped_pieces.append((mapped, iterations[valid] * width + position[valid], slots[valid]))
 
-  plan = _plan([_mask_sparsity(mask) for mask in masks.values()], out)
+  plan = _plan([_mask_sparsity(mask) for mask in masks.values()], vmap_expr)
   if len(plan.seeds):
     fn, arg_indices = _call_sweeps_function(callee, output_idx, tuple(masks), plan.seeds, pullback=vjp)
     specs = [map_window(vmap_expr, i) for i in arg_indices]
@@ -507,9 +507,8 @@ def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr) -> _Compact:
     return _Compact(global_sparsity, Expr.const(np.zeros((nnz,), dtype=vmap_expr.type.dtype.numpy()), dtype=vmap_expr.type.dtype), plan.directions)
   # One mapped call for every helper that reads the stage, so its forward pass runs once. A constant tangent has none to share.
   maps = [mapped for mapped, _, _ in mapped_pieces if mapped.args]
-  packed = _pack_jvp_maps(callee, maps, separate_results=True) if len({mapped.attrs["callee"] for mapped in maps}) > 1 else {}
-  # A reverse sweep ends in the input's dtype, which may be wider than the output's.
-  pieces = [(cast(gather(packed.get(mapped, mapped), indices), vmap_expr.type.dtype), slots) for mapped, indices, slots in mapped_pieces]
+  packed = _pack_jvp_maps(callee, maps, separate_results=True)
+  pieces = [(gather(packed.get(mapped, mapped), indices), slots) for mapped, indices, slots in mapped_pieces]
   perm = np.concatenate([idx for _, idx in pieces])
   if perm.size == nnz and np.bincount(perm, minlength=nnz).max() == 1:
     # Piece supports exactly partition the nnz (verified: every slot covered exactly once), so

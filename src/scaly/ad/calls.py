@@ -72,11 +72,6 @@ def _live(derivative: Expr) -> Expr:
   return stop_gradient(cast_expr(values(activity(derivative)), dtypes.bool_))
 
 
-def _hides_condition(derivative: Expr, primal: set[Expr]) -> bool:
-  """Whether ``derivative`` has a condition, or adds a term without one to a term that has."""
-  return _mask_of(derivative) is not None or any(node not in primal and _mask_of(node) is not None for node in topo((derivative,)))
-
-
 def body_tangents(
   callee: ConcreteFunction[Any, Any], outputs: Sequence[int], seeds: dict[int, Expr], nseed: int, pushforward: _Pushforward
 ) -> tuple[Expr | None, ...]:
@@ -205,7 +200,7 @@ def _cond_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
 def _cond_adj_function(
   branch: ConcreteFunction[Any, Any], output: int, formals: tuple[int, ...], masked: bool, pullback: _Pullback
 ) -> tuple[ConcreteFunction[Any, Any], bool]:
-  """The adjoint of one branch, and whether it computes a condition its results do not return.
+  """The adjoint of one branch, and whether its results have a condition it does not return.
 
   A ``masked`` adjoint takes the cotangent's condition and returns one per result, after the results.
   """
@@ -220,7 +215,6 @@ def _cond_adj_function(
       seed = _masked_seed(lam, condition)
       inputs, input_names = (*inputs, condition), (*input_names, f"mask:{name}")
     results = tuple(simplify_cse_fixpoint(result) for result in body_cotangents(branch, output, formals, seed, pullback))
-    primal = set(topo(branch.results))
     outputs, output_names = results, tuple(f"adj:{branch.input_names[i]}" for i in formals)
     if masked:
       outputs = (*outputs, *(_live(result) for result in results))
@@ -228,7 +222,7 @@ def _cond_adj_function(
     fn = ConcreteFunction._from_exprs(
       helper_name(branch, key), inputs, tuple(branch._inherit_lowering(out) for out in outputs), input_names, output_names, role="adjoint"
     )
-    branch._memo.helpers[key] = (fn, not masked and any(_hides_condition(result, primal) for result in results))
+    branch._memo.helpers[key] = (fn, not masked and any(_mask_of(result) is not None for result in results))
   return cast(tuple[ConcreteFunction[Any, Any], bool], branch._memo.helpers[key])
 
 
@@ -242,7 +236,7 @@ def _cond_vjp(expr: Expr, cot: Expr, active: tuple[int, ...], *, pullback: _Pull
     return tuple(_cond_adj_function(branch, expr.attrs["output"], formals, masked, pullback) for branch in expr.attrs["branches"])
 
   chosen = helpers(condition is not None)
-  if any(hides for _, hides in chosen):
+  if any(drops for _, drops in chosen):
     condition = Expr.const(np.ones(cot.type.storage_shape, dtype=bool), dtype=dtypes.bool_)
     chosen = helpers(True)
   args = (*expr.args, cot) if condition is None else (*expr.args, cot, condition)
@@ -450,7 +444,7 @@ def _call_jvp_many_const_function(
 
 
 def _pack_jvp_maps(callee: ConcreteFunction[Any, Any], maps: list[Expr], *, separate_results: bool = False) -> dict[Expr, Expr]:
-  """Share specialized tangent bodies in one mapped invocation, preserving each seed layout."""
+  """Share specialized derivative bodies, of tangents or reverse sweeps, in one mapped invocation, preserving each seed layout."""
   groups: list[tuple[int, dict[Expr, tuple[Expr, int, int]], list[Expr]]] = []
   for mapped in maps:
     fn = mapped.attrs["callee"]
@@ -465,7 +459,7 @@ def _pack_jvp_maps(callee: ConcreteFunction[Any, Any], maps: list[Expr], *, sepa
   replacements = {}
   cache = callee._memo.helpers
   for length, bindings, members in groups:
-    if len(members) == 1:
+    if len({member.attrs["callee"] for member in members}) == 1:
       continue
     functions = tuple(mapped.attrs["callee"] for mapped in members)
     inputs = tuple(bindings)
@@ -1059,7 +1053,7 @@ def _call_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
       Expr.const(np.zeros((nseed, *expr.type.storage_shape), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype), expr, (nseed,)
     )
   call_args = [call_argument(expr, i) for i in arg_indices] + [active_tangents[i] for i in seed_indices]
-  call_args.extend(stop_gradient(cast_expr(values(activity(active_tangents[i])), dtypes.bool_)) for i in masked)
+  call_args.extend(_live(active_tangents[i]) for i in masked)
   outputs = fn._call(call_args)
   ret = outputs[0] if len(outputs) == 1 else _masked_seed(outputs[0], outputs[1])
   if len(active) != nseed:
@@ -1236,7 +1230,6 @@ def _loop_vjp(
     seeded = {i: _masked_seed(seed, step_masks[i]) if i in step_masks else seed for i, seed in seeds.items()}
     body_outputs = (*carries, *(i for i in selected if nc <= i < len(callee.results)))
     formals = tuple(callee.inputs[i] for i in active)
-    primal_nodes = set(topo(callee.results))
     # A cotangent the caller did not send is inactive, so one with a condition gives every running cotangent one.
     running_masks = {i: _condition_symbol(fresh(f"mask:{total.name}"), total) for i, total in running.items()} if conditions else {}
     while True:
@@ -1256,7 +1249,7 @@ def _loop_vjp(
         if trajectory in seeds:
           grads[i] = _accumulate(grads[i], seeded[trajectory])
       # Dropping a condition the body adds would let the next step multiply its zero by an infinite partial.
-      found = [i for i in running if i not in running_masks and _hides_condition(grads[i], primal_nodes)]
+      found = [i for i in running if i not in running_masks and _mask_of(grads[i]) is not None]
       if not found:
         break
       running_masks.update({i: _condition_symbol(fresh(f"mask:{running[i].name}"), running[i]) for i in found})
@@ -1366,14 +1359,12 @@ def _vmap_vjp(
   if not active_formals:
     return []
 
-  mask = cotangent_mask(_sample_stored(cot, cot.type))
-  adj_fn, arg_indices = _vmap_adj_function(callee, output_idx, active_formals, pullback=pullback, masked=mask is not None)
+  condition = _condition(cot)
+  adj_fn, arg_indices = _vmap_adj_function(callee, output_idx, active_formals, pullback=pullback, masked=condition is not None)
   primal_specs = [(vmap_expr.args[i], starts[i], strides[i]) for i in arg_indices]
   seed_specs = [(cot, 0, slice_size)]
-  if mask is not None:
-    seed_specs.append(
-      (stop_gradient(cast_expr(mask | Expr.const(np.zeros(cot.type.storage_shape, dtype=bool), dtype=dtypes.bool_), cot.type.dtype)), 0, slice_size)
-    )
+  if condition is not None:
+    seed_specs.append((cast_expr(condition, cot.type.dtype), 0, slice_size))
   mapped = _mapped_call(adj_fn, length, [*primal_specs, *seed_specs])
   adj_size = sum(callee.inputs[k].type.storage_size for k in active_formals)
   result_size = adj_fn.outputs[0].size

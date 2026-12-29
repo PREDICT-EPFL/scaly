@@ -202,18 +202,20 @@ direction gives the diagonal and one reverse sweep gives the budget row. Rows
 that share no column can share a sweep, just as columns that share no row can
 share a direction.
 
-Scaly compares passes over the graph. A batched forward pass evaluates its
-directions together in vector lanes, while reverse sweeps run one after another,
-so four forward directions count as one pass and each sweep counts as one. The
+Scaly compares estimated passes over the graph. The directions of a batched
+forward pass share the work that does not depend on them and run in vectorized
+loops, while reverse sweeps run one after another. The estimate therefore counts
+four forward directions as one pass and each sweep as one, on every processor. The
 longest rows go to reverse mode if the total is then smaller. A single dense row
 is computed in reverse from five entries on, and a dense block with as many rows
 as columns stays in forward mode.
 
-The two modes must also give the same derivative. Forward mode keeps every row
+The two modes must also give the same derivative, apart from the
+[overflow and underflow](../guide/derivatives.md#jacobians-and-flattened-dimensions) the guide describes. Forward mode keeps every row
 when the graph contains a custom derivative rule, whose two directions the user
 writes separately, or a loop longer than its trajectory limit, which reverse mode
-cannot store. It also keeps them when the graph widens a value from `float32` to
-`float64`, because reverse mode would round the derivative to the narrow type.
+cannot store. It also keeps them when the graph converts between `float32` and
+`float64`, because the two modes round the derivative at different places.
 Each sweep selects its rows with a condition rather than a zero weight, so an
 infinite partial derivative of another row does not turn an entry into NaN.
 

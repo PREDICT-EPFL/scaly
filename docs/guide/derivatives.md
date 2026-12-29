@@ -90,7 +90,7 @@ For large problems with many known zeros, use `sc.sparse_jacobian` or
 SciPy sparse arrays. See [Sparse derivatives](sparsity.md) for their patterns and
 layouts. Sparse Hessians accept `triangle="full"`, `"lower"`, or `"upper"`.
 
-!!! note "Very large intermediate factors"
+!!! note "Very large or very small intermediate factors"
 
     `sc.sparse_jacobian` computes long rows in reverse mode, as `sc.gradient`
     does, when that takes fewer passes than forward mode. The partial derivatives
@@ -98,8 +98,9 @@ layouts. Sparse Hessians accept `triangle="full"`, `"lower"`, or `"upper"`.
     near `1e200` can overflow in that order and give `inf` or NaN, even where
     `sc.jacobian`, which multiplies them from the input on, stays finite. For
     example, the derivative of `((x * 1e-200) * 1e200) * 1e200` is `1e200`, but
-    reverse mode first forms `1e200 * 1e200`. Scale the problem to avoid such
-    intermediate values.
+    reverse mode first forms `1e200 * 1e200`. In the same way, a product of factors
+    near `1e-200` can underflow to zero, and a division by a value near `1e-310` can
+    overflow. Scale the problem to avoid such intermediate values.
 
 ## Products with a Jacobian
 

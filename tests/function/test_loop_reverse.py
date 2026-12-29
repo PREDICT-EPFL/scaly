@@ -7,6 +7,7 @@ import pytest
 import scaly as sc
 from scaly.codegen import render_c_module
 from scaly.function.concrete import ConcreteFunction
+from scaly.ir.expr import ExprOp, topo
 from tests.passes.range.counting import executed
 
 
@@ -625,6 +626,35 @@ def test_carried_reverse_keeps_a_select_out_of_earlier_partials(guarded):
   seed = sc.const(np.ones(2)) if guarded == "step" else sc.where(x > 0.0, sc.const(np.ones(2)), 0.0)
   (grad,) = sc.vjp((final,), (x,), (seed,))
   np.testing.assert_allclose(evaluate([x], [grad], [np.array([0.0, 4.0])]), [0.0, 0.25])
+
+
+def test_reverse_conditions_reach_the_inputs_of_each_step():
+  """The first step does not select its input, whose square root outside the loop has an infinite partial."""
+  x = sc.sym("x", 4)
+  final, _ = sc.scan(lambda total, u: total + sc.where(u > 0.0, u, 0.0), sc.const(0.0), (x.sqrt(),), length=4)
+  np.testing.assert_allclose(evaluate([x], [sc.gradient(final, x)], [np.array([0.0, 1.0, 4.0, 9.0])]), [0.0, 0.5, 0.25, 1.0 / 6.0])
+
+
+def test_reverse_conditions_on_a_trajectory_reach_its_second_derivative():
+  """The adjoint loop reads the carry of each step, and the second derivative seeds that trajectory."""
+  x = sc.sym("x", 2)
+  final, _ = sc.scan(lambda c: sc.where(c > 0.0, c * c, 0.0), x.sqrt(), length=3)
+  second = sc.gradient(sc.gradient(final.sum(), x).sum(), x)
+  np.testing.assert_allclose(evaluate([x], [second], [np.array([0.0, 4.0])]), [0.0, 12.0 * 4.0**2])
+
+
+def test_a_select_among_the_coefficients_gives_the_reverse_loop_no_condition():
+  @sc.function
+  def gain(c: sc.Vector2d, p: sc.Vector2d):
+    return c * sc.where(p > 0.0, p, 0.0)
+
+  def carries(step):
+    x, p = sc.sym("x", 2), sc.sym("p", (5, 2))
+    final, _ = sc.scan(step, x, (p,), length=5)
+    (backward,) = (node for node in topo((sc.gradient(final.sum(), x),)) if node.op == ExprOp.LOOP and node.attrs["reverse"])
+    return backward.attrs["n_carry"]
+
+  assert carries(lambda c, p: gain(c.sin(), p)) == carries(lambda c, p: c.sin() * sc.where(p > 0.0, p, 0.0)) == 1
 
 
 @pytest.mark.parametrize("hint", ["block", "scalar"])

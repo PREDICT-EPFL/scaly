@@ -9,7 +9,7 @@ import scaly as sc
 from scaly.ad import sparse as ad_sparse
 from scaly.ad.derivatives import finite_difference
 from scaly.function.concrete import ConcreteFunction
-from scaly.ir.expr import Expr, ExprOp
+from scaly.ir.expr import Expr, ExprOp, topo
 from scaly.ir.types import CanonicalPattern
 
 
@@ -143,6 +143,18 @@ def test_reverse_rows_ignore_infinite_partials_of_other_rows(plans):
   np.testing.assert_allclose(_evaluate([x], [jac], [np.arange(12.0)]), expected, rtol=1e-15)
 
 
+def test_a_reverse_row_of_stacked_outputs_ignores_infinite_partials_of_the_others(plans):
+  @sc.function
+  def step(total: sc.Scalar64, u: sc.Scalar64):
+    return total + u, sc.stack([total + u, u.sqrt()])
+
+  x = sc.sym("x", 12)
+  _, (stacked,) = sc.scan(step, sc.const(0.0), (x,), length=12)
+  jac = sc.to_dense(sc.sparse_jacobian(stacked[-1, :1], x))
+  assert plans == [(1, 0)]
+  np.testing.assert_array_equal(_evaluate([x], [jac], [np.arange(12.0)]), np.ones((1, 12)))
+
+
 def test_a_reverse_row_ignores_a_carry_the_loop_ends_without_using(plans):
   x = sc.sym("x", 12)
   jac = sc.to_dense(sc.sparse_jacobian(_unused_final_carry(x), x))
@@ -201,11 +213,20 @@ def test_reverse_mode_is_refused_where_it_would_change_the_derivative(plans):
     jac = sc.to_dense(sc.sparse_jacobian(nested(x), x))
     np.testing.assert_allclose(_evaluate([x], [jac], [point])[0], factor * point)
 
+    mapped = sc.vmap(custom, 1)(x.reshape((1, 16))).ravel()
+    jac = sc.to_dense(sc.sparse_jacobian(mapped, x))
+    np.testing.assert_allclose(_evaluate([x], [jac], [point])[0], factor * point)
+
   narrow = sc.sym("narrow", 16, dtype="float32")
   widened = (sc.cast(narrow, sc.dtypes.float64) * (1 / 3)).sum().reshape((1,))
   jac = sc.to_dense(sc.sparse_jacobian(widened, narrow))
   np.testing.assert_array_equal(_evaluate([narrow], [jac], [np.zeros(16, dtype=np.float32)]), np.full((1, 16), 1 / 3))
-  assert plans == [(0, 16)] * 3
+
+  scale = 1.0 + 2.0**-26
+  narrowed = (sc.cast(x * scale, sc.dtypes.float32) - sc.cast(x, sc.dtypes.float32)).sum().reshape((1,))
+  jac = sc.to_dense(sc.sparse_jacobian(narrowed, x))
+  np.testing.assert_array_equal(_evaluate([x], [jac], [point]), np.zeros((1, 16)))
+  assert plans == [(0, 16)] * 6
 
 
 @pytest.mark.parametrize(("limit", "expected"), [(16, (1, 0)), (15, (0, 16))])
@@ -218,13 +239,11 @@ def test_reverse_mode_respects_a_loops_trajectory_limit(plans, limit, expected):
   np.testing.assert_allclose(actual, forward, rtol=1e-12)
 
 
-def test_a_float32_output_of_a_float64_input_keeps_its_dtype(plans):
-  x = sc.sym("x", 16)
-  jac = sc.sparse_jacobian(sc.sumsqr(sc.cast(x, sc.dtypes.float32)).reshape((1,)), x)
-  assert plans == [(1, 0)]
-  assert jac.type.dtype == sc.dtypes.float32
-  point = np.linspace(-1.0, 1.0, 16)
-  np.testing.assert_allclose(_evaluate([x], [sc.to_dense(jac)], [point])[0], 2 * point, rtol=1e-6)
+@pytest.mark.parametrize("n", [4, 5])
+def test_an_integer_input_is_refused_whatever_the_mode(n):
+  x = sc.sym("x", n, dtype="int64")
+  with pytest.raises(TypeError, match="have no tangent"):
+    sc.sparse_jacobian(sc.cast(x, sc.dtypes.float64).sum().reshape((1,)), x)
 
 
 def test_a_long_row_overflows_where_its_gradient_does():
@@ -233,3 +252,41 @@ def test_a_long_row_overflows_where_its_gradient_does():
   jac, grad = _evaluate([x], [sc.to_dense(sc.sparse_jacobian(total.reshape((1,)), x)), sc.gradient(total, x)], [np.ones(65)])
   np.testing.assert_array_equal(jac[0], grad)
   assert np.isinf(grad).all()
+
+
+@pytest.mark.parametrize("left", [False, True])
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_reverse_product_skips_the_zeros_of_a_constant(plans, left, stored):
+  """The first output is always zero, where the square root has an infinite partial."""
+  n = 8
+  coefficient = np.ones((n, 2))
+  coefficient[:, 0] = 0.0
+  x = sc.sym("x", n)
+  positive = sc.where(x > 0.0, x, 0.0)
+  if stored:
+    positive = sc.pack(positive, CanonicalPattern((n, n), tuple(range(n)), tuple(range(n))))
+  y = sc.const(coefficient.T) @ positive if left else positive @ sc.const(coefficient)
+  jac = sc.to_dense(sc.sparse_jacobian(y.sqrt().sum().reshape((1,)), x))
+  assert plans == [(1, 0)]
+  point = np.arange(1.0, n + 1)
+  expected = 0.5 / np.sqrt(point if stored else np.full(n, point.sum()))
+  np.testing.assert_allclose(_evaluate([x], [jac], [point])[0], expected, rtol=1e-15)
+
+
+def test_a_masked_product_is_inactive_where_only_a_zero_connects_an_input():
+  x, choose = sc.sym("x", 6), sc.sym("choose", ())
+  coefficient = np.array([[1.0, 0.0]] + [[0.0, 1.0]] * 5)
+  y = sc.where(sc.stack([choose > 0.0, choose <= 0.0]), x.sqrt() @ sc.const(coefficient), 0.0).sum()
+  np.testing.assert_allclose(_evaluate([x, choose], [sc.gradient(y, x)], [np.array([0.0] + [4.0] * 5), -1.0]), [0.0] + [0.25] * 5)
+
+
+def test_a_masked_product_keeps_its_width_in_a_second_derivative():
+  n = 12
+  a, b, z, x = sc.sym("a", (n, n)), sc.sym("b", (n, n)), sc.sym("z", (n, n)), sc.sym("x", n)
+  product = sc.where(z > 0.0, a @ (b * x.reshape((n, 1))), 0.0)
+  (adjoint,) = sc.vjp((product,), (a,), (sc.const(np.ones((n, n))),))
+  assert max(node.size for node in topo((adjoint,))) <= n * n
+  expected = lambda z, b, x: (z > 0.0).astype(float) @ (b * x[:, None]).T
+  rng = np.random.default_rng(0)
+  zv, bv, xv = rng.normal(size=(n, n)), rng.normal(size=(n, n)), rng.normal(size=n)
+  np.testing.assert_allclose(_evaluate([z, b, x], [adjoint], [zv, bv, xv]), expected(zv, bv, xv), rtol=1e-13)
