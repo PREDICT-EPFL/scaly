@@ -7,10 +7,10 @@ from typing import Any
 
 import numpy as np
 
-from ...ir.expr import Expr, ExprOp, any_ as sc_any, gather, index_set, isfinite, where
+from ...ir.expr import Expr, ExprOp, any_ as sc_any, gather, index_set, isfinite, where, zeros
 from ...passes.expr import simplify_cse_fixpoint
 from ..problem import Problem
-from .common import INF, const_bool, index, zeros
+from .common import INF, const_bool, index
 
 
 def _const_vector(expr: Expr) -> np.ndarray | None:

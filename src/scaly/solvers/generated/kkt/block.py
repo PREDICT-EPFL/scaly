@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable
 from dataclasses import replace
+from typing import NamedTuple
 
 import numpy as np
 
 from .... import linalg
+from ....function.api import function
 from ....function.sugar import scan
-from ....ir.expr import Expr, concat, diag, equal, gather, pad, swapaxes, to_dense
-from ..common import Outlined, const_bool, index, with_values, zeros
-from . import KKT, KKTProblemData, KKTUpdateOptions
+from ....ir.expr import Expr, concat, diag, equal, gather, pad, swapaxes, to_dense, zeros
+from ..common import const_bool, index
+from . import KKT, KKTMatrices, KKTPrepared
 from .arrow import extract_arrow_structure
-from .block_structure import BlockInfo, BlockKKT, BlockLayout, BlockMat, BlockPattern, BlockVec, Placement
+from .block_structure import BlockKKT, BlockLayout, BlockMat, BlockPattern, BlockVec, Placement, blocks_by_name
 from .block_utils import (
   add_blocks,
   block_of,
@@ -35,67 +35,95 @@ from .block_utils import (
 from .sparse import rows_cols
 from .stage_kernels import StageKernels
 
-_BLOCK_FIELD = re.compile(r"(P|AT|GT|AtA|kkt_fac)_(?:([DBE])(\d+)|corner)")
+
+class _BlockMask(NamedTuple):
+  D: tuple[bool, ...]
+  B: tuple[bool, ...]
+  E: tuple[bool, ...]
+  has_corner: bool = False
+
+  @classmethod
+  def of_kkt(cls, bk: BlockKKT) -> _BlockMask:
+    return cls(
+      tuple(x is not None for x in bk.D),
+      tuple(x is not None for x in bk.B),
+      tuple(x is not None for x in bk.E),
+      bk.D_corner is not None,
+    )
+
+  @classmethod
+  def of_mat(cls, bm: BlockMat) -> _BlockMask:
+    return cls(
+      tuple(x is not None for x in bm.D),
+      tuple(x is not None for x in bm.B),
+      tuple(x is not None for x in bm.E),
+      False,
+    )
+
+  def field_names(self, prefix: str) -> tuple[str, ...]:
+    names = [f"{prefix}_{kind}{r}" for kind, flags in (("D", self.D), ("B", self.B), ("E", self.E)) for r, present in enumerate(flags) if present]
+    if self.has_corner:
+      names.append(f"{prefix}_corner")
+    return tuple(names)
+
+
+class _MatMeta(NamedTuple):
+  perm: np.ndarray
+  perm_inv: np.ndarray
+  block_row_sizes: tuple[int, ...]
+  mask: _BlockMask
+
+
+class BlockFactors(NamedTuple):
+  """Block-Cholesky factors and diagonal weights carried across solves."""
+
+  delta: Expr
+  z_reg_inv: Expr
+  blocks: tuple[Expr, ...]
+
+
+def _pack_kkt(bk: BlockKKT) -> tuple[Expr, ...]:
+  out = [x for group in (bk.D, bk.B, bk.E) for x in group if x is not None]
+  if bk.D_corner is not None:
+    out.append(bk.D_corner)
+  return tuple(out)
+
+
+def _unpack_kkt(flat: tuple[Expr, ...], mask: _BlockMask) -> BlockKKT:
+  it = iter(flat)
+  D = tuple(next(it) if f else None for f in mask.D)
+  B = tuple(next(it) if f else None for f in mask.B)
+  E = tuple(next(it) if f else None for f in mask.E)
+  corner = next(it) if mask.has_corner else None
+  return BlockKKT(D, B, E, corner)
+
+
+def _pack_mat(bm: BlockMat) -> tuple[Expr, ...]:
+  return tuple(x for group in (bm.D, bm.B, bm.E) for x in group if x is not None)
+
+
+def _unpack_mat(flat: tuple[Expr, ...], meta: _MatMeta) -> BlockMat:
+  it = iter(flat)
+  D = tuple(next(it) if f else None for f in meta.mask.D)
+  B = tuple(next(it) if f else None for f in meta.mask.B)
+  E = tuple(next(it) if f else None for f in meta.mask.E)
+  return BlockMat(meta.perm, meta.perm_inv, meta.block_row_sizes, D, B, E)
 
 
 class MultistageKKT(KKT):
-  """Block-tridiagonal + arrow Cholesky condensed KKT solver shared by ``qp_ipm`` and ``nlp_ipm``."""
+  """Pure functional block-tridiagonal + arrow Cholesky condensed KKT solver shared by ``qp_ipm`` and ``nlp_ipm``."""
 
   sparse_data = False
 
-  m_delta: Expr
-  m_z_reg_inv: Expr
-  work_z: Expr
+  def __init__(self, mats: KKTMatrices) -> None:
+    self.n = mats.P_utri.shape[0]
+    self.p = mats.AT.shape[1]
+    self.m = mats.GT.shape[1]
 
-  block_info: tuple[BlockInfo, ...]
-  stage_kernels: StageKernels
-  factor_layout: BlockLayout
-  layout: BlockLayout
-  P_placements: tuple[Placement, ...]
-  AT_placements: tuple[Placement, ...]
-  GT_placements: tuple[Placement, ...]
-
-  P: BlockKKT
-  AT: BlockMat
-  GT: BlockMat
-  G_scaling: BlockVec
-  GT_scaled: BlockMat
-  AtA: BlockKKT
-  GtG: BlockKKT
-  kkt_fac: BlockKKT
-
-  def param_fields(self, data: KKTProblemData) -> tuple[str, ...]:
-    return (*self.P.fields("P"), *self.AT.fields("AT"), *self.GT.fields("GT"), *self.AtA.fields("AtA"))
-
-  def __getattr__(self, name: str) -> Expr:
-    match = _BLOCK_FIELD.fullmatch(name)
-    if match is None:
-      raise AttributeError(name)
-    container, kind, r = match.groups()
-    blocks = object.__getattribute__(self, container)
-    value = blocks.D_corner if r is None else getattr(blocks, kind)[int(r)]
-    if value is None:
-      raise AttributeError(name)
-    return value
-
-  def __setattr__(self, name: str, value: object) -> None:
-    match = _BLOCK_FIELD.fullmatch(name)
-    if match is None:
-      object.__setattr__(self, name, value)
-      return
-    assert isinstance(value, Expr)
-    container, kind, r = match.groups()
-    object.__setattr__(self, container, getattr(self, container).with_block(kind, None if r is None else int(r), value))
-
-  def __init__(self, data: KKTProblemData) -> None:
-    self.m_delta = Expr.const(1.0)
-    self.m_z_reg_inv = zeros(data.m)
-    self.work_z = zeros(data.m)
-
-    self.block_info = extract_arrow_structure(data)
-    P_pattern, self.P_placements = self.utri_pattern(data.P_utri)
-    AT_pattern, self.AT_placements, AT_perm, AT_perm_inv, AT_block_row_sizes = self.transpose_pattern(data.AT)
-    GT_pattern, self.GT_placements, GT_perm, GT_perm_inv, GT_block_row_sizes = self.transpose_pattern(data.GT)
+    self.block_info = extract_arrow_structure(mats)
+    P_pattern, self.P_placements = self.utri_pattern(mats.P_utri)
+    AT_pattern, self.AT_placements, AT_perm, AT_perm_inv, AT_block_row_sizes = self.transpose_pattern(mats.AT)
+    GT_pattern, self.GT_placements, GT_perm, GT_perm_inv, GT_block_row_sizes = self.transpose_pattern(mats.GT)
     AtA_pattern = self.transpose_product_pattern(AT_pattern)
     GtG_pattern = self.transpose_product_pattern(GT_pattern)
     kkt_fac_pattern = self.construct_kkt_factor(P_pattern, AtA_pattern, GtG_pattern)
@@ -123,31 +151,127 @@ class MultistageKKT(KKT):
       entries,
     )
 
-    self.P = self.utri_to_kkt(data.P_utri, self.P_placements)
-    self.AT = self.transpose_to_block_mat(data.AT, self.AT_placements, AT_perm, AT_perm_inv, AT_block_row_sizes)
-    self.GT = self.transpose_to_block_mat(data.GT, self.GT_placements, GT_perm, GT_perm_inv, GT_block_row_sizes)
-    self.G_scaling = BlockVec.of_rows(self.layout, self.GT.block_row_sizes)
-    self.GT_scaled = self.GT
-    self.AtA = self.transpose_product(self.AT, self.AtA_entries)
-    self.GtG = BlockKKT.zeros(self.layout, GtG_pattern)
-    self.kkt_fac = self.factor_zeros()
+    # Probe masks once from template matrices so pack/unpack are static and exact.
+    P0 = self.utri_to_kkt(mats.P_utri, self.P_placements)
+    AT0 = self.transpose_to_block_mat(mats.AT, self.AT_placements, AT_perm, AT_perm_inv, AT_block_row_sizes)
+    GT0 = self.transpose_to_block_mat(mats.GT, self.GT_placements, GT_perm, GT_perm_inv, GT_block_row_sizes)
+    AtA0 = self.transpose_product(AT0, self.AtA_entries)
+    fac0 = self.factor_zeros()
 
-    kkt_fac_fields = tuple(self.kkt_fac.fields("kkt_fac"))
-    self.factor_fields = ("m_delta", "m_z_reg_inv", *kkt_fac_fields)
-    self.solve_fields = ("m_delta", "m_z_reg_inv", *kkt_fac_fields, *self.P.fields("P"), *self.AT.fields("AT"), *self.GT.fields("GT"))
-    self._p, self._m = data.p, data.m
-    self._outlined_functions: dict[str, Outlined] = {}
+    self._P_mask = _BlockMask.of_kkt(P0)
+    self._AT_meta = _MatMeta(AT_perm, AT_perm_inv, AT_block_row_sizes, _BlockMask.of_mat(AT0))
+    self._GT_meta = _MatMeta(GT_perm, GT_perm_inv, GT_block_row_sizes, _BlockMask.of_mat(GT0))
+    self._AtA_mask = _BlockMask.of_kkt(AtA0)
+    self._fac_mask = _BlockMask.of_kkt(fac0)
+    self._n_AT_blocks = len(_pack_mat(AT0))
 
-  def _outlined(
-    self, name: str, fields: tuple[str, ...], body: Callable[[MultistageKKT, dict[str, Expr]], dict[str, Expr]], **vectors: Expr
-  ) -> dict[str, Expr]:
-    if name not in self._outlined_functions:
+  def prepared_field_names(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    return (
+      self._P_mask.field_names("P"),
+      (*self._AT_meta.mask.field_names("AT"), *self._AtA_mask.field_names("AtA")),
+      self._GT_meta.mask.field_names("GT"),
+    )
 
-      def run(values: dict[str, Expr]) -> dict[str, Expr]:
-        return body(with_values(self, **{field: values[field] for field in fields}), values)
+  def prepare_P(self, P_utri: Expr) -> tuple[Expr, ...]:
+    return _pack_kkt(self.utri_to_kkt(P_utri, self.P_placements))
 
-      self._outlined_functions[name] = Outlined(run, name)
-    return self._outlined_functions[name]({**{field: getattr(self, field) for field in fields}, **vectors})
+  def prepare_A(self, AT: Expr) -> tuple[Expr, ...]:
+    AT_blk = self.transpose_to_block_mat(AT, self.AT_placements, self._AT_meta.perm, self._AT_meta.perm_inv, self._AT_meta.block_row_sizes)
+    AtA_blk = self.transpose_product(AT_blk, self.AtA_entries)
+    return (*_pack_mat(AT_blk), *_pack_kkt(AtA_blk))
+
+  def prepare_G(self, GT: Expr) -> tuple[Expr, ...]:
+    GT_blk = self.transpose_to_block_mat(GT, self.GT_placements, self._GT_meta.perm, self._GT_meta.perm_inv, self._GT_meta.block_row_sizes)
+    return _pack_mat(GT_blk)
+
+  def _split_A(self, A_flat: tuple[Expr, ...]) -> tuple[BlockMat, BlockKKT]:
+    AT_blk = _unpack_mat(A_flat[: self._n_AT_blocks], self._AT_meta)
+    AtA_blk = _unpack_kkt(A_flat[self._n_AT_blocks :], self._AtA_mask)
+    return AT_blk, AtA_blk
+
+  def zero_factors(self) -> BlockFactors:
+    return BlockFactors(Expr.const(1.0), zeros(self.m), _pack_kkt(self.factor_zeros()))
+
+  def factor(self, mats: KKTMatrices, prepared: KKTPrepared, delta: Expr, x_reg: Expr, z_reg: Expr) -> tuple[Expr, BlockFactors]:
+    del mats
+    return self._factor_outlined(prepared.P, prepared.A, prepared.G, delta, x_reg, z_reg)
+
+  def solve(self, mats: KKTMatrices, prepared: KKTPrepared, factors: BlockFactors, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr) -> tuple[Expr, Expr, Expr]:
+    del mats
+    return self._solve_outlined(prepared.A[: self._n_AT_blocks], prepared.G, factors, rhs_x, rhs_y, rhs_z)
+
+  def eval_P_x(self, mats: KKTMatrices, prepared: KKTPrepared, alpha: float, x: Expr) -> Expr:
+    del mats
+    return alpha * self._eval_P_x_outlined(prepared.P, x)
+
+  def eval_A_xn_and_AT_xt(self, mats: KKTMatrices, prepared: KKTPrepared, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+    del mats
+    if self.p == 0:
+      return zeros(0), zeros(self.n)
+    zn, zt = self._eval_A_outlined(prepared.A[: self._n_AT_blocks], xn, xt)
+    return alpha_n * zn, alpha_t * zt
+
+  def eval_G_xn_and_GT_xt(self, mats: KKTMatrices, prepared: KKTPrepared, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+    del mats
+    if self.m == 0:
+      return zeros(0), zeros(self.n)
+    zn, zt = self._eval_G_outlined(prepared.G, xn, xt)
+    return alpha_n * zn, alpha_t * zt
+
+  @function("factor_kkt", outline=True)
+  def _factor_outlined(
+    self, P_flat: tuple[Expr, ...], A_flat: tuple[Expr, ...], G_flat: tuple[Expr, ...], delta: Expr, x_reg: Expr, z_reg: Expr
+  ) -> tuple[Expr, BlockFactors]:
+    P_blk = _unpack_kkt(P_flat, self._P_mask)
+    _, AtA_blk = self._split_A(A_flat)
+    GT_blk = _unpack_mat(G_flat, self._GT_meta)
+    z_reg_inv = 1.0 / z_reg
+    G_scaling = self.row_blocks_of(GT_blk, z_reg_inv.sqrt())
+    GT_scaled = self.scale_columns(GT_blk, G_scaling)
+    GtG_blk = self.transpose_product(GT_scaled, self.GtG_entries)
+    assembled = self.assemble_kkt_factor(P_blk, AtA_blk, GtG_blk, delta, x_reg)
+    ok, fac = self.factor_kkt(assembled)
+    return ok, BlockFactors(delta, z_reg_inv, _pack_kkt(fac))
+
+  @function("kkt_solve", outline=True)
+  def _solve_outlined(
+    self, AT_flat: tuple[Expr, ...], GT_flat: tuple[Expr, ...], factors: BlockFactors, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr
+  ) -> tuple[Expr, Expr, Expr]:
+    AT_blk = _unpack_mat(AT_flat, self._AT_meta)
+    GT_blk = _unpack_mat(GT_flat, self._GT_meta)
+    fac_blk = _unpack_kkt(factors.blocks, self._fac_mask)
+    delta_inv = 1.0 / factors.delta
+    work_z = factors.z_reg_inv * rhs_z
+
+    block_rhs = BlockVec.of_vector(self.layout, rhs_x)
+    block_rhs_y = self.row_blocks_of(AT_blk, rhs_y)
+    block_rhs_z_bar = self.row_blocks_of(GT_blk, work_z)
+
+    block_rhs = self.add_transpose_times(1.0, GT_blk, block_rhs_z_bar, block_rhs)
+    block_rhs = self.add_transpose_times(delta_inv, AT_blk, block_rhs_y, block_rhs)
+
+    lhs_x = self.solve_llt_in_place(fac_blk, BlockVec.of_vector(self.factor_layout, block_rhs.load(self.layout))).load(self.factor_layout)
+    block_lhs_x = BlockVec.of_vector(self.layout, lhs_x)
+
+    block_lhs_y = self.times(delta_inv, AT_blk, block_lhs_x)
+    block_lhs_z = self.times(1.0, GT_blk, block_lhs_x)
+
+    lhs_y = self.rows_of(AT_blk, block_lhs_y, self.p) - delta_inv * rhs_y
+    lhs_z = (self.rows_of(GT_blk, block_lhs_z, self.m) - rhs_z) * factors.z_reg_inv
+    return lhs_x, lhs_y, lhs_z
+
+  @function("eval_P_x", outline=True)
+  def _eval_P_x_outlined(self, P_flat: tuple[Expr, ...], x: Expr) -> Expr:
+    P_blk = _unpack_kkt(P_flat, self._P_mask)
+    return self.symmetric_times(1.0, P_blk, BlockVec.of_vector(self.layout, x)).load(self.layout)
+
+  @function("eval_A_xn_and_AT_xt", outline=True)
+  def _eval_A_outlined(self, AT_flat: tuple[Expr, ...], xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+    return self.eval_xn_and_transpose_xt(_unpack_mat(AT_flat, self._AT_meta), self.p, xn, xt)
+
+  @function("eval_G_xn_and_GT_xt", outline=True)
+  def _eval_G_outlined(self, GT_flat: tuple[Expr, ...], xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+    return self.eval_xn_and_transpose_xt(_unpack_mat(GT_flat, self._GT_meta), self.m, xn, xt)
 
   def stage_entries(self, placements: tuple[Placement, ...]) -> list[tuple[Placement, ...]]:
     count = len(self.block_info) - 1
@@ -340,21 +464,23 @@ class MultistageKKT(KKT):
       D.append(stacked_zeros(stages, kernel.d, kernel.d))
       B.append(stacked_zeros(stages, kernel.o, kernel.d) if kernel.has_B else None)
       E.append(stacked_zeros(stages, a, kernel.d) if kernel.has_E else None)
-    return BlockKKT(tuple(D), tuple(B), tuple(E), Expr.const(np.zeros((a, a))) if a > 0 else None)
+    return BlockKKT(tuple(D), tuple(B), tuple(E), zeros((a, a)) if a > 0 else None)
 
-  def assemble_kkt_factor(self, x_reg: Expr) -> None:
+  def assemble_kkt_factor(self, P_blk: BlockKKT, AtA_blk: BlockKKT, GtG_blk: BlockKKT, delta: Expr, x_reg: Expr) -> BlockKKT:
     layout, factor = self.layout, self.factor_layout
     a = layout.arrow_width
-    delta_inv = 1.0 / self.m_delta
+    delta_inv = 1.0 / delta
 
     def scaled(X: Expr | None) -> Expr | None:
       return None if X is None else delta_inv * X
+
+    scaled_AtA = BlockKKT(*(tuple(scaled(X) for X in getattr(AtA_blk, kind)) for kind in "DBE"), scaled(AtA_blk.D_corner))
 
     def joined(kind: str, parts: list[int], rows: int, cols: int) -> Expr:
       blocks = []
       for r in parts:
         stages = layout.segments[r]
-        X = dense(add_blocks(*(getattr(M, kind)[r] for M in (self.P, scaled_AtA, self.GtG))))
+        X = dense(add_blocks(*(getattr(M, kind)[r] for M in (P_blk, scaled_AtA, GtG_blk))))
         if X is None:
           X = stacked_zeros(stages, rows, cols)
         elif X.shape[1] < rows:
@@ -362,7 +488,6 @@ class MultistageKKT(KKT):
         blocks.append(X)
       return blocks[0] if len(blocks) == 1 else concat(blocks, axis=0)
 
-    scaled_AtA = BlockKKT(*(tuple(scaled(X) for X in getattr(self.AtA, kind)) for kind in "DBE"), scaled(self.AtA.D_corner))
     x_reg_block = BlockVec.of_vector(factor, x_reg)
     D, B, E = [], [], []
     for f, (stages, kernel) in enumerate(self.stage_kernels.loops):
@@ -376,47 +501,10 @@ class MultistageKKT(KKT):
 
     D_corner = None
     if x_reg_block.corner is not None:
-      terms = dense(add_blocks(self.P.D_corner, scaled_AtA.D_corner, self.GtG.D_corner))
+      terms = dense(add_blocks(P_blk.D_corner, scaled_AtA.D_corner, GtG_blk.D_corner))
       diagonal = diag(x_reg_block.corner)
       D_corner = diagonal if terms is None else terms + diagonal
-    self.kkt_fac = BlockKKT(tuple(D), tuple(B), tuple(E), D_corner)
-
-  def update_data(self, data: KKTProblemData, options: KKTUpdateOptions) -> None:
-    if options & KKTUpdateOptions.KKT_UPDATE_P:
-      self.P = self.utri_to_kkt(data.P_utri, self.P_placements)
-    if options & KKTUpdateOptions.KKT_UPDATE_A:
-      self.AT = self.transpose_to_block_mat(data.AT, self.AT_placements, self.AT.perm, self.AT.perm_inv, self.AT.block_row_sizes)
-      self.AtA = self.transpose_product(self.AT, self.AtA_entries)
-    if options & KKTUpdateOptions.KKT_UPDATE_G:
-      self.GT = self.transpose_to_block_mat(data.GT, self.GT_placements, self.GT.perm, self.GT.perm_inv, self.GT.block_row_sizes)
-
-  def update_scalings_and_factor(self, data: KKTProblemData, delta: Expr, x_reg: Expr, z_reg: Expr) -> Expr:
-    def body(kkt: MultistageKKT, v: dict[str, Expr]) -> dict[str, Expr]:
-      ok = kkt._update_scalings_and_factor(v["delta"], v["x_reg"], v["z_reg"])
-      return {"ok": ok, **{field: getattr(kkt, field) for field in kkt.factor_fields}}
-
-    out = self._outlined("factor_kkt", self.param_fields(data), body, delta=delta, x_reg=x_reg, z_reg=z_reg)
-    for field in self.factor_fields:
-      setattr(self, field, out[field])
-    return out["ok"]
-
-  def solve(self, data: KKTProblemData, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr) -> tuple[Expr, Expr, Expr]:
-    def body(kkt: MultistageKKT, v: dict[str, Expr]) -> dict[str, Expr]:
-      x, y, z = kkt._solve(v["rhs_x"], v["rhs_y"], v["rhs_z"])
-      return {"lhs_x": x, "lhs_y": y, "lhs_z": z, "work_z": kkt.work_z}
-
-    out = self._outlined("kkt_solve", self.solve_fields, body, rhs_x=rhs_x, rhs_y=rhs_y, rhs_z=rhs_z)
-    self.work_z = out["work_z"]
-    return out["lhs_x"], out["lhs_y"], out["lhs_z"]
-
-  def _update_scalings_and_factor(self, delta: Expr, x_reg: Expr, z_reg: Expr) -> Expr:
-    self.m_delta = delta
-    self.m_z_reg_inv = 1.0 / z_reg
-    self.G_scaling = self.row_blocks_of(self.GT, self.m_z_reg_inv.sqrt())
-    self.GT_scaled = self.scale_columns(self.GT, self.G_scaling)
-    self.GtG = self.transpose_product(self.GT_scaled, self.GtG_entries)
-    self.assemble_kkt_factor(x_reg)
-    return self.factor_kkt()
+    return BlockKKT(tuple(D), tuple(B), tuple(E), D_corner)
 
   def row_blocks_of(self, sAT: BlockMat, z: Expr) -> BlockVec:
     offsets = np.concatenate(([0], np.cumsum(sAT.block_row_sizes)))
@@ -436,9 +524,8 @@ class MultistageKKT(KKT):
 
     return replace(sA, D=scaled(sA.D), B=scaled(sA.B), E=scaled(sA.E))
 
-  def factor_kkt(self) -> Expr:
+  def factor_kkt(self, fac: BlockKKT) -> tuple[Expr, BlockKKT]:
     a = self.factor_layout.arrow_width
-    fac = self.kkt_fac
     ok = const_bool(True)
     corner = fac.D_corner
     S_last: Expr | None = None
@@ -455,9 +542,9 @@ class MultistageKKT(KKT):
 
       init: list[Expr] = [ok]
       if kernel.has_B:
-        init.append(Expr.const(np.zeros((m, m))))
+        init.append(zeros((m, m)))
         if kernel.has_E:
-          init.append(Expr.const(np.zeros((a, m))))
+          init.append(zeros((a, m)))
       if kernel.has_E:
         assert corner is not None
         init.append(corner)
@@ -478,53 +565,7 @@ class MultistageKKT(KKT):
     if corner is not None:
       L_corner, status = linalg.cholesky(corner)
       ok = ok & equal(status, 0)
-    self.kkt_fac = BlockKKT(tuple(L), tuple(C), tuple(F), L_corner)
-    return ok
-
-  def _solve(self, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr) -> tuple[Expr, Expr, Expr]:
-    delta_inv = 1.0 / self.m_delta
-    self.work_z = self.m_z_reg_inv * rhs_z
-
-    block_rhs = BlockVec.of_vector(self.layout, rhs_x)
-    block_rhs_y = self.row_blocks_of(self.AT, rhs_y)
-    block_rhs_z_bar = self.row_blocks_of(self.GT, self.work_z)
-
-    block_rhs = self.add_transpose_times(1.0, self.GT, block_rhs_z_bar, block_rhs)
-    block_rhs = self.add_transpose_times(delta_inv, self.AT, block_rhs_y, block_rhs)
-
-    lhs_x = self.solve_llt_in_place(BlockVec.of_vector(self.factor_layout, block_rhs.load(self.layout))).load(self.factor_layout)
-    block_lhs_x = BlockVec.of_vector(self.layout, lhs_x)
-
-    block_lhs_y = self.times(delta_inv, self.AT, block_lhs_x)
-    block_lhs_z = self.times(1.0, self.GT, block_lhs_x)
-
-    lhs_y = self.rows_of(self.AT, block_lhs_y, self._p) - delta_inv * rhs_y
-    lhs_z = (self.rows_of(self.GT, block_lhs_z, self._m) - rhs_z) * self.m_z_reg_inv
-    return lhs_x, lhs_y, lhs_z
-
-  def eval_P_x(self, data: KKTProblemData, alpha: float, x: Expr) -> Expr:
-    def body(kkt: MultistageKKT, v: dict[str, Expr]) -> dict[str, Expr]:
-      return {"z": kkt.symmetric_times(1.0, kkt.P, BlockVec.of_vector(kkt.layout, v["x"])).load(kkt.layout)}
-
-    return alpha * self._outlined("eval_P_x", tuple(self.P.fields("P")), body, x=x)["z"]
-
-  def eval_A_xn_and_AT_xt(self, data: KKTProblemData, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
-    if data.p == 0:
-      return zeros(0), zeros(data.n)
-    return self._outlined_xn_and_transpose_xt("AT", "_p", alpha_n, alpha_t, xn, xt)
-
-  def eval_G_xn_and_GT_xt(self, data: KKTProblemData, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
-    if data.m == 0:
-      return zeros(0), zeros(data.n)
-    return self._outlined_xn_and_transpose_xt("GT", "_m", alpha_n, alpha_t, xn, xt)
-
-  def _outlined_xn_and_transpose_xt(self, matrix: str, rows: str, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
-    def body(kkt: MultistageKKT, v: dict[str, Expr]) -> dict[str, Expr]:
-      zn, zt = kkt.eval_xn_and_transpose_xt(getattr(kkt, matrix), getattr(kkt, rows), v["xn"], v["xt"])
-      return {"zn": zn, "zt": zt}
-
-    out = self._outlined(f"eval_{matrix[0]}_xn_and_{matrix}_xt", tuple(getattr(self, matrix).fields(matrix)), body, xn=xn, xt=xt)
-    return alpha_n * out["zn"], alpha_t * out["zt"]
+    return ok, BlockKKT(tuple(L), tuple(C), tuple(F), L_corner)
 
   def eval_xn_and_transpose_xt(self, sAT: BlockMat, rows: int, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
     block_xn = BlockVec.of_vector(self.layout, xn)
@@ -634,9 +675,8 @@ class MultistageKKT(KKT):
       out.append(stacked_zeros(stages, rows) if terms is None else alpha * terms)
     return BlockVec(tuple(out), None)
 
-  def solve_llt_in_place(self, b: BlockVec) -> BlockVec:
+  def solve_llt_in_place(self, fac: BlockKKT, b: BlockVec) -> BlockVec:
     loops = self.stage_kernels.loops
-    fac = self.kkt_fac
     ys: list[Expr] = []
     u_last: Expr | None = None
     for f, (stages, kernel) in enumerate(loops):
@@ -688,3 +728,6 @@ class SparseDataMultistageKKT(MultistageKKT):
 
 def _on_first(X: Expr, stages: int) -> Expr:
   return pad(X.reshape((1, *X.shape)), ((0, stages - 1), (0, 0), (0, 0)))
+
+
+__all__ = ["BlockFactors", "MultistageKKT", "SparseDataMultistageKKT", "blocks_by_name"]

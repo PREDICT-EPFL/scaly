@@ -1,4 +1,4 @@
-"""Settings, status codes, variables, and results for ``qp_ipm`` (reproduces PIQP 0.7.0, Copyright (c) 2023, EPFL, BSD-2)."""
+"""Immutable records, settings, and status codes for ``qp_ipm`` (reproduces PIQP 0.7.0, Copyright (c) 2023, EPFL, BSD-2)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,10 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ....ir.expr import Expr
+from ....ir.expr import Expr, zeros
 from ...stats import ScalySolveStatus
-from ..common import I32, const_int, unset, zeros
+from ..common import I32, const_int
+from ..kkt import KKTMatrices, KKTPrepared
 
 _EPS = float(np.finfo(np.float64).eps)
 
@@ -146,79 +147,143 @@ class QPSettings:
     )
 
 
-@dataclass
-class BasicVariables:
-  """PIQP's ``BasicVariables``: primal variables and dual multipliers."""
+class CostData(NamedTuple):
+  """Scaled objective part: ``P_utri``, ``c``, ``P_diag``, and KKT-prepared ``P`` terms."""
 
-  x: Expr = unset()
-  y: Expr = unset()
-  z_l: Expr = unset()
-  z_u: Expr = unset()
-  z_bl: Expr = unset()
-  z_bu: Expr = unset()
-
-  def resize(self, n: int, p: int, n_h_l: int, n_h_u: int, n_x_l: int, n_x_u: int) -> None:
-    self.x = zeros(n)
-    self.y = zeros(p)
-    self.z_l = zeros(n_h_l)
-    self.z_u = zeros(n_h_u)
-    self.z_bl = zeros(n_x_l)
-    self.z_bu = zeros(n_x_u)
+  P_utri: Expr
+  c: Expr
+  P_diag: Expr
+  kkt: tuple[Expr, ...]
 
 
-@dataclass
-class Variables(BasicVariables):
-  """PIQP's ``Variables``: ``BasicVariables`` plus slacks."""
+class EqData(NamedTuple):
+  """Scaled equality part: ``AT``, ``b``, and KKT-prepared ``A`` terms (e.g. ``A^T A``)."""
 
-  s_l: Expr = unset()
-  s_u: Expr = unset()
-  s_bl: Expr = unset()
-  s_bu: Expr = unset()
-
-  def resize(self, n: int, p: int, n_h_l: int, n_h_u: int, n_x_l: int, n_x_u: int) -> None:
-    super().resize(n, p, n_h_l, n_h_u, n_x_l, n_x_u)
-    self.s_l = zeros(n_h_l)
-    self.s_u = zeros(n_h_u)
-    self.s_bl = zeros(n_x_l)
-    self.s_bu = zeros(n_x_u)
+  AT: Expr
+  b: Expr
+  kkt: tuple[Expr, ...]
 
 
-@dataclass
-class Info:
+class IneqData(NamedTuple):
+  """Scaled inequality and box-bound part, optional runtime active masks (size-0 when static), validity flags, and KKT-prepared ``G`` terms."""
+
+  GT: Expr
+  h_l: Expr
+  h_u: Expr
+  x_l: Expr
+  x_u: Expr
+  h_l_mask: Expr
+  h_u_mask: Expr
+  x_l_mask: Expr
+  x_u_mask: Expr
+  bounds_crossed: Expr
+  bounds_nan: Expr
+  kkt: tuple[Expr, ...]
+
+
+class Scaling(NamedTuple):
+  """PIQP Ruiz equilibration and tiny-cost boost kept across partial updates."""
+
+  x_b_scaling: Expr
+  cost_boost: Expr
+  c: Expr
+  c_inv: Expr
+  delta: Expr
+  delta_inv: Expr
+  delta_b: Expr
+  delta_b_inv: Expr
+
+
+class QPData(NamedTuple):
+  """Grouped QP problem state partitioned into four independent parts."""
+
+  cost: CostData
+  eq: EqData
+  ineq: IneqData
+  scaling: Scaling
+
+  @property
+  def matrices(self) -> KKTMatrices:
+    return KKTMatrices(self.cost.P_utri, self.eq.AT, self.ineq.GT)
+
+  @property
+  def prepared(self) -> KKTPrepared:
+    return KKTPrepared(self.cost.kkt, self.eq.kkt, self.ineq.kkt)
+
+
+class PrimalDual(NamedTuple):
+  """Primal variables and dual multipliers (PIQP's ``BasicVariables``)."""
+
+  x: Expr
+  y: Expr
+  z_l: Expr
+  z_u: Expr
+  z_bl: Expr
+  z_bu: Expr
+
+  @classmethod
+  def zeros(cls, n: int, p: int, n_h_l: int, n_h_u: int, n_x_l: int, n_x_u: int) -> PrimalDual:
+    return cls(zeros(n), zeros(p), zeros(n_h_l), zeros(n_h_u), zeros(n_x_l), zeros(n_x_u))
+
+
+class Variables(NamedTuple):
+  """Primal, dual, and slack variables (PIQP's ``Variables``)."""
+
+  x: Expr
+  y: Expr
+  z_l: Expr
+  z_u: Expr
+  z_bl: Expr
+  z_bu: Expr
+  s_l: Expr
+  s_u: Expr
+  s_bl: Expr
+  s_bu: Expr
+
+  @property
+  def primal_dual(self) -> PrimalDual:
+    return PrimalDual(self.x, self.y, self.z_l, self.z_u, self.z_bl, self.z_bu)
+
+  @classmethod
+  def zeros(cls, n: int, p: int, n_h_l: int, n_h_u: int, n_x_l: int, n_x_u: int) -> Variables:
+    return cls(zeros(n), zeros(p), zeros(n_h_l), zeros(n_h_u), zeros(n_x_l), zeros(n_x_u), zeros(n_h_l), zeros(n_h_u), zeros(n_x_l), zeros(n_x_u))
+
+
+class Info(NamedTuple):
   """PIQP 0.7.0 ``Info`` diagnostics."""
 
-  status: Expr = unset()
-  iter: Expr = unset()
-  rho: Expr = unset()
-  delta: Expr = unset()
-  mu: Expr = unset()
-  sigma: Expr = unset()
-  primal_step: Expr = unset()
-  dual_step: Expr = unset()
-  primal_res: Expr = unset()
-  primal_res_rel: Expr = unset()
-  dual_res: Expr = unset()
-  dual_res_rel: Expr = unset()
-  primal_res_reg: Expr = unset()
-  primal_res_reg_rel: Expr = unset()
-  dual_res_reg: Expr = unset()
-  dual_res_reg_rel: Expr = unset()
-  primal_prox_inf: Expr = unset()
-  dual_prox_inf: Expr = unset()
-  prev_primal_res: Expr = unset()
-  prev_dual_res: Expr = unset()
-  primal_obj: Expr = unset()
-  dual_obj: Expr = unset()
-  duality_gap: Expr = unset()
-  duality_gap_rel: Expr = unset()
-  factor_retries: Expr = unset()
-  reg_limit: Expr = unset()
-  no_primal_update: Expr = unset()
-  no_dual_update: Expr = unset()
+  status: Expr
+  iter: Expr
+  rho: Expr
+  delta: Expr
+  mu: Expr
+  sigma: Expr
+  primal_step: Expr
+  dual_step: Expr
+  primal_res: Expr
+  primal_res_rel: Expr
+  dual_res: Expr
+  dual_res_rel: Expr
+  primal_res_reg: Expr
+  primal_res_reg_rel: Expr
+  dual_res_reg: Expr
+  dual_res_reg_rel: Expr
+  primal_prox_inf: Expr
+  dual_prox_inf: Expr
+  prev_primal_res: Expr
+  prev_dual_res: Expr
+  primal_obj: Expr
+  dual_obj: Expr
+  duality_gap: Expr
+  duality_gap_rel: Expr
+  factor_retries: Expr
+  reg_limit: Expr
+  no_primal_update: Expr
+  no_dual_update: Expr
 
 
-@dataclass
-class Result(Variables):
-  """PIQP 0.7.0 ``Result``: solution variables, slacks, and ``Info``."""
+class Result(NamedTuple):
+  """Outcome of a ``qp_ipm`` solve: restored ``Variables`` and ``Info``."""
 
-  info: Info = unset()
+  variables: Variables
+  info: Info

@@ -2,23 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from ....function.concrete import ConcreteFunction
 from ....function.model import Function
-from ....ir.expr import Expr, concat, gather, index_set, maximum as std_max, pack, values as stored_values, where
+from ....ir.expr import Expr, concat, gather, index_set, maximum as std_max, pack, values as stored_values, where, zeros
 from ....ir.types import CanonicalPattern, SparsityPattern
 from ...problem import Problem, _value_order
 from ..bounds import BoundClassification, check_bounds_runtime, classify_problem_bounds, runtime_active_mask
-from ..common import INF, index, zeros
+from ..common import INF, index
 from ..kkt.sparse import empty_sparse
 
 
-@dataclass(frozen=True)
-class NLPBoundValues:
+class NLPBoundValues(NamedTuple):
   """Evaluated runtime bounds, finite active masks, and validity flags for one parameter point."""
 
   x_lb: Expr

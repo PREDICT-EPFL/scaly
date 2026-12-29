@@ -124,6 +124,10 @@ from a `Function`.
     options:
       show_source: false
 
+::: scaly.ir.expr.triu
+
+::: scaly.ir.expr.tril
+
 ::: scaly.ir.expr.zeros
 
 ::: scaly.ir.expr.eye
@@ -231,6 +235,10 @@ from a `Function`.
 ::: scaly.ir.expr.not_equal
 
 ::: scaly.ir.expr.isfinite
+
+::: scaly.ir.expr.all_finite
+
+::: scaly.ir.expr.tree_map
 
 ::: scaly.ir.expr.print_
     options:

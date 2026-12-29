@@ -8,12 +8,12 @@ from typing import Any
 import numpy as np
 
 from ....ir.expr import Expr
-from . import KKTProblemData
+from . import KKTMatrices
 from .block_structure import BlockInfo, BlockStructureInfo, FlopCounts
 from .sparse import rows_cols
 
 
-def extract_arrow_structure(data: KKTProblemData) -> tuple[BlockInfo, ...]:
+def extract_arrow_structure(data: KKTMatrices | Any) -> tuple[BlockInfo, ...]:
   """Find the block-tridiagonal + arrow blocks of the condensed KKT matrix from its sparsity pattern."""
   C = condensed_kkt_structure(data)
   n = len(C)
@@ -55,10 +55,10 @@ def extract_arrow_structure(data: KKTProblemData) -> tuple[BlockInfo, ...]:
   return tuple(block_info)
 
 
-def condensed_kkt_structure(data: KKTProblemData) -> list[np.ndarray]:
+def condensed_kkt_structure(data: KKTMatrices | Any) -> list[np.ndarray]:
   from scipy import sparse
 
-  n = data.n
+  n = data.P_utri.shape[0]
 
   def pattern(M: Expr | None) -> Any:
     assert M is not None

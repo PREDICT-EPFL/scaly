@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 
 from .... import linalg
-from ....ir.expr import Expr, concat, equal, gather, pack, segment_sum
+from ....ir.expr import Expr, concat, equal, gather, pack, segment_sum, triu, zeros
 from ....ir.types import CanonicalPattern, SparsityPattern
-from ....linalg.analyze import LDLFactorization
 from ....linalg.symbolic import Ordering
-from ..common import I64, index, unset, zeros
-from . import KKT, KKTProblemData, KKTUpdateOptions
+from ..common import index
+from . import KKT, KKTMatrices, KKTPrepared
 
 
 def pattern_of(M: Expr) -> CanonicalPattern:
@@ -21,15 +22,7 @@ def pattern_of(M: Expr) -> CanonicalPattern:
 
 def empty_sparse(rows: int, cols: int) -> Expr:
   pattern, _ = SparsityPattern((rows, cols), rows=(), cols=()).canonicalize()
-  return pack(Expr.const(np.zeros(0)), pattern)
-
-
-def upper_triangular_sparse(P: Expr) -> Expr:
-  P_pattern = pattern_of(P)
-  rows, cols = np.asarray(P_pattern.rows), np.asarray(P_pattern.cols)
-  keep = np.flatnonzero(rows <= cols)
-  pattern, _ = SparsityPattern(P_pattern.shape, rows=tuple(rows[keep].tolist()), cols=tuple(cols[keep].tolist())).canonicalize()
-  return pack(gather(P.values(), Expr.const(keep, dtype=I64)), pattern)
+  return pack(zeros(0), pattern)
 
 
 def rows_cols(M: Expr) -> tuple[np.ndarray, np.ndarray]:
@@ -37,147 +30,137 @@ def rows_cols(M: Expr) -> tuple[np.ndarray, np.ndarray]:
   return np.asarray(pattern.rows, dtype=np.int64), np.asarray(pattern.cols, dtype=np.int64)
 
 
-class SparseKKT(KKT):
-  """Sparse condensed KKT solver using ``sc.linalg.analyze(..., assume="sym")`` (PIQP 0.7.0 ``sparse::KKT<KKT_ALL_ELIMINATED>``)."""
+class SparseFactors(NamedTuple):
+  """Sparse ``L D L^T`` factorization and diagonal weights carried across solves."""
 
-  factor_fields = ("m_delta", "m_z_reg_inv", "GT_W_delta_inv_G", "LT", "D")
-  solve_fields = ("m_delta", "m_z_reg_inv", "LT", "D", "P_strict_utri")
-
-  def param_fields(self, data: KKTProblemData) -> tuple[str, ...]:
-    return ("AT_A", "P_strict_utri")
-
-  m_delta: Expr
-  m_z_reg_inv: Expr
-  ordering: Ordering = "amd"
-  fac: LDLFactorization
+  delta: Expr
+  z_reg_inv: Expr
   LT: Expr
   D: Expr
-  work_z: Expr
-  AT_A: Expr
-  GT_W_delta_inv_G: Expr
-  P_strict_utri: Expr
-  P_utri_to_Ki: np.ndarray
-  AT_A_to_Ki: np.ndarray
-  GT_G_to_Ki: np.ndarray
-  diag_to_Ki: np.ndarray
-  KKT_pattern: CanonicalPattern
 
-  def __init__(self, data: KKTProblemData) -> None:
-    self.m_delta = Expr.const(1.0)
-    self.m_z_reg_inv = zeros(data.m)
-    self.work_z = zeros(data.m)
-    self.LT = unset()
-    self.D = unset()
 
-    self.init_workspace(data)
-    self.KKT_pattern = self.create_kkt_matrix(data)
+class SparseKKT(KKT):
+  """Pure functional sparse condensed KKT solver using ``sc.linalg.analyze(..., assume="sym")``."""
+
+  ordering: Ordering = "amd"
+
+  def __init__(self, mats: KKTMatrices) -> None:
+    self.n = mats.P_utri.shape[0]
+    self.p = mats.AT.shape[1]
+    self.m = mats.GT.shape[1]
+
+    # Precompute static AT @ AT^T upper-triangle assembly tables.
+    self._at_a_left, self._at_a_right, self._at_a_pos, self._at_a_pat = self._analyze_at_a(mats.AT)
+
+    # Compute the structural union pattern of K = P_utri + diag + AT_A + triu(GT @ GT^T).
+    gt_g_pat = pattern_of(triu(mats.GT @ mats.GT.T)) if self.m > 0 else pattern_of(empty_sparse(self.n, self.n))
+    self._gt_g_pat = gt_g_pat
+    patterns = [
+      (np.arange(self.n, dtype=np.int64), np.arange(self.n, dtype=np.int64)),
+      rows_cols(mats.P_utri),
+      (np.asarray(self._at_a_pat.rows, dtype=np.int64), np.asarray(self._at_a_pat.cols, dtype=np.int64)),
+      (np.asarray(gt_g_pat.rows, dtype=np.int64), np.asarray(gt_g_pat.cols, dtype=np.int64)),
+    ]
+    keys = np.unique(np.concatenate([r * self.n + c for r, c in patterns]))
+    self.KKT_pattern, _ = SparsityPattern(
+      (self.n, self.n), rows=tuple((keys // self.n).tolist()), cols=tuple((keys % self.n).tolist())
+    ).canonicalize()
+    self.diag_to_Ki = np.searchsorted(keys, np.arange(self.n, dtype=np.int64) * self.n + np.arange(self.n, dtype=np.int64))
+    self.P_utri_to_Ki, self.AT_A_to_Ki, self.GT_G_to_Ki = (np.searchsorted(keys, r * self.n + c) for r, c in patterns[1:])
     self.fac = linalg.analyze(self.KKT_pattern, assume="sym", ordering=self.ordering)
-    assert self.fac.factor_pattern is not None
-    self.LT = pack(zeros(self.fac.factor_pattern.nnz), self.fac.factor_pattern)
-    self.D = zeros(data.n)
 
-  def init_workspace(self, data: KKTProblemData) -> None:
-    self.AT_A = empty_sparse(data.n, data.n)
-    self.update_AT_A(data)
-    self.update_P_strict_utri(data)
-    if data.m > 0:
-      GT_G = upper_triangular_sparse(data.GT @ data.GT.T)
-      W_delta_inv = 1.0 / (1.0 + self.m_delta)
-      self.GT_W_delta_inv_G = pack(GT_G.values() * W_delta_inv, pattern_of(GT_G))
-    else:
-      self.GT_W_delta_inv_G = empty_sparse(data.n, data.n)
-
-  def create_kkt_matrix(self, data: KKTProblemData) -> CanonicalPattern:
-    n = data.n
-    sources = (data.P_utri, self.AT_A, self.GT_W_delta_inv_G)
-    patterns = [(np.arange(n), np.arange(n))]
-    patterns += [(np.asarray(pattern_of(M).rows, dtype=np.int64), np.asarray(pattern_of(M).cols, dtype=np.int64)) for M in sources]
-    keys = np.unique(np.concatenate([rows * n + cols for rows, cols in patterns]))
-    KKT_pattern, _ = SparsityPattern((n, n), rows=tuple((keys // n).tolist()), cols=tuple((keys % n).tolist())).canonicalize()
-    self.P_utri_to_Ki, self.AT_A_to_Ki, self.GT_G_to_Ki = (np.searchsorted(keys, rows * n + cols) for rows, cols in patterns[1:])
-    self.diag_to_Ki = np.searchsorted(keys, np.arange(n) * n + np.arange(n))
-    return KKT_pattern
-
-  def update_scalings_and_factor(self, data: KKTProblemData, delta: Expr, x_reg: Expr, z_reg: Expr) -> Expr:
-    self.m_delta = delta
-    self.m_z_reg_inv = 1.0 / z_reg
-    if data.m > 0:
-      G_rows = np.asarray(pattern_of(data.GT).cols, dtype=np.int64)
-      GT_W = pack(data.GT.values() * gather(self.m_z_reg_inv, index(G_rows)), pattern_of(data.GT))
-      GT_W_G = upper_triangular_sparse(GT_W @ data.GT.T)
-      assert pattern_of(GT_W_G).digest == pattern_of(self.GT_W_delta_inv_G).digest
-      self.GT_W_delta_inv_G = GT_W_G
-
-    delta_inv = 1.0 / self.m_delta
-    parts = [(data.P_utri.values(), self.P_utri_to_Ki), (x_reg, self.diag_to_Ki)]
-    parts += [(self.AT_A.values() * delta_inv, self.AT_A_to_Ki), (self.GT_W_delta_inv_G.values(), self.GT_G_to_Ki)]
-    parts = [(vals, to_Ki) for vals, to_Ki in parts if len(to_Ki) > 0]
-    vals = segment_sum(concat([v for v, _ in parts]), index(np.concatenate([k for _, k in parts])), self.KKT_pattern.nnz)
-    K = pack(vals, self.KKT_pattern)
-    self.LT, self.D, status = self.fac.factor(K)
-    return equal(status, 0)
-
-  def solve(self, data: KKTProblemData, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr) -> tuple[Expr, Expr, Expr]:
-    delta_inv = 1.0 / self.m_delta
-    rhs = rhs_x
-    if data.m > 0:
-      self.work_z = self.m_z_reg_inv * rhs_z
-      rhs = rhs + data.GT @ self.work_z
-    if data.p > 0:
-      rhs = rhs + delta_inv * (data.AT @ rhs_y)
-    lhs_x = self.fac.solve(self.LT, self.D, rhs)
-    lhs_y = delta_inv * (data.AT.T @ lhs_x) - delta_inv * rhs_y if data.p > 0 else zeros(0)
-    lhs_z = (data.GT.T @ lhs_x - rhs_z) * self.m_z_reg_inv if data.m > 0 else zeros(0)
-    return lhs_x, lhs_y, lhs_z
-
-  def eval_P_x(self, data: KKTProblemData, alpha: float, x: Expr) -> Expr:
-    return alpha * (data.P_utri @ x) + alpha * (self.P_strict_utri.T @ x)
-
-  def eval_A_xn_and_AT_xt(self, data: KKTProblemData, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
-    if data.p == 0:
-      return zeros(0), zeros(data.n)
-    return alpha_n * (data.AT.T @ xn), alpha_t * (data.AT @ xt)
-
-  def eval_G_xn_and_GT_xt(self, data: KKTProblemData, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
-    if data.m == 0:
-      return zeros(0), zeros(data.n)
-    return alpha_n * (data.GT.T @ xn), alpha_t * (data.GT @ xt)
-
-  def update_P_strict_utri(self, data: KKTProblemData) -> None:
-    P_pattern = pattern_of(data.P_utri)
-    rows, cols = np.asarray(P_pattern.rows), np.asarray(P_pattern.cols)
-    strict = np.flatnonzero(rows < cols)
-    pattern, _ = SparsityPattern(P_pattern.shape, rows=tuple(rows[strict].tolist()), cols=tuple(cols[strict].tolist())).canonicalize()
-    self.P_strict_utri = pack(gather(data.P_utri.values(), index(strict)), pattern)
-
-  def update_data(self, data: KKTProblemData, options: KKTUpdateOptions) -> None:
-    if options & KKTUpdateOptions.KKT_UPDATE_P:
-      self.update_P_strict_utri(data)
-    if options & KKTUpdateOptions.KKT_UPDATE_A:
-      self.update_AT_A(data)
-
-  def update_AT_A(self, data: KKTProblemData) -> None:
-    if data.p == 0:
-      return
-    n = data.n
-    rows, cols = np.asarray(pattern_of(data.AT).rows), np.asarray(pattern_of(data.AT).cols)
+  def _analyze_at_a(self, AT: Expr) -> tuple[np.ndarray, np.ndarray, np.ndarray, CanonicalPattern]:
+    empty_i = np.zeros(0, dtype=np.int64)
+    empty_pat = pattern_of(empty_sparse(self.n, self.n))
+    if self.p == 0:
+      return empty_i, empty_i, empty_i, empty_pat
+    rows, cols = rows_cols(AT)
     left, right = [], []
-    for k in range(data.p):
+    for k in range(self.p):
       in_col = np.flatnonzero(cols == k)
       s, t = np.meshgrid(in_col, in_col, indexing="ij")
       upper = rows[s] <= rows[t]
       left.append(s[upper])
       right.append(t[upper])
     if not left or all(len(a) == 0 for a in left):
-      self.AT_A = empty_sparse(n, n)
-      return
+      return empty_i, empty_i, empty_i, empty_pat
     left_arr, right_arr = np.concatenate(left), np.concatenate(right)
-    target = rows[left_arr].astype(np.int64) * n + rows[right_arr]
+    target = rows[left_arr].astype(np.int64) * self.n + rows[right_arr]
     order = np.argsort(target, kind="stable")
     left_arr, right_arr, target = left_arr[order], right_arr[order], target[order]
     keys = np.unique(target)
-    pattern, _ = SparsityPattern((n, n), rows=tuple((keys // n).tolist()), cols=tuple((keys % n).tolist())).canonicalize()
-    position = np.searchsorted(keys, target)
-    vals = data.AT.values()
-    products = gather(vals, index(left_arr)) * gather(vals, index(right_arr))
-    self.AT_A = pack(segment_sum(products, index(position), pattern.nnz), pattern)
+    pat, _ = SparsityPattern((self.n, self.n), rows=tuple((keys // self.n).tolist()), cols=tuple((keys % self.n).tolist())).canonicalize()
+    return left_arr, right_arr, np.searchsorted(keys, target), pat
+
+  def prepared_field_names(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    return ("P_strict_utri",), ("AT_A",), ()
+
+  def prepare_P(self, P_utri: Expr) -> tuple[Expr, ...]:
+    return (triu(P_utri, 1),)
+
+  def prepare_A(self, AT: Expr) -> tuple[Expr, ...]:
+    if self._at_a_pat.nnz == 0:
+      return (empty_sparse(self.n, self.n),)
+    vals = AT.values()
+    products = vals[self._at_a_left] * vals[self._at_a_right]
+    return (pack(segment_sum(products, index(self._at_a_pos), self._at_a_pat.nnz), self._at_a_pat),)
+
+  def prepare_G(self, GT: Expr) -> tuple[Expr, ...]:
+    del GT
+    return ()
+
+  def zero_factors(self) -> SparseFactors:
+    assert self.fac.factor_pattern is not None
+    return SparseFactors(
+      Expr.const(1.0),
+      zeros(self.m),
+      pack(zeros(self.fac.factor_pattern.nnz), self.fac.factor_pattern),
+      zeros(self.n),
+    )
+
+  def factor(self, mats: KKTMatrices, prepared: KKTPrepared, delta: Expr, x_reg: Expr, z_reg: Expr) -> tuple[Expr, SparseFactors]:
+    z_reg_inv = 1.0 / z_reg
+    parts: list[tuple[Expr, np.ndarray]] = [
+      (mats.P_utri.values(), self.P_utri_to_Ki),
+      (x_reg, self.diag_to_Ki),
+      (prepared.A[0].values() * (1.0 / delta), self.AT_A_to_Ki),
+    ]
+    if self.m > 0:
+      G_rows = np.asarray(pattern_of(mats.GT).cols, dtype=np.int64)
+      GT_W = pack(mats.GT.values() * gather(z_reg_inv, index(G_rows)), pattern_of(mats.GT))
+      GT_W_G = triu(GT_W @ mats.GT.T)
+      assert pattern_of(GT_W_G).digest == self._gt_g_pat.digest
+      parts.append((GT_W_G.values(), self.GT_G_to_Ki))
+
+    parts = [(v, k) for v, k in parts if len(k) > 0]
+    vals = segment_sum(concat([v for v, _ in parts]), index(np.concatenate([k for _, k in parts])), self.KKT_pattern.nnz)
+    LT, D, status = self.fac.factor(pack(vals, self.KKT_pattern))
+    return equal(status, 0), SparseFactors(delta, z_reg_inv, LT, D)
+
+  def solve(self, mats: KKTMatrices, prepared: KKTPrepared, factors: SparseFactors, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr) -> tuple[Expr, Expr, Expr]:
+    del prepared
+    delta_inv = 1.0 / factors.delta
+    rhs = rhs_x
+    if self.m > 0:
+      rhs = rhs + mats.GT @ (factors.z_reg_inv * rhs_z)
+    if self.p > 0:
+      rhs = rhs + delta_inv * (mats.AT @ rhs_y)
+    lhs_x = self.fac.solve(factors.LT, factors.D, rhs)
+    lhs_y = delta_inv * (mats.AT.T @ lhs_x) - delta_inv * rhs_y if self.p > 0 else zeros(0)
+    lhs_z = (mats.GT.T @ lhs_x - rhs_z) * factors.z_reg_inv if self.m > 0 else zeros(0)
+    return lhs_x, lhs_y, lhs_z
+
+  def eval_P_x(self, mats: KKTMatrices, prepared: KKTPrepared, alpha: float, x: Expr) -> Expr:
+    return alpha * (mats.P_utri @ x) + alpha * (prepared.P[0].T @ x)
+
+  def eval_A_xn_and_AT_xt(self, mats: KKTMatrices, prepared: KKTPrepared, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+    del prepared
+    if self.p == 0:
+      return zeros(0), zeros(self.n)
+    return alpha_n * (mats.AT.T @ xn), alpha_t * (mats.AT @ xt)
+
+  def eval_G_xn_and_GT_xt(self, mats: KKTMatrices, prepared: KKTPrepared, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+    del prepared
+    if self.m == 0:
+      return zeros(0), zeros(self.n)
+    return alpha_n * (mats.GT.T @ xn), alpha_t * (mats.GT @ xt)

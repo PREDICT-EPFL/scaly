@@ -1,296 +1,200 @@
-"""QP problem data containers for dense, sparse, and multistage ``qp_ipm`` (adapted from PIQP 0.7.0, Copyright (c) 2023, EPFL, BSD-2)."""
+"""Static compile-time QP structure (``QPForm``, ``QPBackend``) and input checks for ``qp_ipm``."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 
-from ....ir.expr import Expr, diag, gather, index_set, pack
-from ..common import const_bool, index, unset, zeros
-from ..kkt import KKT
+from ....ir.expr import Expr, index_set, norm_inf, pack, zeros
+from ..common import index
+from ..kkt import KKT, KKTMatrices
+from ..kkt.block import MultistageKKT, SparseDataMultistageKKT
 from ..kkt.block_utils import transpose_by_stages
-from ..kkt.dense import row_vec, upper_triangular_dense
-from ..kkt.sparse import empty_sparse, pattern_of, rows_cols, upper_triangular_sparse
-from .types import BasicVariables, Variables
-
-
-def _default_transpose(M: Expr) -> Expr:
-  return M.T
-
-
-@dataclass
-class QPProblem:
-  """PIQP's ``Data`` container with optional runtime active masks for parametric bounds."""
-
-  n: int = 0
-  p: int = 0
-  m: int = 0
-
-  P_utri: Expr = unset()
-  AT: Expr = unset()
-  GT: Expr = unset()
-
-  c: Expr = unset()
-  b: Expr = unset()
-  h_l: Expr = unset()
-  h_u: Expr = unset()
-  x_l: Expr = unset()
-  x_u: Expr = unset()
-
-  # Runtime active masks (float64 1.0/0.0) when bounds are parametric; None when all bounds are static.
-  h_l_mask: Expr | None = None
-  h_u_mask: Expr | None = None
-  x_l_mask: Expr | None = None
-  x_u_mask: Expr | None = None
-  # Runtime validity flags for bounds (crossed lo > hi or NaN)
-  bounds_crossed: Expr = unset()
-  bounds_nan: Expr = unset()
-
-  n_h_l: int = 0
-  n_h_u: int = 0
-  n_x_l: int = 0
-  n_x_u: int = 0
-
-  h_l_idx: np.ndarray = unset()
-  h_u_idx: np.ndarray = unset()
-  x_l_idx: np.ndarray = unset()
-  x_u_idx: np.ndarray = unset()
-
-  h_l_finite: np.ndarray = unset()
-  h_u_finite: np.ndarray = unset()
-  x_l_finite: np.ndarray = unset()
-  x_u_finite: np.ndarray = unset()
-
-  x_b_scaling: Expr = unset()
-  # Tiny-cost normalization factor (>= 1.0; 1.0 for normal-scale problems).
-  cost_boost: Expr = unset()
-
-  stores_pattern = False
-
-  @staticmethod
-  def zero_matrix(rows: int, cols: int) -> Expr:
-    raise NotImplementedError
-
-  transpose = staticmethod(_default_transpose)
-
-  @staticmethod
-  def upper_triangular(P: Expr) -> Expr:
-    raise NotImplementedError
-
-  def same_structure(self, new: Expr, old: Expr) -> bool:
-    raise NotImplementedError
-
-  def set_G_row_zero(self, row: int) -> None:
-    raise NotImplementedError
-
-  def P_diagonal(self) -> Expr:
-    raise NotImplementedError
-
-  def P_inf_norm(self) -> Expr:
-    raise NotImplementedError
-
-  def scale_P_scalar(self, s: Expr) -> Expr:
-    raise NotImplementedError
-
-  @property
-  def has_runtime_masks(self) -> bool:
-    return any(m is not None for m in (self.h_l_mask, self.h_u_mask, self.x_l_mask, self.x_u_mask))
-
-  def resize(self, n: int, p: int, m: int) -> None:
-    self.n, self.p, self.m = n, p, m
-    self.P_utri = self.zero_matrix(n, n)
-    self.AT = self.zero_matrix(n, p)
-    self.GT = self.zero_matrix(n, m)
-    self.c = zeros(n)
-    self.b = zeros(p)
-    self.h_l = zeros(0)
-    self.h_u = zeros(0)
-    self.x_l = zeros(n)
-    self.x_u = zeros(n)
-    self.h_l_idx = np.zeros(0, dtype=np.int64)
-    self.h_u_idx = np.zeros(0, dtype=np.int64)
-    self.x_l_idx = np.zeros(n, dtype=np.int64)
-    self.x_u_idx = np.zeros(n, dtype=np.int64)
-    self.x_b_scaling = Expr.const(np.ones(n))
-    self.cost_boost = Expr.const(1.0)
-    self.bounds_crossed = const_bool(False)
-    self.bounds_nan = const_bool(False)
-
-  def variable_sizes(self) -> tuple[int, int, int, int, int, int]:
-    return self.n, self.p, self.n_h_l, self.n_h_u, self.n_x_l, self.n_x_u
-
-  def set_h_l(self, h_l: Expr | None, h_l_idx: np.ndarray, mask: Expr | None = None) -> None:
-    self.h_l_idx = np.unique(np.asarray(h_l_idx if h_l is not None else (), dtype=np.int64))
-    self.n_h_l = len(self.h_l_idx)
-    self.h_l = gather(h_l, index(self.h_l_idx)) if h_l is not None and self.n_h_l > 0 else zeros(0)
-    self.h_l_mask = mask
-
-  def set_h_u(self, h_u: Expr | None, h_u_idx: np.ndarray, mask: Expr | None = None) -> None:
-    self.h_u_idx = np.unique(np.asarray(h_u_idx if h_u is not None else (), dtype=np.int64))
-    self.n_h_u = len(self.h_u_idx)
-    self.h_u = gather(h_u, index(self.h_u_idx)) if h_u is not None and self.n_h_u > 0 else zeros(0)
-    self.h_u_mask = mask
-
-  def disable_inf_constraints(self) -> None:
-    disabled = np.setdiff1d(np.arange(self.m), np.union1d(self.h_l_idx, self.h_u_idx))
-    for i in disabled:
-      self.set_G_row_zero(int(i))
-    if len(disabled) > 0:
-      self.h_l, self.h_l_idx, self.h_l_mask = _with_rows(self.h_l, self.h_l_idx, self.h_l_mask, disabled, -1.0)
-      self.h_u, self.h_u_idx, self.h_u_mask = _with_rows(self.h_u, self.h_u_idx, self.h_u_mask, disabled, 1.0)
-      self.n_h_l, self.n_h_u = len(self.h_l_idx), len(self.h_u_idx)
-
-  def set_x_l(self, x_l: Expr | None, x_l_idx: np.ndarray, mask: Expr | None = None) -> None:
-    self.n_x_l = 0
-    if x_l is not None:
-      self.n_x_l = len(x_l_idx)
-      self.x_l_idx = np.asarray(x_l_idx, dtype=np.int64)
-    self.x_l = gather(x_l, index(self.x_l_idx)) if x_l is not None and self.n_x_l > 0 else zeros(self.n_x_l)
-    self.x_l_mask = mask
-
-  def set_x_u(self, x_u: Expr | None, x_u_idx: np.ndarray, mask: Expr | None = None) -> None:
-    self.n_x_u = 0
-    if x_u is not None:
-      self.n_x_u = len(x_u_idx)
-      self.x_u_idx = np.asarray(x_u_idx, dtype=np.int64)
-    self.x_u = gather(x_u, index(self.x_u_idx)) if x_u is not None and self.n_x_u > 0 else zeros(self.n_x_u)
-    self.x_u_mask = mask
-
-
-def _with_rows(h: Expr, h_idx: np.ndarray, mask: Expr | None, rows: np.ndarray, value: float) -> tuple[Expr, np.ndarray, Expr | None]:
-  idx = np.union1d(h_idx, rows)
-  added = Expr.const(np.full(len(idx), value))
-  h_new = index_set(added, index(np.searchsorted(idx, h_idx)), h) if len(h_idx) > 0 else added
-  if mask is None:
-    return h_new, idx, None
-  m_added = Expr.const(np.ones(len(idx)))
-  m_new = index_set(m_added, index(np.searchsorted(idx, h_idx)), mask) if len(h_idx) > 0 else m_added
-  return h_new, idx, m_new
-
-
-class DenseQPProblem(QPProblem):
-  """Dense ``QPProblem`` storing full arrays."""
-
-  @staticmethod
-  def zero_matrix(rows: int, cols: int) -> Expr:
-    return Expr.const(np.zeros((rows, cols)))
-
-  @staticmethod
-  def upper_triangular(P: Expr) -> Expr:
-    return upper_triangular_dense(P)
-
-  def same_structure(self, new: Expr, old: Expr) -> bool:
-    return True
-
-  def set_G_row_zero(self, row: int) -> None:
-    keep = np.ones(self.m)
-    keep[row] = 0.0
-    self.GT = self.GT * row_vec(Expr.const(keep))
-
-  def P_diagonal(self) -> Expr:
-    return diag(self.P_utri)
-
-  def P_inf_norm(self) -> Expr:
-    return Expr.const(0.0) if self.P_utri.size == 0 else self.P_utri.abs().max()
-
-  def scale_P_scalar(self, s: Expr) -> Expr:
-    return self.P_utri * s
-
-
-class SparseQPProblem(QPProblem):
-  """Sparse ``QPProblem`` storing entries on fixed sparsity patterns."""
-
-  stores_pattern = True
-
-  @staticmethod
-  def zero_matrix(rows: int, cols: int) -> Expr:
-    return empty_sparse(rows, cols)
-
-  @staticmethod
-  def upper_triangular(P: Expr) -> Expr:
-    return upper_triangular_sparse(P)
-
-  def same_structure(self, new: Expr, old: Expr) -> bool:
-    return new.type.pattern == old.type.pattern
-
-  def set_G_row_zero(self, row: int) -> None:
-    in_row = np.flatnonzero(np.asarray(pattern_of(self.GT).cols) == row)
-    if len(in_row) > 0:
-      self.GT = pack(index_set(self.GT.values(), index(in_row), zeros(len(in_row))), pattern_of(self.GT))
-
-  def P_diagonal(self) -> Expr:
-    rows, cols = rows_cols(self.P_utri)
-    on_diagonal = np.flatnonzero(rows == cols)
-    if len(on_diagonal) == 0:
-      return zeros(self.n)
-    return index_set(zeros(self.n), index(cols[on_diagonal]), gather(self.P_utri.values(), index(on_diagonal)))
-
-  def P_inf_norm(self) -> Expr:
-    vals = self.P_utri.values()
-    return Expr.const(0.0) if vals.size == 0 else vals.abs().max()
-
-  def scale_P_scalar(self, s: Expr) -> Expr:
-    if pattern_of(self.P_utri).nnz == 0:
-      return self.P_utri
-    return pack(self.P_utri.values() * s, pattern_of(self.P_utri))
-
-
-class MultistageQPProblem(SparseQPProblem):
-  """Sparse ``QPProblem`` whose matrix transpose runs stage by stage."""
-
-  transpose = staticmethod(transpose_by_stages)
-
-
-@dataclass
-class SolverVars:
-  """PIQP's ``SolverBase`` work vectors."""
-
-  res_nr: BasicVariables = field(default_factory=BasicVariables)
-  res: Variables = field(default_factory=Variables)
-  step: Variables = field(default_factory=Variables)
-  prox_vars: BasicVariables = field(default_factory=BasicVariables)
-  delta_vars: BasicVariables = field(default_factory=BasicVariables)
-
-  cert_work_n_1: Expr = unset()
-  cert_work_n_2: Expr = unset()
-  cert_work_p: Expr = unset()
-  cert_work_m_1: Expr = unset()
-  cert_work_m_2: Expr = unset()
-
-  cert_c_x: Expr = unset()
-  cert_dual_lin: Expr = unset()
-  prox_c_x: Expr = unset()
-  prox_dual_lin: Expr = unset()
-  delta_c_x: Expr = unset()
-  delta_dual_lin: Expr = unset()
-
-  enable_iterative_refinement: Expr = unset()
-
-  def resize(self, data: QPProblem) -> None:
-    for variables in (self.res_nr, self.res, self.step, self.prox_vars, self.delta_vars):
-      variables.resize(*data.variable_sizes())
-    self.cert_work_n_1 = zeros(data.n)
-    self.cert_work_n_2 = zeros(data.n)
-    self.cert_work_p = zeros(data.p)
-    self.cert_work_m_1 = zeros(data.m)
-    self.cert_work_m_2 = zeros(data.m)
-    self.cert_c_x = Expr.const(0.0)
-    self.cert_dual_lin = Expr.const(0.0)
-    self.prox_c_x = Expr.const(0.0)
-    self.prox_dual_lin = Expr.const(0.0)
-    self.delta_c_x = Expr.const(0.0)
-    self.delta_dual_lin = Expr.const(0.0)
+from ..kkt.dense import DenseKKT
+from ..kkt.sparse import SparseKKT, empty_sparse, pattern_of
 
 
 @dataclass(frozen=True)
 class QPBackend:
-  """Bundle of problem, equilibration, and KKT classes for one ``qp_ipm`` linear-solver backend."""
+  """Compile-time linear-solver choice for ``qp_ipm``."""
 
   name: str
-  problem: type[QPProblem]
-  preconditioner: type
-  kkt: type[KKT]
+  is_sparse: bool
+  kkt_cls: Callable[[KKTMatrices], KKT]
+  use_stage_loops: bool = False
+
+  def zero_matrix(self, rows: int, cols: int) -> Expr:
+    return empty_sparse(rows, cols) if self.is_sparse else zeros((rows, cols))
+
+  def transpose(self, M: Expr) -> Expr:
+    return transpose_by_stages(M) if self.use_stage_loops else M.T
+
+  def same_structure(self, new: Expr, old: Expr) -> bool:
+    return (not self.is_sparse) or new.type.pattern == old.type.pattern
+
+
+DENSE = QPBackend("dense", False, DenseKKT)
+SPARSE = QPBackend("sparse", True, SparseKKT)
+MULTISTAGE_DENSE_BLOCKS = QPBackend("multistage_dense_blocks", True, MultistageKKT, use_stage_loops=True)
+MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA = QPBackend("multistage_dense_blocks_sparse_data", True, SparseDataMultistageKKT, use_stage_loops=True)
+
+
+@dataclass(frozen=True, eq=False)
+class QPForm:
+  """Static compile-time structure of one QP: dimensions, active bound indices, mask flags, and KKT analyzer."""
+
+  n: int
+  p: int
+  m: int
+  backend: QPBackend
+  kkt: KKT
+
+  h_l_finite: np.ndarray
+  h_u_finite: np.ndarray
+  x_l_finite: np.ndarray
+  x_u_finite: np.ndarray
+
+  disabled_h: np.ndarray
+  h_l_idx: np.ndarray
+  h_u_idx: np.ndarray
+  x_l_idx: np.ndarray
+  x_u_idx: np.ndarray
+
+  # Precomputed partitions of inequality indices for condensed KKT recovery.
+  h_both: np.ndarray
+  h_both_l: np.ndarray
+  h_both_u: np.ndarray
+  h_l_only: np.ndarray
+  h_l_only_pos: np.ndarray
+  h_u_only: np.ndarray
+  h_u_only_pos: np.ndarray
+
+  has_h_l_mask: bool
+  has_h_u_mask: bool
+  has_x_l_mask: bool
+  has_x_u_mask: bool
+
+  @property
+  def n_h_l(self) -> int:
+    return int(self.h_l_idx.size)
+
+  @property
+  def n_h_u(self) -> int:
+    return int(self.h_u_idx.size)
+
+  @property
+  def n_x_l(self) -> int:
+    return int(self.x_l_idx.size)
+
+  @property
+  def n_x_u(self) -> int:
+    return int(self.x_u_idx.size)
+
+  @property
+  def has_runtime_masks(self) -> bool:
+    return self.has_h_l_mask or self.has_h_u_mask or self.has_x_l_mask or self.has_x_u_mask
+
+  def variable_sizes(self) -> tuple[int, int, int, int, int, int]:
+    return self.n, self.p, self.n_h_l, self.n_h_u, self.n_x_l, self.n_x_u
+
+  def zero_disabled_G_rows(self, GT: Expr) -> Expr:
+    if self.disabled_h.size == 0 or self.m == 0:
+      return GT
+    if not self.backend.is_sparse:
+      keep = np.ones(self.m, dtype=np.float64)
+      keep[self.disabled_h] = 0.0
+      return GT * Expr.const(keep)[None, :]
+    pat = pattern_of(GT)
+    cols = np.asarray(pat.cols, dtype=np.int64)
+    in_disabled = np.flatnonzero(np.isin(cols, self.disabled_h))
+    if in_disabled.size == 0:
+      return GT
+    return pack(index_set(GT.values(), index(in_disabled), zeros(int(in_disabled.size))), pat)
+
+  def P_inf_norm(self, P_utri: Expr) -> Expr:
+    return norm_inf(P_utri.values()) if self.backend.is_sparse else norm_inf(P_utri)
+
+  @classmethod
+  def build(
+    cls,
+    *,
+    n: int,
+    p: int,
+    m: int,
+    mats: KKTMatrices,
+    backend: QPBackend,
+    h_l_finite: np.ndarray,
+    h_u_finite: np.ndarray,
+    x_l_finite: np.ndarray,
+    x_u_finite: np.ndarray,
+    has_h_l_mask: bool,
+    has_h_u_mask: bool,
+    has_x_l_mask: bool,
+    has_x_u_mask: bool,
+  ) -> QPForm:
+    disabled_h = np.setdiff1d(np.arange(m, dtype=np.int64), np.union1d(h_l_finite, h_u_finite))
+    h_l_idx = np.union1d(h_l_finite, disabled_h) if disabled_h.size > 0 else h_l_finite
+    h_u_idx = np.union1d(h_u_finite, disabled_h) if disabled_h.size > 0 else h_u_finite
+
+    h_both = np.intersect1d(h_l_idx, h_u_idx)
+    h_l_only = np.setdiff1d(h_l_idx, h_u_idx)
+    h_u_only = np.setdiff1d(h_u_idx, h_l_idx)
+    kkt = backend.kkt_cls(mats)
+    return cls(
+      n=n,
+      p=p,
+      m=m,
+      backend=backend,
+      kkt=kkt,
+      h_l_finite=h_l_finite,
+      h_u_finite=h_u_finite,
+      x_l_finite=x_l_finite,
+      x_u_finite=x_u_finite,
+      disabled_h=disabled_h,
+      h_l_idx=h_l_idx,
+      h_u_idx=h_u_idx,
+      x_l_idx=x_l_finite,
+      x_u_idx=x_u_finite,
+      h_both=h_both,
+      h_both_l=np.searchsorted(h_l_idx, h_both),
+      h_both_u=np.searchsorted(h_u_idx, h_both),
+      h_l_only=h_l_only,
+      h_l_only_pos=np.searchsorted(h_l_idx, h_l_only),
+      h_u_only=h_u_only,
+      h_u_only_pos=np.searchsorted(h_u_idx, h_u_only),
+      has_h_l_mask=has_h_l_mask,
+      has_h_u_mask=has_h_u_mask,
+      has_x_l_mask=has_x_l_mask,
+      has_x_u_mask=has_x_u_mask,
+    )
+
+
+def pack_bound_side(
+  bound: Expr | None,
+  raw_idx: np.ndarray,
+  disabled: np.ndarray,
+  disabled_fill: float,
+  mask: Expr | None,
+) -> tuple[Expr, Expr]:
+  """Compact one inequality bound side onto ``union(raw_idx, disabled)`` and pad its optional runtime mask."""
+  idx = np.unique(np.asarray(raw_idx if bound is not None else (), dtype=np.int64))
+  vals = bound[idx] if bound is not None and idx.size > 0 else zeros(0)
+  if disabled.size > 0:
+    full_idx = np.union1d(idx, disabled)
+    added = Expr.const(np.full(full_idx.size, disabled_fill))
+    vals = index_set(added, index(np.searchsorted(full_idx, idx)), vals) if idx.size > 0 else added
+    if mask is not None:
+      m_added = Expr.const(np.ones(full_idx.size))
+      mask = index_set(m_added, index(np.searchsorted(full_idx, idx)), mask) if idx.size > 0 else m_added
+  return vals, (zeros(0) if mask is None else mask)
+
+
+def pack_box_side(bound: Expr | None, idx: np.ndarray, mask: Expr | None) -> tuple[Expr, Expr]:
+  """Compact one variable bound side onto ``idx`` and return ``(vals, mask_or_empty)``."""
+  vals = bound[idx] if bound is not None and idx.size > 0 else zeros(0)
+  return vals, (zeros(0) if mask is None else mask)
 
 
 def check_input_data(

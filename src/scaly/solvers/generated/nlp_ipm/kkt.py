@@ -2,24 +2,43 @@
 
 from __future__ import annotations
 
-import copy
-from types import SimpleNamespace
-from typing import Protocol
+from typing import Any, NamedTuple, Protocol
 
 import numpy as np
 
 from .... import linalg
-from ....ir.expr import Expr, concat, diag, equal, gather, index_add, pack, to_dense, values as stored_values, where
+from ....ir.expr import Expr, all_finite, concat, diag, equal, gather, index_add, pack, to_dense, values as stored_values, where, zeros
 from ....ir.types import CanonicalPattern, SparsityPattern, TensorType
-from ..common import F64, all_finite, const_int, with_values, zeros
-from ..kkt import KKTUpdateOptions, LinsolFlag, combine_rhs, d_true_and_eff, refine_solve, split_lam
-from ..kkt.block import MultistageKKT, SparseDataMultistageKKT
+from ..common import F64, const_int
+from ..kkt import KKTMatrices, KKTPrepared, LinsolFlag, combine_rhs, d_true_and_eff, refine_solve, split_lam
+from ..kkt.block import BlockFactors, MultistageKKT, SparseDataMultistageKKT
 from ..kkt.sparse import empty_sparse
 from .types import NLPSettings
 
 
+class DenseAugFactors(NamedTuple):
+  """Cholesky factor and effective constraint regularization for ``DenseAugmentedKKT``."""
+
+  L: Expr
+  D_eff: Expr
+
+
+class SparseAugFactors(NamedTuple):
+  """Sparse LDL^T factors for ``SparseAugmentedKKT``."""
+
+  Lt: Expr
+  d: Expr
+
+
+class BlockAugFactors(NamedTuple):
+  """Prepared stage blocks and Cholesky factors for ``BlockAugmentedKKT``."""
+
+  prepared: KKTPrepared
+  factors: BlockFactors
+
+
 class AugmentedKKT(Protocol):
-  """Common interface for every ``nlp_ipm`` linear solver (dense, sparse, block, Riccati)."""
+  """Common functional interface for every ``nlp_ipm`` linear solver (dense, sparse, block, Riccati)."""
 
   def factor(
     self,
@@ -28,8 +47,8 @@ class AugmentedKKT(Protocol):
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-  ) -> tuple[Expr, dict[str, Expr]]:
-    """Factor the augmented matrix; return ``(LinsolFlag, factor_state)``."""
+  ) -> tuple[Expr, Any]:
+    """Factor the augmented matrix; return ``(LinsolFlag, factor_state)`` where ``factor_state`` is a Scaly tree."""
     ...
 
   def solve(
@@ -39,50 +58,13 @@ class AugmentedKKT(Protocol):
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-    factor_state: dict[str, Expr],
+    factor_state: Any,
     r_x: Expr,
     r_e: Expr,
     r_i: Expr,
   ) -> tuple[Expr, Expr, Expr, Expr]:
     """Solve ``[H+Dx, Ae^T, Ai^T; Ae, -De, 0; Ai, 0, -Di] [dx; dlam_e; dlam_i] = -[r_x; r_e; r_i]``."""
     ...
-
-
-_d_true_and_eff = d_true_and_eff
-_combine_rhs = combine_rhs
-_split_lam = split_lam
-
-
-def _refine_solve(
-  *,
-  n: int,
-  m_a: int,
-  r_x: Expr,
-  r_z: Expr,
-  D_x: Expr,
-  D_true: Expr,
-  has_zero_de: Expr,
-  mv_fn,
-  backsolve_fn,
-  fixed_params: dict[str, Expr],
-  settings: NLPSettings,
-  name: str,
-) -> tuple[Expr, Expr, Expr]:
-  return refine_solve(
-    n=n,
-    m_a=m_a,
-    r_x=r_x,
-    r_z=r_z,
-    D_x=D_x,
-    D_true=D_true,
-    has_zero_de=has_zero_de,
-    mv_fn=mv_fn,
-    backsolve_fn=backsolve_fn,
-    fixed_params=fixed_params,
-    max_iter=settings.it_ref_max_iter,
-    tol_rel=settings.it_ref_tol,
-    name=name,
-  )
 
 
 def _sym_dense_from_utri(H_utri: Expr) -> Expr:
@@ -106,16 +88,16 @@ class DenseAugmentedKKT:
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-  ) -> tuple[Expr, dict[str, Expr]]:
+  ) -> tuple[Expr, DenseAugFactors]:
     H_full = _sym_dense_from_utri(H_utri)
-    _, D_eff, _ = _d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
+    _, D_eff, _ = d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
     Psi = H_full + diag(D_x)
     if self.m_a > 0:
       A_d = to_dense(A_all)
       Psi = Psi + A_d.T @ (A_d / D_eff[:, None])
     L, status = self._fac.factor(Psi)
     flag = where(equal(status, const_int(0)), const_int(LinsolFlag.SUCCESS), const_int(LinsolFlag.INDEFINITE))
-    return flag, {"L": L, "D_eff": D_eff}
+    return flag, DenseAugFactors(L, D_eff)
 
   def solve(
     self,
@@ -124,32 +106,32 @@ class DenseAugmentedKKT:
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-    factor_state: dict[str, Expr],
+    factor_state: DenseAugFactors,
     r_x: Expr,
     r_e: Expr,
     r_i: Expr,
   ) -> tuple[Expr, Expr, Expr, Expr]:
     H_full = _sym_dense_from_utri(H_utri)
-    D_true, D_eff, has_zero_de = _d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
-    r_z = _combine_rhs(r_e, r_i)
+    D_true, _, has_zero_de = d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
+    r_z = combine_rhs(r_e, r_i)
     if self.m_a == 0:
-      dx = self._fac.solve(factor_state["L"], -r_x)
+      dx = self._fac.solve(factor_state.L, -r_x)
       flag = where(all_finite(dx), const_int(LinsolFlag.SUCCESS), const_int(LinsolFlag.NAN))
       return flag, dx, zeros(0), zeros(0)
 
     A_d = to_dense(A_all)
-    fixed = {"H": H_full, "A": A_d, "L": factor_state["L"], "D_eff": factor_state["D_eff"]}
+    L_fac, D_eff_fac = factor_state.L, factor_state.D_eff
 
-    def mv(x: Expr, lam: Expr, p: dict[str, Expr]) -> tuple[Expr, Expr]:
-      return p["H"] @ x + p["D_x"] * x + p["A"].T @ lam, p["A"] @ x - p["D_true"] * lam
+    def mv(x: Expr, lam: Expr) -> tuple[Expr, Expr]:
+      return H_full @ x + D_x * x + A_d.T @ lam, A_d @ x - D_true * lam
 
-    def backsolve(res_x: Expr, res_z: Expr, p: dict[str, Expr]) -> tuple[Expr, Expr]:
-      rhs = res_x + p["A"].T @ (res_z / p["D_eff"])
-      dx = self._fac.solve(p["L"], rhs)
-      dlam = (p["A"] @ dx - res_z) / p["D_eff"]
+    def backsolve(res_x: Expr, res_z: Expr) -> tuple[Expr, Expr]:
+      rhs = res_x + A_d.T @ (res_z / D_eff_fac)
+      dx = self._fac.solve(L_fac, rhs)
+      dlam = (A_d @ dx - res_z) / D_eff_fac
       return dx, dlam
 
-    flag, dx, dlam = _refine_solve(
+    flag, dx, dlam = refine_solve(
       n=self.n,
       m_a=self.m_a,
       r_x=r_x,
@@ -159,11 +141,11 @@ class DenseAugmentedKKT:
       has_zero_de=has_zero_de,
       mv_fn=mv,
       backsolve_fn=backsolve,
-      fixed_params=fixed,
-      settings=self.settings,
+      max_iter=self.settings.it_ref_max_iter,
+      tol_rel=self.settings.it_ref_tol,
       name="nlp_dense_kkt",
     )
-    dlam_e, dlam_i = _split_lam(dlam, self.m_e, self.m_i)
+    dlam_e, dlam_i = split_lam(dlam, self.m_e, self.m_i)
     return flag, dx, dlam_e, dlam_i
 
 
@@ -191,7 +173,6 @@ def _build_sqd_pattern(
   a_slots = np.array([slot[(int(c), n + int(r))] for r, c in zip(a_r, a_c, strict=True)], dtype=np.int64)
   de_slots = np.array([slot[(n + i, n + i)] for i in range(m_a)], dtype=np.int64)
 
-  # Strict upper triangle of H for sparse symmetric matrix-vector product H @ x = H_utri @ x + H_strict_utri.T @ x.
   strict = np.flatnonzero(h_r < h_c)
   h_strict_pat, h_strict_perm = SparsityPattern((n, n), tuple(h_r[strict].tolist()), tuple(h_c[strict].tolist())).canonicalize()
   h_strict_gather = strict[np.asarray(h_strict_perm, dtype=np.int64)]
@@ -249,8 +230,8 @@ class SparseAugmentedKKT:
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-  ) -> tuple[Expr, dict[str, Expr]]:
-    _, D_eff, _ = _d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
+  ) -> tuple[Expr, SparseAugFactors]:
+    _, D_eff, _ = d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
     K = self._assemble_K(H_utri, A_all, D_x, D_eff)
     Lt, d, status = self._fac.factor(K)
     fin = all_finite(d)
@@ -267,7 +248,7 @@ class SparseAugmentedKKT:
         where(n_pos < const_int(self.n), const_int(LinsolFlag.INDEFINITE), const_int(LinsolFlag.NOFULL_RANK)),
       ),
     )
-    return flag, {"Lt": Lt, "d": d}
+    return flag, SparseAugFactors(Lt, d)
 
   def solve(
     self,
@@ -276,34 +257,34 @@ class SparseAugmentedKKT:
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-    factor_state: dict[str, Expr],
+    factor_state: SparseAugFactors,
     r_x: Expr,
     r_e: Expr,
     r_i: Expr,
   ) -> tuple[Expr, Expr, Expr, Expr]:
-    D_true, _, has_zero_de = _d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
-    r_z = _combine_rhs(r_e, r_i)
+    D_true, _, has_zero_de = d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
+    r_z = combine_rhs(r_e, r_i)
     if self.m_a == 0:
-      dx = self._fac.solve(factor_state["Lt"], factor_state["d"], -r_x)
+      dx = self._fac.solve(factor_state.Lt, factor_state.d, -r_x)
       flag = where(all_finite(dx), const_int(LinsolFlag.SUCCESS), const_int(LinsolFlag.NAN))
       return flag, dx, zeros(0), zeros(0)
 
-    fixed = {"H_utri": H_utri, "A_all": A_all, "Lt": factor_state["Lt"], "d": factor_state["d"]}
+    Lt, d = factor_state.Lt, factor_state.d
 
-    def mv(x: Expr, lam: Expr, p: dict[str, Expr]) -> tuple[Expr, Expr]:
-      hx = self._h_sym_mul(p["H_utri"], x) + p["D_x"] * x
-      if self.m_a > 0 and p["A_all"].type.pattern is not None and p["A_all"].type.pattern.nnz > 0:
-        hx = hx + p["A_all"].T @ lam
-        ax = p["A_all"] @ x - p["D_true"] * lam
+    def mv(x: Expr, lam: Expr) -> tuple[Expr, Expr]:
+      hx = self._h_sym_mul(H_utri, x) + D_x * x
+      if self.m_a > 0 and A_all.type.pattern is not None and A_all.type.pattern.nnz > 0:
+        hx = hx + A_all.T @ lam
+        ax = A_all @ x - D_true * lam
       else:
-        ax = -p["D_true"] * lam
+        ax = -D_true * lam
       return hx, ax
 
-    def backsolve(res_x: Expr, res_z: Expr, p: dict[str, Expr]) -> tuple[Expr, Expr]:
-      sol = self._fac.solve(p["Lt"], p["d"], concat([res_x, res_z]))
+    def backsolve(res_x: Expr, res_z: Expr) -> tuple[Expr, Expr]:
+      sol = self._fac.solve(Lt, d, concat([res_x, res_z]))
       return sol[: self.n], sol[self.n :]
 
-    flag, dx, dlam = _refine_solve(
+    flag, dx, dlam = refine_solve(
       n=self.n,
       m_a=self.m_a,
       r_x=r_x,
@@ -313,11 +294,11 @@ class SparseAugmentedKKT:
       has_zero_de=has_zero_de,
       mv_fn=mv,
       backsolve_fn=backsolve,
-      fixed_params=fixed,
-      settings=self.settings,
+      max_iter=self.settings.it_ref_max_iter,
+      tol_rel=self.settings.it_ref_tol,
       name="nlp_sparse_kkt",
     )
-    dlam_e, dlam_i = _split_lam(dlam, self.m_e, self.m_i)
+    dlam_e, dlam_i = split_lam(dlam, self.m_e, self.m_i)
     return flag, dx, dlam_e, dlam_i
 
 
@@ -348,16 +329,16 @@ class BlockAugmentedKKT:
 
     H_tmpl = pack(zeros(hess_pat.nnz), hess_pat) if hess_pat.nnz > 0 else empty_sparse(n, n)
     GT_tmpl = pack(zeros(self._gt_pat.nnz), self._gt_pat) if self._gt_pat.nnz > 0 else empty_sparse(n, self.m_a)
-    tmpl = SimpleNamespace(n=n, p=0, m=self.m_a, P_utri=H_tmpl, AT=empty_sparse(n, 0), GT=GT_tmpl)
+    tmpl = KKTMatrices(H_tmpl, empty_sparse(n, 0), GT_tmpl)
     kkt_cls = SparseDataMultistageKKT if sparse_data else MultistageKKT
-    self._kkt: MultistageKKT = kkt_cls(tmpl)  # type: ignore[arg-type]
+    self._kkt: MultistageKKT = kkt_cls(tmpl)
 
-  def _make_data(self, H_utri: Expr, A_all: Expr) -> SimpleNamespace:
+  def _make_mats(self, H_utri: Expr, A_all: Expr) -> KKTMatrices:
     if self._gt_pat.nnz == 0:
       GT = empty_sparse(self.n, self.m_a)
     else:
       GT = pack(gather(stored_values(A_all), Expr.const(self._gt_perm)), self._gt_pat)
-    return SimpleNamespace(n=self.n, p=0, m=self.m_a, P_utri=H_utri, AT=empty_sparse(self.n, 0), GT=GT)
+    return KKTMatrices(H_utri, empty_sparse(self.n, 0), GT)
 
   def factor(
     self,
@@ -366,15 +347,13 @@ class BlockAugmentedKKT:
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-  ) -> tuple[Expr, dict[str, Expr]]:
-    _, D_eff, _ = _d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
-    data = self._make_data(H_utri, A_all)
-    kkt = copy.copy(self._kkt)
-    kkt.update_data(data, KKTUpdateOptions.KKT_UPDATE_P | KKTUpdateOptions.KKT_UPDATE_G)  # type: ignore[arg-type]
-    ok = kkt.update_scalings_and_factor(data, Expr.const(1.0), D_x, D_eff)  # type: ignore[arg-type]
-    state = {f: getattr(kkt, f) for f in kkt.solve_fields}
-    flag = where(ok, const_int(LinsolFlag.SUCCESS), const_int(LinsolFlag.INDEFINITE))
-    return flag, state
+  ) -> tuple[Expr, BlockAugFactors]:
+    _, D_eff, _ = d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
+    mats = self._make_mats(H_utri, A_all)
+    prep = self._kkt.prepare(mats)
+    ok, fac = self._kkt.factor(mats, prep, Expr.const(1.0), D_x, D_eff)
+    flag = where(ok, Expr.const(LinsolFlag.SUCCESS), Expr.const(LinsolFlag.INDEFINITE))
+    return flag, BlockAugFactors(prep, fac)
 
   def solve(
     self,
@@ -383,31 +362,29 @@ class BlockAugmentedKKT:
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-    factor_state: dict[str, Expr],
+    factor_state: BlockAugFactors,
     r_x: Expr,
     r_e: Expr,
     r_i: Expr,
   ) -> tuple[Expr, Expr, Expr, Expr]:
-    D_true, _, has_zero_de = _d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
-    r_z = _combine_rhs(r_e, r_i)
-    meta = SimpleNamespace(n=self.n, p=0, m=self.m_a)
+    D_true, _, has_zero_de = d_true_and_eff(D_e, D_i, self.settings.cholesky_delta)
+    r_z = combine_rhs(r_e, r_i)
+    mats = self._make_mats(H_utri, A_all)
+    prep, fac = factor_state.prepared, factor_state.factors
     if self.m_a == 0:
-      kkt = with_values(self._kkt, **factor_state)
-      dx, _, _ = kkt.solve(meta, -r_x, zeros(0), zeros(0))  # type: ignore[arg-type]
-      flag = where(all_finite(dx), const_int(LinsolFlag.SUCCESS), const_int(LinsolFlag.NAN))
+      dx, _, _ = self._kkt.solve(mats, prep, fac, -r_x, zeros(0), zeros(0))
+      flag = where(all_finite(dx), Expr.const(LinsolFlag.SUCCESS), Expr.const(LinsolFlag.NAN))
       return flag, dx, zeros(0), zeros(0)
 
-    def mv(x: Expr, lam: Expr, p: dict[str, Expr]) -> tuple[Expr, Expr]:
-      kkt = with_values(self._kkt, **{f: p[f] for f in self._kkt.solve_fields})
-      Gx, GTlam = kkt.eval_G_xn_and_GT_xt(meta, 1.0, 1.0, x, lam)  # type: ignore[arg-type]
-      return kkt.eval_P_x(meta, 1.0, x) + p["D_x"] * x + GTlam, Gx - p["D_true"] * lam  # type: ignore[arg-type]
+    def mv(x: Expr, lam: Expr) -> tuple[Expr, Expr]:
+      Gx, GTlam = self._kkt.eval_G_xn_and_GT_xt(mats, prep, 1.0, 1.0, x, lam)
+      return self._kkt.eval_P_x(mats, prep, 1.0, x) + D_x * x + GTlam, Gx - D_true * lam
 
-    def backsolve(res_x: Expr, res_z: Expr, p: dict[str, Expr]) -> tuple[Expr, Expr]:
-      kkt = with_values(self._kkt, **{f: p[f] for f in self._kkt.solve_fields})
-      dx, _, dlam = kkt.solve(meta, res_x, zeros(0), res_z)  # type: ignore[arg-type]
+    def backsolve(res_x: Expr, res_z: Expr) -> tuple[Expr, Expr]:
+      dx, _, dlam = self._kkt.solve(mats, prep, fac, res_x, zeros(0), res_z)
       return dx, dlam
 
-    flag, dx, dlam = _refine_solve(
+    flag, dx, dlam = refine_solve(
       n=self.n,
       m_a=self.m_a,
       r_x=r_x,
@@ -417,17 +394,20 @@ class BlockAugmentedKKT:
       has_zero_de=has_zero_de,
       mv_fn=mv,
       backsolve_fn=backsolve,
-      fixed_params=factor_state,
-      settings=self.settings,
+      max_iter=self.settings.it_ref_max_iter,
+      tol_rel=self.settings.it_ref_tol,
       name="nlp_block_kkt",
     )
-    dlam_e, dlam_i = _split_lam(dlam, self.m_e, self.m_i)
+    dlam_e, dlam_i = split_lam(dlam, self.m_e, self.m_i)
     return flag, dx, dlam_e, dlam_i
 
 
 __all__ = [
   "AugmentedKKT",
+  "BlockAugFactors",
   "BlockAugmentedKKT",
+  "DenseAugFactors",
   "DenseAugmentedKKT",
+  "SparseAugFactors",
   "SparseAugmentedKKT",
 ]

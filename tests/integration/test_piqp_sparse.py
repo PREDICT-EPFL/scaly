@@ -137,8 +137,8 @@ def build_solver(
 def run(solver: Any, state: Any) -> Run:
   """``solve`` on ``state``, its status as PIQP's."""
   status, solution, info = solver.solve(state)
-  result = dict(zip(build.SOLUTION_FIELDS, map(np.asarray, utils._flatten(solution)), strict=True))
-  stats = dict(zip(build.INFO_FIELDS, map(np.asarray, utils._flatten(info)), strict=True))
+  result = dict(zip(build.SOLUTION_FIELDS, map(np.asarray, solution), strict=True))
+  stats = dict(zip(build.INFO_FIELDS, map(np.asarray, info), strict=True))
   return Run(build.FROM_SCALY_STATUS.get(sc.ScalySolveStatus(int(status))), result, stats, solver, state)
 
 
@@ -229,13 +229,12 @@ def check_functions(problem: Mapping[str, Any], expected: str, backend: Any, pre
   status, _, info = solver.solve(state)
   assert status.dtype == np.int32
   assert int(status) == sc.ScalySolveStatus[expected]
-  counters = dict(zip(build.INFO_FIELDS, utils._flatten(info), strict=True))
+  counters = dict(zip(build.INFO_FIELDS, info, strict=True))
   assert {name for name, value in counters.items() if np.asarray(value).dtype == np.int32} == _INTEGER_INFO
   error, updated = solver.update(state, solver.values(solver.update_inputs, **problem))
   assert int(error) == sc.ScalySolveStatus.OK
   dense = lambda leaf: leaf.toarray() if sparse.issparse(leaf) else np.asarray(leaf)  # noqa: E731
-  for ours, theirs in zip(utils._flatten(updated), utils._flatten(state), strict=True):
-    np.testing.assert_allclose(dense(ours), dense(theirs), rtol=1e-14)
+  sc.tree_map(lambda ours, theirs: np.testing.assert_allclose(dense(ours), dense(theirs), rtol=1e-14), updated, state)
 
 
 @pytest.mark.parametrize(
@@ -269,21 +268,12 @@ def _ruiz(problem, max_iter=10, epsilon=1e-3):
 
 
 def setup_scaling(problem: Mapping[str, Any], settings: Any, backend: Any) -> list[np.ndarray]:
-  """The scaling ``setup`` computes, ``(c, delta_x, delta_y, delta_z, delta_b)``, from a Function that runs only ``setup``."""
+  """The scaling ``setup`` computes, ``(c, delta_x, delta_y, delta_z, delta_b)``."""
   solver = build_solver(problem, settings, backend)
-  raw = utils.Layout(solver.inputs, tuple(solver.types[key] for key in solver.inputs))
-  idx = {f"{key}_idx": np.flatnonzero(np.abs(problem[key]) < utils.INF) for key in BOUNDS if key in solver.inputs}
   n, p = problem["P"].shape[0], problem["A"].shape[0]
-
-  def scaling_body(tree):
-    kw: dict[str, Any] = {**raw.unpack(tree), **idx}
-    preconditioner = piqp_scaly.setup(**kw, settings=settings, backend=backend)[3]
-    delta = preconditioner.delta
-    return preconditioner.c, delta[:n], delta[n : n + p], delta[n + p :], preconditioner.delta_b
-
-  scaling = sc.Function.build(scaling_body, (raw.annotation(),), name=f"scaling_{backend.name}_{settings.preconditioner_iter}")
-
-  return [np.asarray(leaf) for leaf in scaling(solver.values(**problem))]
+  scaling = solver.setup(solver.values(**problem)).scaling
+  delta = np.asarray(scaling.delta)
+  return [np.asarray(scaling.c), delta[:n], delta[n : n + p], delta[n + p :], np.asarray(scaling.delta_b)]
 
 
 @pytest.mark.parametrize("max_iter", [5, 30])

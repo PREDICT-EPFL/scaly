@@ -13,6 +13,7 @@ import hashlib
 import string
 import struct
 import weakref
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -1453,6 +1454,65 @@ def reads_differently(cls: Any) -> str | None:
   return next((name for name in ("__iter__", "__getitem__", "__len__", "__eq__", "__hash__") if getattr(cls, name) is not getattr(tuple, name)), None)
 
 
+def _tree_map(fn: Callable[..., Any], trees: tuple[Any, ...]) -> Any:
+  first = trees[0]
+  if is_named_tuple(first):
+    cls = type(first)
+    if any(type(t) is not cls for t in trees[1:]):
+      got = ", ".join(type(t).__name__ for t in trees)
+      raise TypeError(f"tree_map expects matching named tuple classes, got ({got})")
+    if overridden := reads_differently(cls):
+      raise TypeError(f"{cls.__name__} overrides {overridden}; a named tuple given to tree_map keeps the tuple's own")
+    return cls(*(_tree_map(fn, items) for items in zip(*(tuple.__iter__(t) for t in trees), strict=True)))
+  if isinstance(first, tuple):
+    if any(not isinstance(t, tuple) or is_named_tuple(t) or len(t) != len(first) for t in trees[1:]):
+      raise TypeError("tree_map expects matching tuples of equal length")
+    return tuple(_tree_map(fn, items) for items in zip(*trees, strict=True))
+  if any(isinstance(t, tuple) for t in trees[1:]):
+    raise TypeError("tree_map expects matching tree structures")
+  return fn(*trees)
+
+
+@overload
+def tree_map[T: _SymNamedTuple](fn: Callable[[Expr], Expr], tree: T, /) -> T: ...
+@overload
+def tree_map[T: _SymNamedTuple](fn: Callable[[Expr, Expr], Expr], tree: T, other: T, /) -> T: ...
+@overload
+def tree_map[T: _SymNamedTuple](fn: Callable[..., Expr], tree: T, /, *rest: T) -> T: ...
+@overload
+def tree_map(fn: Callable[..., Any], tree: Any, /, *rest: Any) -> Any: ...
+def tree_map(fn: Callable[..., Any], tree: Any, /, *rest: Any) -> Any:
+  """Apply ``fn`` to every leaf of ``tree`` (and matching leaves of ``rest``), preserving ``NamedTuple`` and tuple structure."""
+  return _tree_map(fn, (tree, *rest))
+
+
+def _finite_leaves(item: Any, out: list[Expr]) -> None:
+  if isinstance(item, tuple):
+    for part in tuple.__iter__(item):
+      _finite_leaves(part, out)
+  elif isinstance(item, Expr):
+    leaf = values(item) if item.type.pattern is not None else item
+    if leaf.size > 0:
+      out.append(leaf)
+  else:
+    leaf = as_expr(item)
+    if leaf.size > 0:
+      out.append(leaf)
+
+
+def all_finite(*trees: Any) -> Expr:
+  """Return a scalar bool ``Expr`` that is true iff every stored entry of every given expression, tuple, or ``NamedTuple`` is finite."""
+  leaves: list[Expr] = []
+  for tree in trees:
+    _finite_leaves(tree, leaves)
+  if not leaves:
+    return Expr.const(True)
+  acc = all_(isfinite(leaves[0]))
+  for leaf in leaves[1:]:
+    acc = acc & all_(isfinite(leaf))
+  return acc
+
+
 def _where_tree(condition: Expr, x: Any, y: Any) -> Any:
   if is_named_tuple(x) or is_named_tuple(y):
     if type(x) is not type(y):
@@ -1985,6 +2045,42 @@ def diag(x: ExprLike, k: int = 0) -> Expr:
     i = np.arange(count, dtype=np.int64)
     return gather(x, (i + builtins.max(-k, 0)) * cols + i + builtins.max(k, 0))
   raise ValueError("diag requires a vector or a matrix")
+
+
+def _triangle(x: ExprLike, k: int, *, upper: bool) -> Expr:
+  x = as_expr(x)
+  if not isinstance(k, int | np.integer) or isinstance(k, bool):
+    raise TypeError("diagonal offset must be an integer")
+  k = int(k)
+  if len(x.shape) < 2:
+    raise ValueError(f"{'triu' if upper else 'tril'} requires an array of rank at least 2, got shape {x.shape}")
+  m, n = x.shape[-2], x.shape[-1]
+  if x.type.pattern is not None:
+    pat = x.type.pattern
+    rows = np.asarray(pat.rows, dtype=np.int64)
+    cols = np.asarray(pat.cols, dtype=np.int64)
+    keep = np.flatnonzero((cols - rows >= k) if upper else (cols - rows <= k)).astype(np.int64)
+    new_pat = CanonicalPattern(pat.shape, tuple(int(rows[i]) for i in keep), tuple(int(cols[i]) for i in keep))
+    if keep.size == pat.nnz:
+      return x
+    vals = gather(values(x), Expr.const(keep, dtype=dtypes.int64), axis=-1)
+    return pack(vals, new_pat, shape=x.shape)
+  if m == 0 or n == 0:
+    return x
+  r = Expr.const(np.arange(m, dtype=np.int64).reshape((m, 1)), dtype=dtypes.int64)
+  c = Expr.const(np.arange(n, dtype=np.int64).reshape((1, n)), dtype=dtypes.int64)
+  mask = (c - r >= k) if upper else (c - r <= k)
+  return where(mask, x, Expr.const(0, dtype=x.type.dtype, lowering=x.lowering))
+
+
+def triu(x: ExprLike, k: int = 0) -> Expr:
+  """Upper triangle of a matrix (or batch of matrices), zeroing entries below diagonal ``k``. Preserves sparsity."""
+  return _triangle(x, k, upper=True)
+
+
+def tril(x: ExprLike, k: int = 0) -> Expr:
+  """Lower triangle of a matrix (or batch of matrices), zeroing entries above diagonal ``k``. Preserves sparsity."""
+  return _triangle(x, k, upper=False)
 
 
 def dot(x: ExprLike, y: ExprLike) -> Expr:

@@ -9,19 +9,24 @@ penalized local equalities/inequalities, and iterative refinement to machine pre
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from .... import linalg
-from ....function.annotated import DenseTensor
-from ....function.model import Function
+from ....function.api import function
 from ....function.sugar import scan
-from ....ir.expr import Expr, concat, diag, equal, gather, index_set, pack, values as stored_values, where
-from ....ir.types import CanonicalPattern, SparsityPattern, TensorType
+from ....ir.expr import Expr, all_ as sc_all, concat, diag, equal, gather, index_set, pack, values as stored_values, where, zeros
+from ....ir.types import CanonicalPattern, SparsityPattern
 from ...stages import StageLayout
-from ..common import BOOL, F64, Outlined, all_true, const_bool, const_int, index, std_max, zeros
+from ..common import const_bool, const_int, index, std_max
 from . import LinsolFlag, combine_rhs, d_true_and_eff, refine_solve, split_lam
+
+
+class RiccatiFactors(NamedTuple):
+  """Stage data and backward Riccati Cholesky factors carried as one Scaly tree."""
+
+  vals: tuple[Expr, ...]
 
 
 @dataclass(frozen=True)
@@ -223,10 +228,6 @@ def _build_stage_extractors(
   return tuple(segments), term, offsets, h_strict_pat, h_strict_gather
 
 
-def _ann(shape: tuple[int, ...], dtype: Any = F64) -> Any:
-  return Annotated[DenseTensor, TensorType(shape, dtype)]
-
-
 class RiccatiAugmentedKKT:
   """Stagewise Riccati recursion over ``StageLayout`` with ``sc.scan`` and iterative refinement."""
 
@@ -254,26 +255,18 @@ class RiccatiAugmentedKKT:
       n=n, m_a=self.m_a, hess_pat=hess_pat, a_all_pat=a_all_pat, orig_to_all=orig_to_all, layout=layout
     )
 
+    self._stage_keys: tuple[str, ...] = ()
+    self._fac_out_keys: tuple[str, ...] = ()
+    self._state_keys: tuple[str, ...] = ()
     # Pre-build per-segment scan body Functions once so generated C is O(1) in horizon N!
-    self._fac_bodies: list[Function] = [self._build_seg_factor_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
-    self._bwd_bodies: list[Function] = [self._build_seg_bwd_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
-    self._fwd_bodies: list[Function] = [self._build_seg_fwd_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
-    self._outlined_factor: Outlined | None = None
-    self._outlined_sub: Outlined | None = None
+    self._fac_bodies = [self._build_seg_factor_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
+    self._bwd_bodies = [self._build_seg_bwd_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
+    self._fwd_bodies = [self._build_seg_fwd_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
 
-  def _build_seg_factor_fn(self, seg: _StageSegment, s_idx: int) -> Function:
-    nx, nu, nz, nxn, ml = seg.nx, seg.nu, seg.nz, seg.nx_next, seg.m_loc
-    in_specs = (
-      _ann((nxn, nxn)),  # P_next
-      _ann((), BOOL),  # ok
-      _ann((nz, nz)),  # H_k
-      _ann((nxn, nz)),  # A_eff_k
-      _ann((ml, nz)),  # C_k
-      _ann((nz,)),  # Dx_k
-      _ann((nxn,)),  # Dd_eff_k
-      _ann((ml,)),  # Dloc_eff_k
-    )
+  def _build_seg_factor_fn(self, seg: _StageSegment, s_idx: int) -> Any:
+    nx, nu, ml = seg.nx, seg.nu, seg.m_loc
 
+    @function(f"riccati_fac_seg{s_idx}", symbolic_only=True)
     def body(P_next: Expr, ok: Expr, H_k: Expr, A_eff: Expr, C_k: Expr, Dx_k: Expr, Dd_eff: Expr, Dloc_eff: Expr):
       Pt, Lw, V, ok_w = _woodbury_p(P_next, Dd_eff)
       M = H_k + diag(Dx_k) + A_eff.T @ (Pt @ A_eff)
@@ -290,29 +283,18 @@ class RiccatiAugmentedKKT:
         P_k = Q - K.T @ K
         P_k = Expr.const(0.5) * (P_k + P_k.T)
       else:
-        L_u = Expr.const(np.zeros((0, 0)))
-        K = Expr.const(np.zeros((0, nx)))
+        L_u = zeros((0, 0))
+        K = zeros((0, nx))
         ok_u = const_bool(True)
         P_k = Q
       return P_k, ok & ok_w & ok_u, P_next, Pt, Lw, V, L_u, K
 
-    return Function.build(body, in_specs, name=f"riccati_fac_seg{s_idx}")
+    return body
 
-  def _build_seg_bwd_fn(self, seg: _StageSegment, s_idx: int) -> Function:
-    nx, nu, nz, nxn = seg.nx, seg.nu, seg.nz, seg.nx_next
-    in_specs = (
-      _ann((nxn,)),  # p_next
-      _ann((nz,)),  # m_k
-      _ann((nxn,)),  # b_eff_k
-      _ann((nxn, nz)),  # A_eff_k
-      _ann((nxn, nxn)),  # Pt
-      _ann((nxn, nxn)),  # Lw
-      _ann((nxn, nxn)),  # V
-      _ann((nxn,)),  # Dd_eff
-      _ann((nu, nu)),  # L_u
-      _ann((nu, nx)),  # K
-    )
+  def _build_seg_bwd_fn(self, seg: _StageSegment, s_idx: int) -> Any:
+    nx, nu = seg.nx, seg.nu
 
+    @function(f"riccati_bwd_seg{s_idx}", symbolic_only=True)
     def body(p_next: Expr, m_k: Expr, b_eff: Expr, A_eff: Expr, Pt: Expr, Lw: Expr, V: Expr, Dd_eff: Expr, L_u: Expr, K: Expr):
       d = std_max(Expr.const(0.0), Dd_eff).sqrt()
       pt = p_next - V.T @ linalg.solve_triangular(Lw, d * p_next, lower=True)
@@ -325,24 +307,12 @@ class RiccatiAugmentedKKT:
         p_k = r[:nx]
       return p_k, p_next, k_vec
 
-    return Function.build(body, in_specs, name=f"riccati_bwd_seg{s_idx}")
+    return body
 
-  def _build_seg_fwd_fn(self, seg: _StageSegment, s_idx: int) -> Function:
-    nx, nu, nxn = seg.nx, seg.nu, seg.nx_next
-    nz = nx + nu
-    in_specs = (
-      _ann((nx,)),  # x_k
-      _ann((nxn,)),  # p_next
-      _ann((nu,)),  # k_vec
-      _ann((nxn,)),  # b_eff
-      _ann((nxn, nz)),  # A_eff
-      _ann((nxn, nxn)),  # P_next
-      _ann((nxn, nxn)),  # Lw
-      _ann((nxn,)),  # Dd_eff
-      _ann((nu, nu)),  # L_u
-      _ann((nu, nx)),  # K
-    )
+  def _build_seg_fwd_fn(self, seg: _StageSegment, s_idx: int) -> Any:
+    nu = seg.nu
 
+    @function(f"riccati_fwd_seg{s_idx}", symbolic_only=True)
     def body(x_k: Expr, p_next: Expr, k_vec: Expr, b_eff: Expr, A_eff: Expr, P_next: Expr, Lw: Expr, Dd_eff: Expr, L_u: Expr, K: Expr):
       if nu > 0:
         u_k = -linalg.solve_triangular(L_u.T, k_vec + K @ x_k, lower=False)
@@ -351,13 +321,12 @@ class RiccatiAugmentedKKT:
         z_k = x_k
       y_k = A_eff @ z_k + b_eff
       d = std_max(Expr.const(0.0), Dd_eff).sqrt()
-      # x_next = y_k - d * Lw^-T Lw^-1 (d * (p_next + P_next @ y_k))
       q_w = linalg.solve_triangular(Lw, d * (p_next + P_next @ y_k), lower=True)
       x_next = y_k - d * linalg.solve_triangular(Lw.T, q_w, lower=False)
       lam_d_tilde = -(p_next + P_next @ x_next)
       return x_next, z_k, lam_d_tilde
 
-    return Function.build(body, in_specs, name=f"riccati_fwd_seg{s_idx}")
+    return body
 
   def _extract_stage_data(self, H_utri: Expr, A_all: Expr, D_x: Expr, D_e: Expr, D_eff: Expr) -> dict[str, Expr]:
     h_vals = stored_values(H_utri) if H_utri.type.pattern is not None and H_utri.type.pattern.nnz > 0 else zeros(0)
@@ -371,7 +340,7 @@ class RiccatiAugmentedKKT:
       B_raw = _scatter_batched(a_vals, seg.b_src, seg.b_dst, (L, nxn, nz))
       E_raw = _scatter_batched(a_vals, seg.e_src, seg.e_dst, (L, nxn))
       e_nz = E_raw.abs() > Expr.const(1e-30)
-      e_valid = e_valid & all_true(e_nz)
+      e_valid = e_valid & sc_all(e_nz)
       E_diag = where(e_nz, E_raw, Expr.const(1.0))
       out[f"E_{s_idx}"] = E_diag
       out[f"A_{s_idx}"] = -B_raw / E_diag[:, :, None]
@@ -558,6 +527,18 @@ class RiccatiAugmentedKKT:
       out = out + h_strict.T @ x
     return out
 
+  @function("riccati_factor", outline=True)
+  def _factor_outlined(self, keys_vals: tuple[Expr, ...]) -> tuple[Expr, ...]:
+    v = dict(zip(self._stage_keys, keys_vals, strict=True))
+    out = self._factor_impl(v)
+    return tuple(out[k] for k in self._fac_out_keys)
+
+  @function("riccati_sub", outline=True)
+  def _sub_outlined(self, res_x: Expr, res_z: Expr, state_vals: tuple[Expr, ...]) -> tuple[Expr, Expr]:
+    v = {"res_x": res_x, "res_z": res_z, **dict(zip(self._state_keys, state_vals, strict=True))}
+    out = self._substitute_impl(v)
+    return out["dx"], out["dlam"]
+
   def factor(
     self,
     H_utri: Expr,
@@ -565,18 +546,26 @@ class RiccatiAugmentedKKT:
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-  ) -> tuple[Expr, dict[str, Expr]]:
+  ) -> tuple[Expr, RiccatiFactors]:
     _, D_eff, _ = d_true_and_eff(D_e, D_i, self._delta)
     stage_data = self._extract_stage_data(H_utri, A_all, D_x, D_e, D_eff)
-    if self._outlined_factor is None:
-      self._outlined_factor = Outlined(self._factor_impl, "riccati_factor")
-    fac = self._outlined_factor(stage_data)
+    self._stage_keys = tuple(stage_data)
+    self._fac_out_keys = (
+      "L_N",
+      "K_N",
+      *(f"{pfx}_{s}" for s in reversed(range(len(self._segments))) for pfx in ("Pnext", "Pt", "Lw", "V", "Lu", "K")),
+      "L_0",
+      "P_0",
+      "ok",
+    )
+    fac_vals = self._factor_outlined(tuple(stage_data[k] for k in self._stage_keys))
+    fac = dict(zip(self._fac_out_keys, fac_vals, strict=True))
     ok = fac["ok"]
-    # Carry both factor blocks and extracted stage blocks needed for substitution
     keep_stage = {k: v for k, v in stage_data.items() if not k.startswith("H_") and not k.startswith("Dx_")}
     state = {**keep_stage, **{k: v for k, v in fac.items() if k != "ok"}}
-    flag = where(ok, const_int(LinsolFlag.SUCCESS), const_int(LinsolFlag.INDEFINITE))
-    return flag, state
+    self._state_keys = tuple(state)
+    flag = where(ok, Expr.const(LinsolFlag.SUCCESS), Expr.const(LinsolFlag.INDEFINITE))
+    return flag, RiccatiFactors(tuple(state[k] for k in self._state_keys))
 
   def solve(
     self,
@@ -585,31 +574,26 @@ class RiccatiAugmentedKKT:
     D_x: Expr,
     D_e: Expr,
     D_i: Expr,
-    factor_state: dict[str, Expr],
+    factor_state: RiccatiFactors,
     r_x: Expr,
     r_e: Expr,
     r_i: Expr,
   ) -> tuple[Expr, Expr, Expr, Expr]:
     D_true, _, has_zero_de = d_true_and_eff(D_e, D_i, self._delta)
     r_z = combine_rhs(r_e, r_i)
-    if self._outlined_sub is None:
-      self._outlined_sub = Outlined(self._substitute_impl, "riccati_sub")
-    sub_fn = self._outlined_sub
-    fac_keys = tuple(factor_state)
-    fixed = {"H_utri": H_utri, "A_all": A_all, **factor_state}
+    state_vals = factor_state.vals
 
-    def mv(x: Expr, lam: Expr, p: dict[str, Expr]) -> tuple[Expr, Expr]:
-      hx = self._h_sym_mul(p["H_utri"], x) + p["D_x"] * x
-      if self.m_a > 0 and p["A_all"].type.pattern is not None and p["A_all"].type.pattern.nnz > 0:
-        hx = hx + p["A_all"].T @ lam
-        ax = p["A_all"] @ x - p["D_true"] * lam
+    def mv(x: Expr, lam: Expr) -> tuple[Expr, Expr]:
+      hx = self._h_sym_mul(H_utri, x) + D_x * x
+      if self.m_a > 0 and A_all.type.pattern is not None and A_all.type.pattern.nnz > 0:
+        hx = hx + A_all.T @ lam
+        ax = A_all @ x - D_true * lam
       else:
-        ax = -p["D_true"] * lam
+        ax = -D_true * lam
       return hx, ax
 
-    def backsolve(res_x: Expr, res_z: Expr, p: dict[str, Expr]) -> tuple[Expr, Expr]:
-      out = sub_fn({"res_x": res_x, "res_z": res_z, **{k: p[k] for k in fac_keys}})
-      return out["dx"], out["dlam"]
+    def backsolve(res_x: Expr, res_z: Expr) -> tuple[Expr, Expr]:
+      return self._sub_outlined(res_x, res_z, state_vals)
 
     flag, dx, dlam = refine_solve(
       n=self.n,
@@ -621,7 +605,6 @@ class RiccatiAugmentedKKT:
       has_zero_de=has_zero_de,
       mv_fn=mv,
       backsolve_fn=backsolve,
-      fixed_params=fixed,
       max_iter=self._it_ref_max_iter,
       tol_rel=self._it_ref_tol,
       name="nlp_riccati_kkt",

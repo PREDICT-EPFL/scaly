@@ -22,6 +22,7 @@ from .concrete import ConcreteFunction, CustomRules
 from .factory import Adj, Fwd, Grad, Hess, Jac, SpHess, SpJac
 from .model import Function, _traced, derived_name, lift
 from .spec import _Spec, _DenseNumerical, _Tuple, _Hole, _Leaf, append_parameter
+from .sugar import _Outlined
 
 
 class _Named(Protocol):
@@ -47,6 +48,12 @@ class _SymbolicOnly(Protocol):
   def __call__[*Ps, R](self, fn: Callable[[*Ps], R], /) -> Function[Symbolic[*Ps], R]: ...
 
 
+class _OutlineDecorator(Protocol):
+  """What ``@function(outline=True)`` returns: a symbolic-only callable outlined into one shared procedure with automatic capture."""
+
+  def __call__[F: Callable[..., Any]](self, fn: F, /) -> F: ...
+
+
 @overload
 def function[*Ps, R](fn: Callable[[*Ps], R], /) -> Function[Tup[*Ps], R]: ...
 @overload
@@ -57,36 +64,69 @@ def function(*, bare: Literal[True]) -> _BareDecorator: ...
 def function(*, symbolic_only: Literal[True]) -> _SymbolicOnly: ...
 @overload
 def function(label: str, /, *, symbolic_only: Literal[True]) -> _SymbolicOnly: ...
-def function(body: Callable[..., Any] | str | None = None, /, *, bare: bool = False, symbolic_only: bool = False) -> Any:
+@overload
+def function(*, outline: Literal[True], symbolic_only: bool = ...) -> _OutlineDecorator: ...
+@overload
+def function(label: str, /, *, outline: Literal[True], symbolic_only: bool = ...) -> _OutlineDecorator: ...
+def function(
+  body: Callable[..., Any] | str | None = None,
+  /,
+  *,
+  bare: bool = False,
+  symbolic_only: bool = False,
+  outline: bool = False,
+) -> Any:
   """Trace a body once for each combination of input shapes, dtypes and sparsity patterns.
 
   Use ``@function`` or ``@function("name")`` to read the signature. Omit the return
   annotation to infer outputs during tracing. With no annotations, the first call
   determines the input structure too. Use ``@function(bare=True)`` to ignore annotations,
-  or ``@function(symbolic_only=True)`` (optionally with a name) for graph-internal functions
-  that accept ``sc.Expr``, plain tuples and ``NamedTuple`` records and are called symbolically only.
+  ``@function(symbolic_only=True)`` (optionally with a name) for graph-internal functions
+  that accept ``sc.Expr``, plain tuples and ``NamedTuple`` records and are called symbolically only,
+  or ``@function(outline=True)`` (optionally with a name) for a symbolic-only helper that outlines
+  its body into one shared procedure while capturing outer expressions automatically.
   """
-  if bare and symbolic_only:
-    raise TypeError("choose bare=True or symbolic_only=True, not both")
+  if bare and (symbolic_only or outline):
+    raise TypeError("choose bare=True or symbolic_only=True/outline=True, not both")
   if body is None:
     if bare:
       return _bare
+    if outline:
+      scope = annotation_scope(sys._getframe(1))
+      return lambda fn: _outline(fn, None, scope(fn))
     if symbolic_only:
       scope = annotation_scope(sys._getframe(1))
       return lambda fn: _symbolic_only(fn, None, scope(fn))
     raise TypeError(
-      "use @sc.function to read annotations, @sc.function(symbolic_only=True) for symbolic-only functions, or @sc.function(bare=True) to ignore them"
+      "use @sc.function to read annotations, @sc.function(symbolic_only=True) for symbolic-only functions, "
+      "@sc.function(outline=True) for outlined helpers, or @sc.function(bare=True) to ignore them"
     )
   if bare:
     raise TypeError("use @sc.function(bare=True) without a body or name")
   scope = annotation_scope(sys._getframe(1))
   if isinstance(body, str):
+    if outline:
+      return lambda fn: _outline(fn, body, scope(fn))
     if symbolic_only:
       return lambda fn: _symbolic_only(fn, body, scope(fn))
     return lambda fn: _annotated(fn, body, scope(fn))
+  if outline:
+    raise TypeError("use @sc.function(outline=True) or @sc.function('name', outline=True)")
   if symbolic_only:
     raise TypeError("use @sc.function(symbolic_only=True) or @sc.function('name', symbolic_only=True)")
   return _annotated(body, None, scope(body))
+
+
+def _outline(fn: Callable[..., Any], name: str | None, localns: Mapping[str, Any]) -> Any:
+  function_name = name or getattr(fn, "__name__", "outlined")
+  params = tuple(inspect.signature(fn).parameters.values())
+  # Bound methods declare an unannotated ``self`` first; infer their specs at call time once bound.
+  if params and params[0].name == "self" and params[0].annotation is inspect.Parameter.empty:
+    return _Outlined(fn, function_name)
+  declared = declarations(fn, function_name, localns, symbolic_only=True)
+  if declared is None:
+    return _Outlined(fn, function_name)
+  return _Outlined(fn, function_name, *declared)
 
 
 def _bare(fn: Callable[..., Any], name: str | None = None) -> Function[Any, Any]:
@@ -576,6 +616,7 @@ def custom_derivative[P, R](
   bwd: _Rule | None = None,
   tangent: _Rule | None = None,
   sparsity: _Sparsity | None = None,
+  refuse: bool = False,
 ) -> Function[P, R]:
   """Return ``fn`` with derivative rules that replace differentiating its body.
 
@@ -597,11 +638,21 @@ def custom_derivative[P, R](
   one call, and an input the rule reads goes in the residuals. ``tangent`` without ``fwd``, or
   with ``jvp``, raises ``TypeError``. ``fwd`` is given with ``bwd``, ``tangent`` or both.
 
+  Pass ``refuse=True`` alone to reject differentiation through calls to ``fn`` with
+  ``NotImplementedError``.
+
   A mode without a rule, forward or reverse, differentiates the body. Rules may be shape templates,
   which take the shapes of each call of ``fn``. ``sparsity(of, wrt, shape)`` gives the Jacobian pattern of output
   ``of`` in input ``wrt``, as a ``SparsityPattern`` or a boolean mask of ``shape``, which is
   ``(of.size, wrt.size)``. Without it, the pattern of a function with rules is dense.
   """
+  if refuse:
+    if any(x is not None for x in (jvp, fwd, bwd, tangent, sparsity)):
+      raise TypeError("custom_derivative: refuse=True cannot be combined with derivative rules or sparsity")
+    if not isinstance(fn, Function | ConcreteFunction):
+      raise TypeError("sc.custom_derivative needs a Function; wrap an extern call in a Function first")
+    source = Function._from_instance(fn) if isinstance(fn, ConcreteFunction) else fn
+    return lift(source, source.inputs, source.outputs, lambda c: c._replace(rules=CustomRules(refuse_derivative=True)), name=source.name)
   if tangent is not None and fwd is None:
     raise TypeError("custom_derivative: tangent= needs fwd=, whose residuals it reads")
   if tangent is not None and jvp is not None:

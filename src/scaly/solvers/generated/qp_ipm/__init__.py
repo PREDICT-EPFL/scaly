@@ -2,8 +2,8 @@
 
 Reproduces PIQP 0.7.0 (Copyright (c) 2023, EPFL, BSD 2-Clause License) on dense Cholesky, sparse
 LDL^T (via ``sc.linalg.analyze``), and multistage block Cholesky linear solvers, with grouped
-``CStruct`` state and independent part-wise updates (``setup``, ``update_cost``, ``update_eq``,
-``update_ineq``, ``update_vectors``, ``solve``).
+``CStruct`` ``QPData`` records and independent part-wise updates (``setup``, ``update_cost``,
+``update_eq``, ``update_ineq``, ``update_vectors``, ``solve``).
 """
 
 from __future__ import annotations
@@ -15,40 +15,45 @@ from typing import Any
 import numpy as np
 
 from ....ad.sparsity import _depends_on
-from ....function.concrete import ConcreteFunction, CustomRules
+from ....function.api import custom_derivative
 from ....function.model import Function
 from ....function.spec import _Leaf, _Tuple
-from ....ir.expr import Expr, ExprOp, concat, gather, index_set, pack, values as stored_values
-from ....ir.layout import sparse_layout
-from ....ir.types import SparsityPattern, TensorType
+from ....ir.expr import Expr, ExprOp, concat, index_set, substitute, zeros
+from ....ir.types import TensorType
 from ...model import solver_signature
 from ...problem import Problem
 from ...qp import NotQuadratic, _decides_on, _prove_quadratic, _prove_variable_independent_bounds, _qp_data, _reaches_op
 from ...stats import SolverStats
 from ..bounds import bound_inputs, check_bounds_runtime, classify_problem_bounds
-from ..common import F64, I32, INF, fresh_names, get_fields, index, make_solver_stats, zeros, zeros_for_spec
-from ..kkt.sparse import empty_sparse, rows_cols
-from .data import QPBackend, QPProblem, SolverVars
-from .iteration import solve as solve_impl
-from .types import FROM_SCALY_STATUS, QPSettings, Result, RuntimeQPSettings, Status, TO_SCALY_STATUS
-from .update import (
+from ..common import F64, I32, INF, index, make_solver_stats, zeros_for_spec
+from ..kkt.sparse import empty_sparse
+from .data import (
   DENSE,
-  INFO_FIELDS,
   MULTISTAGE_DENSE_BLOCKS,
   MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA,
+  SPARSE,
+  QPBackend,
+  QPForm,
+)
+from .iteration import solve as solve_impl
+from .types import FROM_SCALY_STATUS, TO_SCALY_STATUS, QPData, QPSettings, Result, RuntimeQPSettings, Status
+from .update import (
+  INFO_FIELDS,
   RAW_INPUTS,
   SOLUTION_FIELDS,
-  SPARSE,
   MatrixQPSolver,
-  _group_fields,
-  _objects,
-  _pack_struct,
-  _restore,
+  VectorData,
   _scaly_status,
-  _unpack_struct,
+  build_fn,
   build_qp_solver,
+  qp_data_specs,
   setup,
   update,
+  update_cost_part,
+  update_eq_part,
+  update_ineq_part,
+  update_vectors_part,
+  vector_data_spec,
 )
 
 _BACKEND_MAP: dict[str, QPBackend] = {
@@ -88,41 +93,23 @@ def _parse_settings(options: dict[str, Any]) -> QPSettings:
 
 
 def _select_rows_matrix(M: Expr, rows: np.ndarray, *, is_sparse: bool) -> Expr:
-  """Select ``rows`` from matrix ``M`` (dense or sparse)."""
+  """Select ``rows`` from a dense or sparse matrix ``M`` using Scaly's native array indexing."""
   n_cols = M.shape[1]
   if rows.size == 0:
-    return empty_sparse(0, n_cols) if is_sparse else Expr.const(np.zeros((0, n_cols)))
+    return empty_sparse(0, n_cols) if is_sparse else zeros((0, n_cols))
   if rows.size == M.shape[0] and np.array_equal(rows, np.arange(M.shape[0])):
     return M
-  if not is_sparse:
-    return gather(M, index(rows), axis=0)
-  r_all, c_all = rows_cols(M)
-  row_map = np.full(M.shape[0], -1, dtype=np.int64)
-  row_map[rows] = np.arange(rows.size, dtype=np.int64)
-  new_r = row_map[r_all]
-  keep = np.flatnonzero(new_r >= 0)
-  if keep.size == 0:
-    return empty_sparse(int(rows.size), n_cols)
-  order = np.lexsort((c_all[keep], new_r[keep]))
-  keep = keep[order]
-  pat = SparsityPattern((int(rows.size), n_cols), tuple(new_r[keep].tolist()), tuple(c_all[keep].tolist())).canonicalize()[0]
-  return pack(gather(stored_values(M), index(keep)), pat)
+  return M[rows]
 
 
 def _vstack_matrices(top: Expr, bottom: Expr, *, is_sparse: bool) -> Expr:
-  """Vertically stack two matrices (dense or sparse)."""
+  """Vertically stack two dense or sparse matrices using ``sc.concat``."""
+  del is_sparse
   if top.shape[0] == 0:
     return bottom
   if bottom.shape[0] == 0:
     return top
-  if not is_sparse:
-    return concat([top, bottom], axis=0)
-  r1, c1 = rows_cols(top)
-  r2, c2 = rows_cols(bottom)
-  rows = np.concatenate([r1, r2 + top.shape[0]])
-  cols = np.concatenate([c1, c2])
-  pat = SparsityPattern((top.shape[0] + bottom.shape[0], top.shape[1]), tuple(rows.tolist()), tuple(cols.tolist())).canonicalize()[0]
-  return pack(concat([stored_values(top), stored_values(bottom)]), pat)
+  return concat([top, bottom], axis=0)
 
 
 def _unstack_vars(vec: Expr, shapes: tuple[tuple[int, ...], ...]) -> list[Expr]:
@@ -136,23 +123,23 @@ def _unpack_multipliers(
   n_ineq_orig: int,
   eq_from_ineq: np.ndarray,
   ineq_kept: np.ndarray,
-  n: int,
 ) -> tuple[Expr, Expr, Expr]:
   """Convert PIQP's two-sided multipliers back into ``(lam_box, lam_eq, lam_ineq)`` of ``sc.solver``."""
-  lam_box = result.z_bu - result.z_bl
-  lam_eq = result.y[:n_eq_orig] if n_eq_orig > 0 else zeros(0)
+  v = result.variables
+  lam_box = v.z_bu - v.z_bl
+  lam_eq = v.y[:n_eq_orig] if n_eq_orig > 0 else zeros(0)
   if n_ineq_orig == 0:
     return lam_box, lam_eq, zeros(0)
   m_kept = int(ineq_kept.size)
-  z_u = result.z_u if result.z_u.size == m_kept else zeros(m_kept)
-  z_l = result.z_l if result.z_l.size == m_kept else zeros(m_kept)
+  z_u = v.z_u if v.z_u.size == m_kept else zeros(m_kept)
+  z_l = v.z_l if v.z_l.size == m_kept else zeros(m_kept)
   lam_kept = z_u - z_l
   if eq_from_ineq.size == 0:
     return lam_box, lam_eq, lam_kept
   lam_ineq = zeros(n_ineq_orig)
   if m_kept > 0:
     lam_ineq = index_set(lam_ineq, index(ineq_kept), lam_kept)
-  lam_ineq = index_set(lam_ineq, index(eq_from_ineq), result.y[n_eq_orig:])
+  lam_ineq = index_set(lam_ineq, index(eq_from_ineq), v.y[n_eq_orig:])
   return lam_box, lam_eq, lam_ineq
 
 
@@ -189,7 +176,6 @@ class GeneratedQPSolver:
     update_ineq_function: Function[Any, Any],
     update_vectors_function: Function[Any, Any],
     deps: dict[str, tuple[int, ...]],
-    vector_slot_map: dict[str, tuple[int, int]],
   ) -> None:
     self._problem = problem
     self._backend = backend
@@ -202,8 +188,7 @@ class GeneratedQPSolver:
     self.update_ineq_function = update_ineq_function
     self.update_vectors_function = update_vectors_function
     self._deps = deps
-    self._vector_slot_map = vector_slot_map
-    self._cached_data: list[Any] | None = None
+    self._cached_data: Any = None
     self._cached_params: tuple[np.ndarray, ...] | None = None
     self._last_stats: SolverStats | None = None
     self._rt_vec = settings.runtime_vector()
@@ -211,55 +196,66 @@ class GeneratedQPSolver:
   def _flat_params(self, params: Any) -> tuple[np.ndarray, ...]:
     return tuple(np.asarray(leaf, dtype=np.float64).copy() for leaf in self._problem.params.flatten_numerical(params, self._problem.name))
 
-  def setup(self, params: Any) -> Any:
-    """Compute a fresh Ruiz equilibration and all grouped data parts ``(cost, eq, ineq, scaling)``."""
-    data = self.setup_function(params)
-    self._cached_data = list(data)
+  def setup(self, params: Any) -> QPData:
+    """Compute a fresh Ruiz equilibration and all grouped data parts ``QPData(cost, eq, ineq, scaling)``."""
+    data: QPData = self.setup_function(params)
+    self._cached_data = data
     self._cached_params = self._flat_params(params)
     return data
 
   def update_cost(self, params: Any) -> Any:
     """Recompute only ``data.cost`` keeping the cached scaling."""
     if self._cached_data is None:
-      return self.setup(params)[0]
-    new_cost = self.update_cost_function(params, self._cached_data[3])
-    self._cached_data[0] = new_cost
+      return self.setup(params).cost
+    new_cost = self.update_cost_function(params, self._cached_data.scaling)
+    self._cached_data = self._cached_data._replace(cost=new_cost)
     self._cached_params = None
     return new_cost
 
   def update_eq(self, params: Any) -> Any:
     """Recompute only ``data.eq`` (including ``A^T A``) keeping the cached scaling."""
     if self._cached_data is None:
-      return self.setup(params)[1]
+      return self.setup(params).eq
     if self.update_eq_function is None:
       self._cached_params = None
-      return self._cached_data[1]
-    new_eq = self.update_eq_function(params, self._cached_data[3])
-    self._cached_data[1] = new_eq
+      return self._cached_data.eq
+    new_eq = self.update_eq_function(params, self._cached_data.scaling)
+    self._cached_data = self._cached_data._replace(eq=new_eq)
     self._cached_params = None
     return new_eq
 
   def update_ineq(self, params: Any) -> Any:
     """Recompute only ``data.ineq`` keeping the cached scaling."""
     if self._cached_data is None:
-      return self.setup(params)[2]
-    new_ineq = self.update_ineq_function(params, self._cached_data[3])
-    self._cached_data[2] = new_ineq
+      return self.setup(params).ineq
+    new_ineq = self.update_ineq_function(params, self._cached_data.scaling)
+    self._cached_data = self._cached_data._replace(ineq=new_ineq)
     self._cached_params = None
     return new_ineq
 
-  def update_vectors(self, params: Any) -> Any:
+  def update_vectors(self, params: Any) -> VectorData | None:
     """Recompute only the scaled vectors ``(c, b, h_l, h_u, x_l, x_u)`` keeping scaling and all matrices."""
     if self._cached_data is None:
       self.setup(params)
       return None
-    vecs = self.update_vectors_function(params, self._cached_data[3])
-    vecs_tuple = vecs if isinstance(vecs, tuple) else (vecs,)
-    parts = [list(p) if isinstance(p, tuple) else [p] for p in self._cached_data]
-    for (part_idx, field_idx), val in zip(self._vector_slot_map.values(), vecs_tuple, strict=True):
-      parts[part_idx][field_idx] = val
-    for i in range(3):
-      self._cached_data[i] = tuple(parts[i]) if isinstance(self._cached_data[i], tuple) else parts[i][0]
+    vecs: VectorData = self.update_vectors_function(params, self._cached_data.scaling)
+    d = self._cached_data
+    self._cached_data = d._replace(
+      cost=d.cost._replace(c=vecs.c),
+      eq=d.eq._replace(b=vecs.b),
+      ineq=d.ineq._replace(
+        h_l=vecs.h_l,
+        h_u=vecs.h_u,
+        x_l=vecs.x_l,
+        x_u=vecs.x_u,
+        h_l_mask=vecs.h_l_mask,
+        h_u_mask=vecs.h_u_mask,
+        x_l_mask=vecs.x_l_mask,
+        x_u_mask=vecs.x_u_mask,
+        bounds_crossed=vecs.bounds_crossed,
+        bounds_nan=vecs.bounds_nan,
+      ),
+    )
     self._cached_params = None
     return vecs
 
@@ -268,23 +264,21 @@ class GeneratedQPSolver:
     thresh = self.settings.tiny_cost_threshold
     if thresh <= 0.0 or self._cached_data is None:
       return False
-    scaling = self._cached_data[3]
-    cost_boost = float(scaling[1])
+    sc = self._cached_data.scaling
+    cost_boost = float(sc.cost_boost)
     if cost_boost != 1.0:
       return True
-    p_scaled = self._cached_data[0][0]
+    p_scaled = self._cached_data.cost.P_utri
     p_arr = np.asarray(p_scaled.data if hasattr(p_scaled, "data") else p_scaled, dtype=np.float64)
     if p_arr.size == 0:
       return True
     p_max = float(np.max(np.abs(p_arr)))
     if p_max == 0.0:
       return True
-    c_scale = float(scaling[2])
     n = self._problem._nlp.x.size
-    delta_x = np.asarray(scaling[4], dtype=np.float64)[:n]
+    delta_x = np.asarray(sc.delta, dtype=np.float64)[:n]
     d_max = float(np.max(delta_x)) if delta_x.size > 0 else 1.0
-    # Lower bound on unscaled ||P||_inf: only skip re-setup when provably >= tiny_cost_threshold.
-    denom = max(cost_boost * c_scale * d_max * d_max, 1e-300)
+    denom = max(cost_boost * float(sc.c) * d_max * d_max, 1e-300)
     return (p_max / denom) < thresh
 
   def solve(self, *, settings: np.ndarray | None = None) -> Any:
@@ -292,8 +286,7 @@ class GeneratedQPSolver:
     if self._cached_data is None:
       raise RuntimeError("call setup(params) or solver(params) before solve()")
     rt = self._rt_vec if settings is None else np.asarray(settings, dtype=np.float64)
-    out = self.solve_function(tuple(self._cached_data), rt)
-    solution, diag = out[0], out[1]
+    solution, diag = self.solve_function(self._cached_data, rt)
     status_code, native_status, iters, obj, primal_viol = diag
     self._last_stats = make_solver_stats(
       status=int(status_code),
@@ -314,7 +307,6 @@ class GeneratedQPSolver:
         warm = (zeros_for_spec(parts.parts[0], True) if x0 is None else x0, *(zeros_for_spec(p, True) for p in parts.parts[1:4]))
       return self.function(*warm, params)
 
-    # Numerical call: incrementally update only the parts whose parameters changed!
     flat = self._flat_params(params)
     if self._cached_data is None or self._cached_params is None:
       self.setup(params)
@@ -368,28 +360,25 @@ def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, An
     raise NotQuadratic(f"{problem.name}: a condition or nonsmooth operation depends on the variables")
   _prove_quadratic(problem)
 
-  is_sparse = backend.problem.stores_pattern
+  is_sparse = backend.is_sparse
   P_raw, c_raw, A_orig, b_orig, G_orig, g_lb_orig, g_ub_orig, x_lb_raw, x_ub_raw = _qp_data(problem, sparse=is_sparse)
   cls = classify_problem_bounds(problem, promote_equal_ineq=True, inf_threshold=INF)
 
-  # Separate provably equal inequalities into equalities; keep parametric ones as two-sided inequalities.
   if cls.eq_from_ineq.size > 0:
-    A_extra = _select_rows_matrix(G_orig, cls.eq_from_ineq, is_sparse=is_sparse)
-    b_extra = gather(g_lb_orig, index(cls.eq_from_ineq))
-    A_raw = _vstack_matrices(A_orig, A_extra, is_sparse=is_sparse)
+    A_raw = _vstack_matrices(A_orig, _select_rows_matrix(G_orig, cls.eq_from_ineq, is_sparse=is_sparse), is_sparse=is_sparse)
+    b_extra = g_lb_orig[cls.eq_from_ineq]
     b_raw = concat([b_orig, b_extra]) if b_orig.size > 0 else b_extra
   else:
     A_raw, b_raw = A_orig, b_orig
 
   G_raw = _select_rows_matrix(G_orig, cls.ineq_kept, is_sparse=is_sparse)
-  g_lb_raw = gather(g_lb_orig, index(cls.ineq_kept)) if cls.ineq_kept.size > 0 else zeros(0)
-  g_ub_raw = gather(g_ub_orig, index(cls.ineq_kept)) if cls.ineq_kept.size > 0 else zeros(0)
+  g_lb_raw = g_lb_orig[cls.ineq_kept] if cls.ineq_kept.size > 0 else zeros(0)
+  g_ub_raw = g_ub_orig[cls.ineq_kept] if cls.ineq_kept.size > 0 else zeros(0)
 
-  n, p_eq, m_ineq = cls.n, cls.n_eq, cls.n_ineq
+  p_eq, m_ineq = cls.n_eq, cls.n_ineq
   param_syms = problem._param_symbols
   params_spec = problem.params
 
-  # Track parameter dependencies per part for automatic incremental updates.
   deps = {
     "cost": _part_param_deps((P_raw, c_raw), param_syms),
     "eq": _part_param_deps((A_raw, b_raw), param_syms),
@@ -397,20 +386,11 @@ def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, An
     "matrices": _part_param_deps((P_raw, A_raw, G_raw), param_syms),
   }
 
-  # Build one ConcreteFunction that evaluates the extracted QP matrices/vectors from problem params,
-  # so every exported Function (setup, update_cost, update_eq, update_ineq, update_vectors) simply calls/substitutes it.
-  def _eval_raw(param_leaves: tuple[Expr, ...]) -> dict[str, Any]:
-    from ....ir.expr import substitute
-
+  def eval_raw(param_leaves: tuple[Expr, ...]) -> dict[str, Any]:
     rep = dict(zip(param_syms, param_leaves, strict=True))
     sub = lambda e: substitute(e, rep)  # noqa: E731
-    P_e, c_e = sub(P_raw), sub(c_raw)
-    A_e, b_e = sub(A_raw), sub(b_raw)
-    G_e = sub(G_raw)
-    g_lb_e, g_ub_e = sub(g_lb_raw), sub(g_ub_raw)
-    g_lb_all_e, g_ub_all_e = sub(g_lb_orig), sub(g_ub_orig)
     x_lb_e, x_ub_e = sub(x_lb_raw), sub(x_ub_raw)
-
+    g_lb_all_e, g_ub_all_e = sub(g_lb_orig), sub(g_ub_orig)
     has_nan, has_crossed = check_bounds_runtime(
       x_lb_e,
       x_ub_e,
@@ -418,158 +398,118 @@ def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, An
       g_ub_all_e if cls.n_ineq_orig > 0 else None,
       inf_threshold=INF,
     )
-
     return {
-      "P": P_e,
-      "c": c_e,
-      "A": A_e if p_eq > 0 else None,
-      "b": b_e if p_eq > 0 else None,
-      "G": G_e if m_ineq > 0 else None,
-      **bound_inputs(cls, x_lb_e, x_ub_e, g_lb_e, g_ub_e),
+      "P": sub(P_raw),
+      "c": sub(c_raw),
+      "A": sub(A_raw) if p_eq > 0 else None,
+      "b": sub(b_raw) if p_eq > 0 else None,
+      "G": sub(G_raw) if m_ineq > 0 else None,
+      **bound_inputs(cls, x_lb_e, x_ub_e, sub(g_lb_raw), sub(g_ub_raw)),
       "bounds_crossed": has_crossed,
       "bounds_nan": has_nan,
     }
 
-  with fresh_names():
-    # Build setup_fn directly over problem.params using ConcreteFunction.build so any Param spec works!
-    p_in_syms = tuple(params_spec.flatten_symbolic(params_spec.symbols(diff=False), f"{name}_params"))
-    raw0 = _eval_raw(p_in_syms)
-    objs0 = _objects(*setup(**raw0, settings=settings, backend=backend))
-    template: QPProblem = objs0.problem
-    groups = _group_fields(template, objs0.kkt)
-    group_vals0 = {part: get_fields(objs0, flds) for part, flds in groups.items()}
-    group_names = {part: tuple(vals) for part, vals in group_vals0.items()}
-    group_specs = {part: _struct_spec(part, vals) for part, vals in group_vals0.items()}
-    data_spec = _Tuple(
-      tuple(group_specs[part] for part in ("cost", "eq", "ineq", "scaling")),
-      struct="data",
-      fields=("cost", "eq", "ineq", "scaling"),
+  # 1. setup: (params) -> QPData
+  setup_in_spec = _Tuple((params_spec,))
+  p_syms = tuple(setup_in_spec.flatten_symbolic(setup_in_spec.symbols(diff=False), f"{name}_params"))
+  form, data0 = setup(**eval_raw(p_syms), settings=settings, backend=backend)
+  data_spec, part_specs = qp_data_specs(form, data0)
+  setup_fn = build_fn(f"{name}_setup", setup_in_spec, p_syms, data_spec, data0)
+
+  # 2. Part-wise updates: (params, scaling) -> CostData | EqData | IneqData | VectorData
+  scaling_spec = part_specs["scaling"]
+  upd_in_spec = _Tuple((params_spec, scaling_spec))
+  u_syms = tuple(upd_in_spec.flatten_symbolic(upd_in_spec.symbols(diff=False), f"{name}_upd"))
+  u_param_syms, u_scaling = u_syms[: len(p_syms)], scaling_spec.unflatten(u_syms[len(p_syms) :])
+  u_raw = eval_raw(u_param_syms)
+
+  update_cost_fn = build_fn(
+    f"{name}_update_cost",
+    upd_in_spec,
+    u_syms,
+    part_specs["cost"],
+    update_cost_part(form, u_scaling, u_raw["P"], u_raw["c"]),
+  )
+  update_eq_fn = (
+    build_fn(
+      f"{name}_update_eq",
+      upd_in_spec,
+      u_syms,
+      part_specs["eq"],
+      update_eq_part(form, u_scaling, u_raw["A"], u_raw["b"]),
     )
+    if p_eq > 0
+    else None
+  )
+  update_ineq_fn = build_fn(
+    f"{name}_update_ineq",
+    upd_in_spec,
+    u_syms,
+    part_specs["ineq"],
+    update_ineq_part(
+      form,
+      u_scaling,
+      u_raw["G"],
+      u_raw["h_l"],
+      u_raw["h_u"],
+      u_raw["x_l"],
+      u_raw["x_u"],
+      h_l_mask=u_raw["h_l_mask"],
+      h_u_mask=u_raw["h_u_mask"],
+      x_l_mask=u_raw["x_l_mask"],
+      x_u_mask=u_raw["x_u_mask"],
+      bounds_crossed=u_raw["bounds_crossed"],
+      bounds_nan=u_raw["bounds_nan"],
+    ),
+  )
+  vec_out = update_vectors_part(
+    form,
+    u_scaling,
+    u_raw["c"],
+    u_raw["b"],
+    u_raw["h_l"],
+    u_raw["h_u"],
+    u_raw["x_l"],
+    u_raw["x_u"],
+    h_l_mask=u_raw["h_l_mask"],
+    h_u_mask=u_raw["h_u_mask"],
+    x_l_mask=u_raw["x_l_mask"],
+    x_u_mask=u_raw["x_u_mask"],
+    bounds_crossed=u_raw["bounds_crossed"],
+    bounds_nan=u_raw["bounds_nan"],
+  )
+  update_vectors_fn = build_fn(f"{name}_update_vectors", upd_in_spec, u_syms, vector_data_spec(vec_out), vec_out)
 
-    setup_out_leaves = tuple(leaf for part in ("cost", "eq", "ineq", "scaling") for leaf in _pack_struct(group_names[part], group_vals0[part]))
-    setup_in_spec = _Tuple((params_spec,))
-    setup_fn = Function._from_instance(ConcreteFunction.build(f"{name}_setup", setup_in_spec, p_in_syms, data_spec, setup_out_leaves))
-
-    def unpack_data(data_tree: Any) -> dict[str, Expr]:
-      flat: dict[str, Expr] = {}
-      for part, sub in zip(("cost", "eq", "ineq", "scaling"), data_tree, strict=True):
-        flat.update(_unpack_struct(group_names[part], sub))
-      return flat
-
-    # Build part-wise update Functions: (params, scaling) -> part
-    reuse_settings = dataclasses.replace(settings, preconditioner_reuse_on_update=True)
-    scaling_spec = group_specs["scaling"]
-    update_in_spec = _Tuple((params_spec, scaling_spec))
-    u_syms = tuple(update_in_spec.flatten_symbolic(update_in_spec.symbols(diff=False), f"{name}_upd"))
-    u_param_syms, u_scaling_syms = u_syms[: len(p_in_syms)], u_syms[len(p_in_syms) :]
-    u_raw = _eval_raw(u_param_syms)
-    u_scaling_dict = dict(zip(group_names["scaling"], u_scaling_syms, strict=True))
-
-    def make_part_fn(part: str, keys: tuple[str, ...]) -> Function[Any, Any]:
-      objs = _restore(backend, template, u_scaling_dict)
-      kw: dict[str, Any] = {k: u_raw[k] for k in keys if u_raw.get(k) is not None}
-      for k in ("h_l_idx", "h_u_idx", "x_l_idx", "x_u_idx", "h_l_mask", "h_u_mask", "x_l_mask", "x_u_mask"):
-        if k.rsplit("_", 1)[0] in kw and u_raw.get(k) is not None:
-          kw[k] = u_raw[k]
-      if part == "ineq":
-        kw["bounds_crossed"] = u_raw["bounds_crossed"]
-        kw["bounds_nan"] = u_raw["bounds_nan"]
-      update(objs.problem, objs.preconditioner, objs.kkt_system, objs.kkt, **kw, settings=reuse_settings)
-      out_vals = get_fields(objs, groups[part])
-      out_leaves = _pack_struct(group_names[part], out_vals)
-      return Function._from_instance(ConcreteFunction.build(f"{name}_update_{part}", update_in_spec, u_syms, group_specs[part], out_leaves))
-
-    update_cost_fn = make_part_fn("cost", ("P", "c"))
-    update_eq_fn = make_part_fn("eq", ("A", "b")) if p_eq > 0 else None
-    update_ineq_fn = make_part_fn("ineq", ("G", "h_l", "h_u", "x_l", "x_u"))
-
-    # Vectors-only update: writes only vector fields across cost, eq, ineq.
-    vec_fields_in_parts: list[tuple[str, int, int]] = []
-    vec_field_names = {
-      "problem__c",
-      "problem__b",
-      "problem__h_l",
-      "problem__h_u",
-      "problem__x_l",
-      "problem__x_u",
-      "problem__bounds_crossed",
-      "problem__bounds_nan",
-      "problem__h_l_mask",
-      "problem__h_u_mask",
-      "problem__x_l_mask",
-      "problem__x_u_mask",
-    }
-    for p_idx, part in enumerate(("cost", "eq", "ineq")):
-      for f_idx, fname in enumerate(group_names[part]):
-        if fname in vec_field_names:
-          vec_fields_in_parts.append((fname, p_idx, f_idx))
-    vector_slot_map = {fname: (p_idx, f_idx) for fname, p_idx, f_idx in vec_fields_in_parts}
-
-    vec_objs = _restore(backend, template, u_scaling_dict)
-    vec_kw: dict[str, Any] = {k: u_raw[k] for k in ("c", "b", "h_l", "h_u", "x_l", "x_u") if u_raw.get(k) is not None}
-    for k in ("h_l_idx", "h_u_idx", "x_l_idx", "x_u_idx", "h_l_mask", "h_u_mask", "x_l_mask", "x_u_mask"):
-      if k.rsplit("_", 1)[0] in vec_kw and u_raw.get(k) is not None:
-        vec_kw[k] = u_raw[k]
-    vec_kw["bounds_crossed"] = u_raw["bounds_crossed"]
-    vec_kw["bounds_nan"] = u_raw["bounds_nan"]
-    update(vec_objs.problem, vec_objs.preconditioner, vec_objs.kkt_system, vec_objs.kkt, **vec_kw, settings=reuse_settings)
-    vec_vals = get_fields(vec_objs, {"problem": tuple(f.split("__", 1)[1] for f, _, _ in vec_fields_in_parts)})
-    vec_spec = _struct_spec("vectors", {f: vec_vals[f] for f, _, _ in vec_fields_in_parts})
-    vec_leaves = tuple(vec_vals[f] for f, _, _ in vec_fields_in_parts)
-    update_vectors_fn = Function._from_instance(ConcreteFunction.build(f"{name}_update_vectors", update_in_spec, u_syms, vec_spec, vec_leaves))
-
-    # Build solve_fn: (data, settings_vec) -> (solution, diagnostics)
-    sig_in, sig_out = solver_signature(problem.vars, problem.params, problem.n_eq, problem.n_ineq)
-    rt_spec = _Leaf("settings", TensorType((len(RuntimeQPSettings._fields),), F64, diff=False))
-    solve_in_spec = _Tuple((data_spec, rt_spec))
-    s_syms = tuple(solve_in_spec.flatten_symbolic(solve_in_spec.symbols(diff=False), f"{name}_solve"))
-    s_data_tree = data_spec.unflatten(s_syms[:-1])
-    s_rt_vec = s_syms[-1]
-    s_objs = _restore(backend, template, unpack_data(s_data_tree))
-    s_result, s_vars = Result(), SolverVars()
-    s_result.resize(*template.variable_sizes())
-    s_vars.resize(template)
-    s_status = solve_impl(
-      s_objs.problem,
-      s_result,
-      s_vars,
-      s_objs.preconditioner,
-      s_objs.kkt_system,
-      s_objs.kkt,
-      settings,
-      runtime=RuntimeQPSettings.from_vector(s_rt_vec),
+  # 3. solve: (QPData, settings_vec) -> (solution, diagnostics)
+  sig_in, sig_out = solver_signature(problem.vars, problem.params, problem.n_eq, problem.n_ineq)
+  rt_spec = _Leaf("settings", TensorType((len(RuntimeQPSettings._fields),), F64, diff=False))
+  solve_in_spec = _Tuple((data_spec, rt_spec))
+  s_syms = tuple(solve_in_spec.flatten_symbolic(solve_in_spec.symbols(diff=False), f"{name}_solve"))
+  s_data, s_rt_vec = data_spec.unflatten(s_syms[:-1]), s_syms[-1]
+  s_res = solve_impl(form, s_data, settings, runtime=RuntimeQPSettings.from_vector(s_rt_vec))
+  lam_box, lam_eq, lam_ineq = _unpack_multipliers(s_res, cls.n_eq_orig, cls.n_ineq_orig, cls.eq_from_ineq, cls.ineq_kept)
+  sol_leaves = (*_unstack_vars(s_res.variables.x, problem.vars.shapes), *_unstack_vars(lam_box, problem.vars.shapes), lam_eq, lam_ineq)
+  diag_spec = _Tuple(
+    (
+      _Leaf("status", TensorType((), I32, diff=False)),
+      _Leaf("native_status", TensorType((), I32, diff=False)),
+      _Leaf("iter", TensorType((), I32, diff=False)),
+      _Leaf("obj", TensorType((), F64, diff=False)),
+      _Leaf("primal_viol", TensorType((), F64, diff=False)),
     )
-    lam_box, lam_eq, lam_ineq = _unpack_multipliers(s_result, cls.n_eq_orig, cls.n_ineq_orig, cls.eq_from_ineq, cls.ineq_kept, n)
-    sol_leaves = (*_unstack_vars(s_result.x, problem.vars.shapes), *_unstack_vars(lam_box, problem.vars.shapes), lam_eq, lam_ineq)
-    diag_leaves = (_scaly_status(s_status), s_status, s_result.info.iter, s_result.info.primal_obj, s_result.info.primal_res)
-    diag_spec = _Tuple(
-      (
-        _Leaf("status", TensorType((), I32, diff=False)),
-        _Leaf("native_status", TensorType((), I32, diff=False)),
-        _Leaf("iter", TensorType((), I32, diff=False)),
-        _Leaf("obj", TensorType((), F64, diff=False)),
-        _Leaf("primal_viol", TensorType((), F64, diff=False)),
-      )
-    )
-    solve_concrete = ConcreteFunction.build(
-      f"{name}_solve",
-      solve_in_spec,
-      s_syms,
-      _Tuple((sig_out, diag_spec)),
-      (*sol_leaves, *diag_leaves),
-    )
-    solve_concrete = dataclasses.replace(solve_concrete, rules=CustomRules(refuse_derivative=True))
-    solve_fn = Function._from_instance(solve_concrete)
+  )
+  diag_vals = (_scaly_status(s_res.info.status), s_res.info.status, s_res.info.iter, s_res.info.primal_obj, s_res.info.primal_res)
+  solve_fn = custom_derivative(
+    build_fn(f"{name}_solve", solve_in_spec, s_syms, _Tuple((sig_out, diag_spec)), (sig_out.unflatten(sol_leaves), diag_vals)),
+    refuse=True,
+  )
 
-    # Combined 5-in/4-out SolverFunction (calling setup_fn and solve_fn symbolically), refusing derivatives.
-    comb_syms = tuple(sig_in.flatten_symbolic(sig_in.symbols(), name))
-    comb_params = sig_in.parts[4].unflatten(comb_syms[len(comb_syms) - len(p_in_syms) :])
-    comb_data = data_spec.unflatten(setup_out_leaves) if not p_in_syms else setup_fn(comb_params)
-    comb_sol, _ = solve_fn(comb_data, Expr.const(settings.runtime_vector()))
-    comb_out_leaves = tuple(sig_out.flatten_symbolic(comb_sol, f"{name}_out"))
-    comb_concrete = ConcreteFunction.build(name, sig_in, comb_syms, sig_out, comb_out_leaves)
-    comb_concrete = dataclasses.replace(comb_concrete, rules=CustomRules(refuse_derivative=True))
-    combined_fn = Function._from_instance(comb_concrete)
+  # 4. Combined 5-in/4-out SolverFunction (calling setup_fn and solve_fn symbolically), refusing derivatives.
+  comb_syms = tuple(sig_in.flatten_symbolic(sig_in.symbols(), name))
+  comb_params = sig_in.parts[4].unflatten(comb_syms[len(comb_syms) - len(p_syms) :])
+  comb_data = data0 if not p_syms else setup_fn(comb_params)
+  comb_sol, _ = solve_fn(comb_data, Expr.const(settings.runtime_vector()))
+  combined_fn = custom_derivative(build_fn(name, sig_in, comb_syms, sig_out, comb_sol), refuse=True)
 
   return GeneratedQPSolver(
     problem=problem,
@@ -583,20 +523,7 @@ def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, An
     update_ineq_function=update_ineq_fn,
     update_vectors_function=update_vectors_fn,
     deps=deps,
-    vector_slot_map=vector_slot_map,
   )
-
-
-def _struct_spec(name: str, values: dict[str, Expr]) -> _Tuple:
-  leaves = tuple(
-    _Leaf(
-      fname,
-      TensorType(v.type.shape, v.type.dtype, diff=False, pattern=v.type.pattern),
-      layout=sparse_layout(v.type.pattern, "csr") if v.type.pattern is not None else None,
-    )
-    for fname, v in values.items()
-  )
-  return _Tuple(leaves, struct=name, fields=tuple(values))
 
 
 __all__ = [
@@ -608,6 +535,8 @@ __all__ = [
   "MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA",
   "MatrixQPSolver",
   "QPBackend",
+  "QPData",
+  "QPForm",
   "QPSettings",
   "RAW_INPUTS",
   "RuntimeQPSettings",
@@ -615,9 +544,14 @@ __all__ = [
   "SPARSE",
   "Status",
   "TO_SCALY_STATUS",
+  "VectorData",
   "build_qp_ipm",
   "build_qp_solver",
   "setup",
   "solve_impl",
   "update",
+  "update_cost_part",
+  "update_eq_part",
+  "update_ineq_part",
+  "update_vectors_part",
 ]

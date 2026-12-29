@@ -1,19 +1,17 @@
 """The multistage backend of ``scaly.solvers.generated.qp_ipm``: PIQP 0.7.0's blocks, its factorization, solve and products by stages against NumPy, and its decisions against PIQP's ``sparse_multistage``."""
 
-from typing import Annotated
+from typing import Annotated, Any
 import importlib.util
 import sys
-from types import SimpleNamespace
-from typing import Any
 
 import numpy as np
 import pytest
 import scaly as sc
 from scaly.function.model import as_concrete
 from scaly.ir.expr import callees_of, topo
-from scaly.solvers.generated.kkt import block_structure
+from scaly.solvers.generated.kkt import KKTMatrices, block_structure
 from scaly.solvers.generated.kkt.arrow import extract_arrow_structure
-from scaly.solvers.generated.kkt.block import MultistageKKT, SparseDataMultistageKKT
+from scaly.solvers.generated.kkt.block import MultistageKKT, SparseDataMultistageKKT, _unpack_kkt, _unpack_mat
 from scaly.solvers.generated.kkt.stage_kernels import StageKernels
 from scipy import sparse
 
@@ -42,10 +40,10 @@ def _patterns(P, A, G):
   return _pattern(sparse.triu(sparse.csr_array(P))), _pattern(sparse.csr_array(A).T), _pattern(sparse.csr_array(G).T)
 
 
-def _data(patterns, values):
+def _data(patterns, values) -> KKTMatrices:
   """The scaled data as ``MultistageKKT`` reads it, with ``values`` stored on ``patterns``."""
   (pU, pA, pG), (vP, vA, vG) = patterns, values
-  return SimpleNamespace(n=pU.shape[0], p=pA.shape[1], m=pG.shape[1], P_utri=sc.pack(vP, pU), AT=sc.pack(vA, pA), GT=sc.pack(vG, pG))
+  return KKTMatrices(P_utri=sc.pack(vP, pU), AT=sc.pack(vA, pA), GT=sc.pack(vG, pG))
 
 
 def _dense(pattern, values):
@@ -107,12 +105,13 @@ def _blocks_against_numpy(name, P, A, G, seed=0, kkt_class=MultistageKKT):
   )
 
   def blocks_body(vP, vA, vG, x_reg, z_reg, rx, ry, rz):
-    data = _data(patterns, (vP, vA, vG))
-    kkt = kkt_class(data)
-    ok = kkt.update_scalings_and_factor(data, sc.const(delta), x_reg, z_reg)
-    Ax, ATy = kkt.eval_A_xn_and_AT_xt(data, -1.5, 0.7, rx, ry)
-    Gx, GTz = kkt.eval_G_xn_and_GT_xt(data, 1.3, -2.0, rx, rz)
-    return (ok, *kkt.solve(data, rx, ry, rz)), (kkt.eval_P_x(data, -0.8, rx), Ax, ATy, Gx, GTz)
+    mats = _data(patterns, (vP, vA, vG))
+    kkt = kkt_class(mats)
+    prep = kkt.prepare(mats)
+    ok, factors = kkt.factor(mats, prep, sc.const(delta), x_reg, z_reg)
+    Ax, ATy = kkt.eval_A_xn_and_AT_xt(mats, prep, -1.5, 0.7, rx, ry)
+    Gx, GTz = kkt.eval_G_xn_and_GT_xt(mats, prep, 1.3, -2.0, rx, rz)
+    return (ok, *kkt.solve(mats, prep, factors, rx, ry, rz)), (kkt.eval_P_x(mats, prep, -0.8, rx), Ax, ATy, Gx, GTz)
 
   blocks = sc.Function.build(
     blocks_body,
@@ -151,13 +150,14 @@ BLOCK_PROBLEMS = {
 
 def _kkt_of(P, A, G, kkt_class=MultistageKKT):
   patterns = _patterns(P, A, G)
-  data = _data(patterns, tuple(sc.const(np.ones(p.nnz)) for p in patterns))
-  return kkt_class(data)
+  mats = _data(patterns, tuple(sc.const(np.ones(p.nnz)) for p in patterns))
+  kkt = kkt_class(mats)
+  return kkt, kkt.prepare(mats)
 
 
 def test_stages_alike_share_one_segment():
   """Chain mass: the first two stages and the last differ from the others, and the eleven alike between them are one segment, stored as one array."""
-  assert _kkt_of(*_chain_mass(2, 15)).layout.segments == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
+  assert _kkt_of(*_chain_mass(2, 15))[0].layout.segments == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
 
 
 def _covered(kernels) -> list[tuple[range, ...]]:
@@ -166,7 +166,7 @@ def _covered(kernels) -> list[tuple[range, ...]]:
 
 def test_a_stage_that_couples_to_fewer_rows_shares_the_kernel_of_the_others_padded():
   """Chain mass: stage 0 couples to 4 rows of stage 1, the others to 5. With ``B_0`` padded by a zero row, one kernel covers stages 0 to 12."""
-  kkt = _kkt_of(*_chain_mass(2, 15))
+  kkt, _ = _kkt_of(*_chain_mass(2, 15))
   assert [b.off_diag_size for b in kkt.block_info[:3]] == [4, 5, 5]
   kernels = kkt.stage_kernels
   assert _covered(kernels) == [(range(0, 13),), (range(13, 14),)]
@@ -189,7 +189,7 @@ def test_stages_apart_call_one_kernel_in_the_generated_c():
   from scaly.codegen.aot import render_c_source
 
   q = banded_qp(16, 2, 0.3, 0, seed=2)
-  assert [k.stages for k in _kkt_of(q.P, q.A, q.G).stage_kernels.kernels][0] == (range(0, 1), range(3, 5))
+  assert [k.stages for k in _kkt_of(q.P, q.A, q.G)[0].stage_kernels.kernels][0] == (range(0, 1), range(3, 5))
   solver = piqp_scaly.build_qp_solver(q.P, q.A, q.G, q.h_l, q.h_u, settings=Settings(), backend=MULTISTAGE_DENSE_BLOCKS, name="banded_irregular")
   source = render_c_source(solver.solve)
   assert len(re.findall(r"^static[^\n(]* factor_stage_d1_o0\w*\(.*\{$", source, flags=re.MULTILINE)) == 1
@@ -237,9 +237,10 @@ def test_products_keep_their_pattern_beside_a_dense_block():
   A = sparse.lil_array((7, q.P.shape[0]))
   for i in range(7):
     A[i, [6 * i, *range(6 * i + 6, 6 * i + 10)]] = 1.0
-  kkt = _kkt_of(sparse.csc_array(q.P + A.T @ A), A, q.G, SparseDataMultistageKKT)
-  assert kkt.AtA.D[1] is not None and kkt.AtA.D[1].type.pattern is not None
-  assert kkt.AtA.D[1].type.pattern.nnz == 10
+  kkt, prep = _kkt_of(sparse.csc_array(q.P + A.T @ A), A, q.G, SparseDataMultistageKKT)
+  _, AtA = kkt._split_A(prep.A)
+  assert AtA.D[1] is not None and AtA.D[1].type.pattern is not None
+  assert AtA.D[1].type.pattern.nnz == 10
 
 
 def test_an_empty_row_of_G_is_an_empty_block():
@@ -256,27 +257,31 @@ def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree
   neighbours', but the coupling adds an entry to its ``GtG``, which alone cuts it from stage 6.
   """
   q = oscillating_masses(8)
-  regular = _kkt_of(q.P, q.A, q.G, SparseDataMultistageKKT)
-  assert regular.layout.segments == _kkt_of(q.P, q.A, q.G).layout.segments == (range(0, 1), range(1, 7), range(7, 8))
-  assert regular.P.D[1] is not None and regular.P.D[1].type.pattern is not None
-  assert regular.GT.D[1] is not None and regular.GT.D[1].type.pattern is not None
-  assert [regular.P.D[1].type.pattern.nnz, regular.GT.D[1].type.pattern.nnz] == [6, 6]
+  regular, reg_prep = _kkt_of(q.P, q.A, q.G, SparseDataMultistageKKT)
+  assert regular.layout.segments == _kkt_of(q.P, q.A, q.G)[0].layout.segments == (range(0, 1), range(1, 7), range(7, 8))
+  reg_P = _unpack_kkt(reg_prep.P, regular._P_mask)
+  reg_GT = _unpack_mat(reg_prep.G, regular._GT_meta)
+  assert reg_P.D[1] is not None and reg_P.D[1].type.pattern is not None
+  assert reg_GT.D[1] is not None and reg_GT.D[1].type.pattern is not None
+  assert [reg_P.D[1].type.pattern.nnz, reg_GT.D[1].type.pattern.nnz] == [6, 6]
 
   # G is the identity on the stages' variables: row `start` bounds the first variable of stage 4
   start = regular.block_info[4].start
   G = sparse.lil_array(q.G)
   G[start, start + 1] = 1.0
-  assert _kkt_of(q.P, q.A, G).layout.segments == (range(0, 1), range(1, 7), range(7, 8))
-  irregular = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
+  assert _kkt_of(q.P, q.A, G)[0].layout.segments == (range(0, 1), range(1, 7), range(7, 8))
+  irregular, irr_prep = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
   assert irregular.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
-  assert [b.type.pattern.nnz for b in irregular.GT.D[:5] if b is not None and b.type.pattern is not None] == [6, 6, 7, 6, 6]
+  irr_GT = _unpack_mat(irr_prep.G, irregular._GT_meta)
+  assert [b.type.pattern.nnz for b in irr_GT.D[:5] if b is not None and b.type.pattern is not None] == [6, 6, 7, 6, 6]
 
   G = sparse.lil_array(q.G)
   G[start, [start + 7, start + 8]] = 1.0
-  assert _kkt_of(q.P, q.A, G).layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
-  coupled = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
+  assert _kkt_of(q.P, q.A, G)[0].layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
+  coupled, cpl_prep = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
   assert coupled.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 6), range(6, 7), range(7, 8))
-  assert [b.type.pattern.nnz for b in coupled.GT.D[:6] if b is not None and b.type.pattern is not None] == [6, 6, 6, 6, 6, 6]
+  cpl_GT = _unpack_mat(cpl_prep.G, coupled._GT_meta)
+  assert [b.type.pattern.nnz for b in cpl_GT.D[:6] if b is not None and b.type.pattern is not None] == [6, 6, 6, 6, 6, 6]
 
 
 def test_an_indefinite_matrix_fails_to_factor():
@@ -289,8 +294,11 @@ def test_an_indefinite_matrix_fails_to_factor():
 
   @sc.function("multistage_indefinite")
   def factor(x_reg: Annotated[sc.VectorXd, n]):
-    data = _data(patterns, tuple(sc.const(np.ones(p.nnz)) for p in patterns))
-    return MultistageKKT(data).update_scalings_and_factor(data, sc.const(1.0), x_reg, sc.const(np.ones(m)))
+    mats = _data(patterns, tuple(sc.const(np.ones(p.nnz)) for p in patterns))
+    kkt = MultistageKKT(mats)
+    prep = kkt.prepare(mats)
+    ok, _ = kkt.factor(mats, prep, sc.const(1.0), x_reg, sc.const(np.ones(m)))
+    return ok
 
   assert not bool(factor(x_reg))
 
@@ -345,9 +353,9 @@ def test_inequality_sides_are_sized_by_their_finite_bounds(name, backend):
   m = problem["G"].shape[0]
   for side in ("l", "u"):
     finite = int(np.isfinite(problem.get(f"h_{side}", np.full(m, np.inf))).sum())
-    assert inputs.get(f"data_ineq_problem__h_{side}") == ((finite,) if finite else None)
-    sizes = {key: shape for key, shape in carried.items() if key.endswith((f"_z_{side}", f"_s_{side}", f"_z_{side}_inv"))}
-    assert set(sizes.values()) == {(finite,)}
+    assert inputs[f"ineq_h_{side}"] == (finite,)
+    sizes = {key: shape for key, shape in carried.items() if key.endswith((f"z_{side}", f"s_{side}", f"z_{side}_inv"))}
+    assert sizes and set(sizes.values()) == {(finite,)}
     assert outputs[f"result_z_{side}"] == outputs[f"result_s_{side}"] == ((m,) if finite else (0,))
 
 

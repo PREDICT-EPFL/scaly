@@ -1,4 +1,4 @@
-"""Settings, runtime-settings vector, and linear-solver status flags for ``nlp_ipm`` (WB06 / F23 / Fatrop 1.2.0)."""
+"""Immutable records, settings, runtime-settings vector, and linear-solver status flags for ``nlp_ipm`` (WB06 / F23 / Fatrop 1.2.0)."""
 
 from __future__ import annotations
 
@@ -7,10 +7,64 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ....ir.expr import Expr
+from ....ir.expr import Expr, zeros
 from ..kkt import LinsolFlag
 
-__all__ = ["LinsolFlag", "NLPSettings", "RuntimeNLPSettings"]
+__all__ = ["Filter", "Iterate", "LinsolFlag", "NLPResult", "NLPSettings", "RuntimeNLPSettings", "Step"]
+
+
+class Iterate(NamedTuple):
+  """Primal variables, inequality slacks, and equality/bound multipliers of one ``nlp_ipm`` iterate."""
+
+  x: Expr
+  s: Expr
+  lam_e: Expr
+  lam_i: Expr
+  z_xl: Expr
+  z_xu: Expr
+  z_sl: Expr
+  z_su: Expr
+
+
+class Step(NamedTuple):
+  """Primal-dual Newton search direction for ``Iterate``."""
+
+  dx: Expr
+  ds: Expr
+  dlam_e: Expr
+  dlam_i: Expr
+  dz_xl: Expr
+  dz_xu: Expr
+  dz_sl: Expr
+  dz_su: Expr
+
+  @classmethod
+  def zeros(cls, n: int, m_e: int, m_i: int) -> Step:
+    return cls(zeros(n), zeros(m_i), zeros(m_e), zeros(m_i), zeros(n), zeros(n), zeros(m_i), zeros(m_i))
+
+
+class Filter(NamedTuple):
+  """Fixed-capacity ``(theta, phi)`` line-search filter."""
+
+  theta: Expr
+  phi: Expr
+  length: Expr
+
+
+class NLPResult(NamedTuple):
+  """Outcome of an ``nlp_ipm`` solve: primal solution, multipliers, status, and solver diagnostics."""
+
+  x: Expr
+  lam_box: Expr
+  lam_e: Expr
+  lam_i: Expr
+  status: Expr
+  iter: Expr
+  obj: Expr
+  primal_viol: Expr
+  step_inf: Expr
+  alpha: Expr
+  backtracks: Expr
 
 
 class RuntimeNLPSettings(NamedTuple):

@@ -1,18 +1,19 @@
-"""Shared KKT linear solver interface for generated solvers (dense, sparse, block Cholesky, Riccati).
+"""Shared functional KKT linear solver interface for generated solvers (dense, sparse, block Cholesky, Riccati).
 
-Contains code adapted from PIQP 0.7.0 (Copyright (c) 2023, EPFL, BSD 2-Clause License).
+Contains code adapted from PIQP 0.7.0 (Copyright (c) 2023, EPFL, BSD-2-Clause License).
 """
 
 from __future__ import annotations
 
 import enum
 from collections.abc import Callable
-from typing import Protocol
+from typing import Any, NamedTuple
 
 import numpy as np
 
-from ....ir.expr import Expr, concat, isfinite, where
-from ..common import all_finite, const_bool, const_int, inf_norm, loop, std_max, zeros
+from ....function.sugar import while_loop
+from ....ir.expr import Expr, all_finite, concat, isfinite, norm_inf, where, zeros
+from ..common import const_bool, const_int, std_max
 
 
 class LinsolFlag(enum.IntEnum):
@@ -22,6 +23,32 @@ class LinsolFlag(enum.IntEnum):
   INDEFINITE = 1
   NOFULL_RANK = 2
   NAN = 3
+
+
+class KKTMatrices(NamedTuple):
+  """Problem matrices ``(P_utri, AT, GT)`` read by every condensed KKT solver."""
+
+  P_utri: Expr
+  AT: Expr
+  GT: Expr
+
+
+class KKTPrepared(NamedTuple):
+  """Precomputed KKT terms partitioned by problem part ``(P, A, G)`` for independent partial updates."""
+
+  P: tuple[Expr, ...]
+  A: tuple[Expr, ...]
+  G: tuple[Expr, ...]
+
+
+class _RefineState(NamedTuple):
+  x: Expr
+  lam: Expr
+  best_x: Expr
+  best_lam: Expr
+  best_err: Expr
+  it: Expr
+  done: Expr
 
 
 def d_true_and_eff(D_e: Expr, D_i: Expr, delta: float) -> tuple[Expr, Expr, Expr]:
@@ -59,91 +86,68 @@ def refine_solve(
   D_x: Expr,
   D_true: Expr,
   has_zero_de: Expr,
-  mv_fn: Callable[[Expr, Expr, dict[str, Expr]], tuple[Expr, Expr]],
-  backsolve_fn: Callable[[Expr, Expr, dict[str, Expr]], tuple[Expr, Expr]],
-  fixed_params: dict[str, Expr],
+  mv_fn: Callable[[Expr, Expr], tuple[Expr, Expr]],
+  backsolve_fn: Callable[[Expr, Expr], tuple[Expr, Expr]],
   max_iter: int,
   tol_rel: float,
-  name: str,
+  name: str = "itref",
 ) -> tuple[Expr, Expr, Expr]:
   """Iterative refinement for ``[H + Dx, A^T; A, -D_true] [x; lam] = -[r_x; r_z]``."""
-  rhs_norm = std_max(Expr.const(1.0), std_max(inf_norm(r_x), inf_norm(r_z)))
+  del has_zero_de, name
+  rhs_norm = std_max(Expr.const(1.0), std_max(norm_inf(r_x), norm_inf(r_z)))
   tol = Expr.const(tol_rel) * rhs_norm
   rank_fail_tol = Expr.const(1e-3) * rhs_norm
 
-  state0 = {
-    "x": zeros(n),
-    "lam": zeros(m_a),
-    "best_x": zeros(n),
-    "best_lam": zeros(m_a),
-    "best_err": Expr.const(np.inf),
-    "it": const_int(0),
-    "done": const_bool(False),
-  }
-  params = {**fixed_params, "r_x": r_x, "r_z": r_z, "D_x": D_x, "D_true": D_true, "tol": tol}
+  state0 = _RefineState(
+    x=zeros(n),
+    lam=zeros(m_a),
+    best_x=zeros(n),
+    best_lam=zeros(m_a),
+    best_err=Expr.const(np.inf),
+    it=const_int(0),
+    done=const_bool(False),
+  )
 
-  def keep_going(s: dict[str, Expr], p: dict[str, Expr]) -> Expr:
-    return (~s["done"]) & (s["it"] < const_int(max_iter))
+  def keep_going(s: _RefineState) -> Expr:
+    return (~s.done) & (s.it < const_int(max_iter))
 
-  def step(s: dict[str, Expr], p: dict[str, Expr]) -> dict[str, Expr]:
-    ax, az = mv_fn(s["x"], s["lam"], p)
-    res_x = -p["r_x"] - ax
-    res_z = -p["r_z"] - az
-    dx_s, dlam_s = backsolve_fn(res_x, res_z, p)
-    x_new = s["x"] + dx_s
-    lam_new = s["lam"] + dlam_s
+  def step(s: _RefineState) -> _RefineState:
+    ax, az = mv_fn(s.x, s.lam)
+    dx_s, dlam_s = backsolve_fn(-r_x - ax, -r_z - az)
+    x_new = s.x + dx_s
+    lam_new = s.lam + dlam_s
     finite = all_finite(x_new, lam_new)
-    ax_n, az_n = mv_fn(x_new, lam_new, p)
-    err_n = std_max(inf_norm(-p["r_x"] - ax_n), inf_norm(-p["r_z"] - az_n))
-    improved = finite & (err_n < s["best_err"])
-    best_x = where(improved, x_new, s["best_x"])
-    best_lam = where(improved, lam_new, s["best_lam"])
-    best_err = where(improved, err_n, s["best_err"])
-    converged = finite & (err_n <= p["tol"])
-    diverged = (~finite) | ((s["it"] >= const_int(1)) & (err_n > Expr.const(2.0) * s["best_err"]))
-    return {
-      "x": where(finite, x_new, s["x"]),
-      "lam": where(finite, lam_new, s["lam"]),
-      "best_x": best_x,
-      "best_lam": best_lam,
-      "best_err": best_err,
-      "it": s["it"] + const_int(1),
-      "done": converged | diverged,
-    }
+    ax_n, az_n = mv_fn(x_new, lam_new)
+    err_n = std_max(norm_inf(-r_x - ax_n), norm_inf(-r_z - az_n))
+    improved = finite & (err_n < s.best_err)
+    best_x = where(improved, x_new, s.best_x)
+    best_lam = where(improved, lam_new, s.best_lam)
+    best_err = where(improved, err_n, s.best_err)
+    converged = finite & (err_n <= tol)
+    diverged = (~finite) | ((s.it >= const_int(1)) & (err_n > Expr.const(2.0) * s.best_err))
+    return _RefineState(
+      x=where(finite, x_new, s.x),
+      lam=where(finite, lam_new, s.lam),
+      best_x=best_x,
+      best_lam=best_lam,
+      best_err=best_err,
+      it=s.it + const_int(1),
+      done=converged | diverged,
+    )
 
-  out = loop(keep_going, step, state0, params, max_iter=max_iter, name=f"{name}_itref")
-  sol_finite = isfinite(out["best_err"]) & all_finite(out["best_x"], out["best_lam"])
-  rank_fail = out["best_err"] > rank_fail_tol
+  out, _ = while_loop(keep_going, step, state0, max_iter=max_iter)
+  sol_finite = isfinite(out.best_err) & all_finite(out.best_x, out.best_lam)
+  rank_fail = out.best_err > rank_fail_tol
   flag = where(
     ~sol_finite,
-    const_int(LinsolFlag.NAN),
-    where(rank_fail, const_int(LinsolFlag.NOFULL_RANK), const_int(LinsolFlag.SUCCESS)),
+    Expr.const(LinsolFlag.NAN),
+    where(rank_fail, Expr.const(LinsolFlag.NOFULL_RANK), Expr.const(LinsolFlag.SUCCESS)),
   )
-  return flag, out["best_x"], out["best_lam"]
-
-
-class KKTUpdateOptions(enum.IntFlag):
-  """Which matrices an update replaced (PIQP 0.7.0 ``KKTUpdateOptions``)."""
-
-  KKT_UPDATE_NONE = 0
-  KKT_UPDATE_P = 0x1
-  KKT_UPDATE_A = 0x2
-  KKT_UPDATE_G = 0x4
-
-
-class KKTProblemData(Protocol):
-  """Minimal problem-matrix view read by every KKT linear solver."""
-
-  n: int
-  p: int
-  m: int
-  P_utri: Expr
-  AT: Expr
-  GT: Expr
+  return flag, out.best_x, out.best_lam
 
 
 class KKT:
-  """Interface for condensed KKT linear solvers shared across ``qp_ipm`` and ``nlp_ipm``.
+  """Pure functional interface for condensed KKT linear solvers shared across ``qp_ipm`` and ``nlp_ipm``.
 
   Solves systems of the form::
 
@@ -153,34 +157,44 @@ class KKT:
 
   by eliminating equalities and inequalities into the ``n x n`` symmetric matrix
   ``Psi = P + diag(x_reg) + (1 / delta) A^T A + G^T diag(1 / z_reg) G``.
+  Instances hold only static compile-time structure; all symbolic tensors live in
+  ``KKTMatrices``, ``KKTPrepared``, and the solver's ``Factors`` ``NamedTuple``.
   """
 
-  factor_fields: tuple[str, ...] = ()
-  solve_fields: tuple[str, ...] = ()
+  n: int
+  p: int
+  m: int
 
-  m_delta: Expr
-  m_z_reg_inv: Expr
-
-  def param_fields(self, data: KKTProblemData) -> tuple[str, ...]:
+  def prepared_field_names(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Field names for ``KKTPrepared.(P, A, G)`` when exported in C structs."""
     raise NotImplementedError
 
-  def __init__(self, data: KKTProblemData) -> None:
+  def prepare_P(self, P_utri: Expr) -> tuple[Expr, ...]:
     raise NotImplementedError
 
-  def update_data(self, data: KKTProblemData, options: KKTUpdateOptions) -> None:
+  def prepare_A(self, AT: Expr) -> tuple[Expr, ...]:
     raise NotImplementedError
 
-  def update_scalings_and_factor(self, data: KKTProblemData, delta: Expr, x_reg: Expr, z_reg: Expr) -> Expr:
+  def prepare_G(self, GT: Expr) -> tuple[Expr, ...]:
     raise NotImplementedError
 
-  def solve(self, data: KKTProblemData, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr) -> tuple[Expr, Expr, Expr]:
+  def prepare(self, mats: KKTMatrices) -> KKTPrepared:
+    return KKTPrepared(self.prepare_P(mats.P_utri), self.prepare_A(mats.AT), self.prepare_G(mats.GT))
+
+  def zero_factors(self) -> Any:
     raise NotImplementedError
 
-  def eval_P_x(self, data: KKTProblemData, alpha: float, x: Expr) -> Expr:
+  def factor(self, mats: KKTMatrices, prepared: KKTPrepared, delta: Expr, x_reg: Expr, z_reg: Expr) -> tuple[Expr, Any]:
     raise NotImplementedError
 
-  def eval_A_xn_and_AT_xt(self, data: KKTProblemData, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+  def solve(self, mats: KKTMatrices, prepared: KKTPrepared, factors: Any, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr) -> tuple[Expr, Expr, Expr]:
     raise NotImplementedError
 
-  def eval_G_xn_and_GT_xt(self, data: KKTProblemData, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+  def eval_P_x(self, mats: KKTMatrices, prepared: KKTPrepared, alpha: float, x: Expr) -> Expr:
+    raise NotImplementedError
+
+  def eval_A_xn_and_AT_xt(self, mats: KKTMatrices, prepared: KKTPrepared, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
+    raise NotImplementedError
+
+  def eval_G_xn_and_GT_xt(self, mats: KKTMatrices, prepared: KKTPrepared, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
     raise NotImplementedError

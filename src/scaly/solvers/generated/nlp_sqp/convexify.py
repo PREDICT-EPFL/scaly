@@ -4,15 +4,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from typing import NamedTuple
+
 import numpy as np
 
-from ....ir.expr import Expr, gather, index_add, pack, segment_sum, values as stored_values, where
+from ....function.sugar import while_loop
+from ....ir.expr import Expr, gather, index_add, norm_inf, pack, segment_sum, values as stored_values, where, zeros
 from ....ir.types import CanonicalPattern, SparsityPattern
 from ....linalg.sparse import positive_shift
-from ..common import const_int, index, inf_norm, loop, zeros
+from ..common import const_int, index
 from ..kkt.sparse import rows_cols
 
 _NORMAL_ATTEMPTS = 10
+
+
+class _ConvexCarry(NamedTuple):
+  P: Expr
+  shift: Expr
+  weight: Expr
+  count: Expr
 
 
 @dataclass(frozen=True, eq=False)
@@ -56,7 +66,7 @@ class Convexifier:
     """``base`` with the diagonal raised until it is positive definite, and the largest entry of what was added."""
     base = index_add(base, index(self.diag_slots), Expr.const(np.full(self.diag_slots.size, self.regularization)))
     shift = positive_shift(pack(base, self.pattern), self.regularization, "natural")
-    return index_add(base, index(self.diag_slots), shift), inf_norm(shift)
+    return index_add(base, index(self.diag_slots), shift), norm_inf(shift)
 
   def _on_pattern(self, hess: Expr) -> Expr:
     entries = stored_values(hess)
@@ -72,11 +82,12 @@ class Convexifier:
     a = stored_values(A)
     normal = segment_sum(gather(a, index(self.left)) * gather(a, index(self.right)), index(self.normal_slots), self.pattern.nnz)
 
-    def attempt(st: dict[str, Expr], pr: dict[str, Expr]) -> dict[str, Expr]:
-      P, shift = self._shifted(pr["H"] + st["weight"] * pr["normal"])
-      weight = where(st["count"] < 1, 1.0, 10.0 * st["weight"])
-      return {"P": P, "shift": shift, "weight": weight, "count": st["count"] + const_int(1)}
+    def attempt(st: _ConvexCarry) -> _ConvexCarry:
+      P, shift = self._shifted(H + st.weight * normal)
+      weight = where(st.count < 1, 1.0, 10.0 * st.weight)
+      return _ConvexCarry(P=P, shift=shift, weight=weight, count=st.count + const_int(1))
 
-    first = {"P": H, "shift": Expr.const(1.0), "weight": Expr.const(0.0), "count": const_int(0)}
-    done = loop(lambda st, _: st["shift"] > 0.0, attempt, first, {"H": H, "normal": normal}, _NORMAL_ATTEMPTS, "normal_curvature")
-    return pack(done["P"], self.pattern), done["shift"]
+    done, _ = while_loop(
+      lambda st: st.shift > 0.0, attempt, _ConvexCarry(H, Expr.const(1.0), Expr.const(0.0), const_int(0)), max_iter=_NORMAL_ATTEMPTS
+    )
+    return pack(done.P, self.pattern), done.shift

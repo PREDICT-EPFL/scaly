@@ -5,18 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cache
-from typing import Annotated, Any, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 
-from ....function.annotated import DenseTensor, Tup
-from ....function.model import Function
 from ....function.sugar import broadcast, scan
 from ....ir.expr import Expr, concat, gather, scatter
-from ....ir.types import TensorType
-from ..common import I64, index, unique_name
+from ..common import index
 
-I64_SCALAR = TensorType((), I64)
 _WINDOW = 64
 
 
@@ -143,20 +139,16 @@ class EntryLoop:
   def _stage(self, xs: Sequence[Expr], i: Expr) -> list[Expr]:
     return [x if k is None else gather(x, self._at(k, i)) for k, x in zip(self.slots, xs, strict=True)]
 
-  def _declare(self) -> Any:
-    return Tup.of(*(Annotated[DenseTensor, f"x{j}"] for j in range(len(self.reads))))
-
   def map(self, fn: Callable[..., Expr]) -> Expr:
     if self.run is None:
       return fn(*self._whole(slice(0, self.size)))
     run = self.run
     pieces = {p.start: fn(*self._whole(p)) for p in (slice(0, run.start), slice(run.stop, self.size)) if p.stop > p.start}
 
-    def step(i: Expr, xs: tuple[Expr, ...]) -> tuple[Expr]:
+    def ms_entries_map(i: Expr, *xs: Expr) -> tuple[Expr]:
       return (fn(*self._stage(xs, i)),)
 
-    body = Function.build(step, (Annotated[DenseTensor, I64_SCALAR], self._declare()), name=unique_name("ms_entries_map"))
-    _, (ys,) = scan(body, (), (self._xs(),), length=run.count, index=True)
+    _, (ys,) = scan(ms_entries_map, (), self._xs(), length=run.count, index=True)
     pieces[run.start] = ys.reshape((run.count * run.width,))
     parts = [pieces[k] for k in sorted(pieces)]
     return parts[0] if len(parts) == 1 else concat(parts)
@@ -170,15 +162,10 @@ class EntryLoop:
     if head.stop > head.start:
       target = scatter(target, index(self.ids[head]), fn(*self._whole(head)), combine=combine)
 
-    def step(t: Expr, i: Expr, xs: tuple[Expr, ...]) -> tuple[Expr]:
-      return (scatter(t, self._at(0, i), fn(*self._stage(xs, i)), combine=combine),)
+    def ms_entries_scatter(t: Expr, i: Expr, *xs: Expr) -> Expr:
+      return scatter(t, self._at(0, i), fn(*self._stage(xs, i)), combine=combine)
 
-    body = Function.build(
-      step,
-      (Annotated[DenseTensor, "target"], Annotated[DenseTensor, I64_SCALAR], self._declare()),
-      name=unique_name(f"ms_entries_{combine}"),
-    )
-    target, _ = scan(body, target, (self._xs(),), length=run.count, index=True)
+    target, _ = scan(ms_entries_scatter, target, self._xs(), length=run.count, index=True)
     if tail.stop > tail.start:
       target = scatter(target, index(self.ids[tail]), fn(*self._whole(tail)), combine=combine)
     return target

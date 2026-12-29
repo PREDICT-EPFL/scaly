@@ -8,10 +8,10 @@ from typing import Any
 
 import numpy as np
 
-from ....ir.expr import Expr, concat, equal, maximum, values as stored_values, where
+from ....ir.expr import Expr, concat, equal, maximum, norm_inf, values as stored_values, where, zeros
 from ...problem import Problem
 from ..bounds import BoundClassification
-from ..common import inf_norm, std_max, zeros
+from ..common import std_max
 
 # ``scaly-sqp`` treats a bound at or beyond this magnitude as absent.
 SQP_INF = 1e19
@@ -99,7 +99,7 @@ def violation(x: Expr, g: Expr, bounds: Bounds) -> Expr:
 
 
 def primal_residual(x: Expr, g: Expr, bounds: Bounds) -> Expr:
-  return std_max(inf_norm(excess(g, bounds.g_lb, bounds.g_ub)), inf_norm(excess(x, bounds.x_lb, bounds.x_ub)))
+  return std_max(norm_inf(excess(g, bounds.g_lb, bounds.g_ub)), norm_inf(excess(x, bounds.x_lb, bounds.x_ub)))
 
 
 def complementarity(v: Expr, lam: Expr, lo: Expr, hi: Expr) -> Expr:
@@ -107,12 +107,12 @@ def complementarity(v: Expr, lam: Expr, lo: Expr, hi: Expr) -> Expr:
   upper = lam > 0.0
   distance = where(upper, (hi - v).abs(), (v - lo).abs())
   absent = where(upper, hi >= SQP_INF, lo <= -SQP_INF)
-  return inf_norm(where(equal(lam, 0.0), 0.0, lam.abs() * where(absent, 1.0, distance)))
+  return norm_inf(where(equal(lam, 0.0), 0.0, lam.abs() * where(absent, 1.0, distance)))
 
 
 def stationarity(grad: Expr, jac: Expr | None, lam_box: Expr, lam_g: Expr) -> Expr:
   dual = grad + lam_box
-  return inf_norm(dual if jac is None else dual + jac.T @ lam_g)
+  return norm_inf(dual if jac is None else dual + jac.T @ lam_g)
 
 
 def largest(*parts: Expr | None) -> Expr:
@@ -120,5 +120,5 @@ def largest(*parts: Expr | None) -> Expr:
   out = Expr.const(0.0)
   for part in parts:
     if part is not None:
-      out = std_max(out, inf_norm(part if part.type.pattern is None else stored_values(part)))
+      out = std_max(out, norm_inf(part if part.type.pattern is None else stored_values(part)))
   return out

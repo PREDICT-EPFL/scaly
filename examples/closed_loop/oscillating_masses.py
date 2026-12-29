@@ -18,7 +18,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from piqp_scaly.benchmark_problems import oscillating_masses  # noqa: E402
-from scaly.solvers.generated.common import Layout  # noqa: E402
 from scaly.solvers.generated.qp_ipm import (  # noqa: E402
   FROM_SCALY_STATUS,
   MULTISTAGE_DENSE_BLOCKS,
@@ -48,7 +47,7 @@ def run_episode(steps: int = 40) -> tuple[np.ndarray, np.ndarray, list[Status]]:
   for _ in range(steps):
     status, solution, _ = solver.solve(state)
     statuses.append(FROM_SCALY_STATUS.get(int(status), Status.UNSOLVED))
-    controls.append(Layout(SOLUTION_FIELDS, ()).unpack(solution)["x"][nx : nx + MASSES])
+    controls.append(dict(zip(SOLUTION_FIELDS, solution, strict=True))["x"][nx : nx + MASSES])
     states.append(Ad @ states[-1] + Bd @ controls[-1])
     _, state = solver.update(state, solver.values(solver.update_inputs, b=np.concatenate([states[-1], qp.b[nx:]])))
   return np.array(states), np.array(controls), statuses

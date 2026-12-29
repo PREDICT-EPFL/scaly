@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, overload
 
 import numpy as np
 
-from ....ir.expr import Expr, concat, matmul, pack, pad, swapaxes, take, to_dense, values as stored_values, where
+from ....ir.expr import Expr, concat, matmul, pack, pad, swapaxes, take, to_dense, tril, values as stored_values
 from ....ir.types import CanonicalPattern, SparsityPattern
 from ..common import index
 from .periodic import EntryLoop, Read
@@ -91,16 +91,6 @@ def dense(X: Expr | None) -> Expr | None:
   return X if X is None or X.type.pattern is None else to_dense(X)
 
 
-def _kept(X: Expr, keep: Callable[[np.ndarray, np.ndarray], np.ndarray]) -> Expr:
-  pattern = X.type.pattern
-  assert pattern is not None
-  rows, cols = np.asarray(pattern.rows, dtype=np.int64), np.asarray(pattern.cols, dtype=np.int64)
-  kept = keep(rows, cols)
-  if kept.all():
-    return X
-  return pack(take(stored_values(X), index(np.flatnonzero(kept)), axis=-1), canonical(pattern.shape, rows[kept], cols[kept]))
-
-
 def padded(X: Expr, rows: int, cols: int) -> Expr:
   pattern = X.type.pattern
   assert pattern is not None
@@ -145,12 +135,7 @@ def lower(X: Expr) -> Expr: ...
 @overload
 def lower(X: None) -> None: ...
 def lower(X: Expr | None) -> Expr | None:
-  if X is None:
-    return None
-  if X.type.pattern is not None:
-    return _kept(X, lambda i, j: i >= j)
-  rows, cols = X.shape[-2:]
-  return where(Expr.const(np.tri(rows, cols, dtype=bool)), X, 0.0)
+  return None if X is None else tril(X)
 
 
 @overload
@@ -158,12 +143,7 @@ def strictly_lower(X: Expr) -> Expr: ...
 @overload
 def strictly_lower(X: None) -> None: ...
 def strictly_lower(X: Expr | None) -> Expr | None:
-  if X is None:
-    return None
-  if X.type.pattern is not None:
-    return _kept(X, lambda i, j: i > j)
-  rows, cols = X.shape[-2:]
-  return where(Expr.const(np.tri(rows, cols, k=-1, dtype=bool)), X, 0.0)
+  return None if X is None else tril(X, -1)
 
 
 def from_previous_stage(to_next: list[Expr | None], r: int, stages: range, shape: tuple[int, int]) -> Expr | None:

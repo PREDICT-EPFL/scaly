@@ -1,68 +1,77 @@
-"""Setup, expression-level partial updates, and CStruct-grouped Functions for ``qp_ipm`` (PIQP 0.7.0, Copyright (c) 2023, EPFL, BSD-2)."""
+"""Pure functional setup, partial updates, C-struct specs, and matrix-interface builder for ``qp_ipm`` (PIQP 0.7.0, Copyright (c) 2023, EPFL, BSD-2)."""
 
 from __future__ import annotations
 
-import dataclasses
-from types import SimpleNamespace
-from typing import Annotated, Any, NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 
-from ....function.annotated import AnyTensor, CSR, DenseTensor, RowMajor, Tup
+from ....function.concrete import ConcreteFunction
 from ....function.model import Function
-from ....ir.expr import Expr, equal, maximum, where
+from ....function.spec import _Leaf, _Tuple
+from ....ir.expr import Expr, all_ as sc_all, diag, equal, maximum, norm_inf, triu, where, zeros
+from ....ir.layout import sparse_layout
 from ....ir.types import SparsityPattern, TensorType
 from ...stats import ScalySolveStatus
-from ..common import (
-  F64,
-  I32,
-  INF,
-  Layout,
-  _flatten,
-  _nest,
-  all_true,
-  const_bool,
-  const_int,
-  fresh_names,
-  get_fields,
-  inf_norm,
-  on_rows,
-  set_fields,
-)
-from ..kkt import KKT, KKTUpdateOptions
-from ..kkt.block import MultistageKKT, SparseDataMultistageKKT
-from ..kkt.dense import DenseKKT
-from ..kkt.sparse import SparseKKT
+from ..common import F64, I32, INF, const_bool
+from ..kkt import KKTMatrices
 from .data import (
-  DenseQPProblem,
-  MultistageQPProblem,
+  DENSE,
+  MULTISTAGE_DENSE_BLOCKS,
+  MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA,
+  SPARSE,
   QPBackend,
-  QPProblem,
-  SolverVars,
-  SparseQPProblem,
+  QPForm,
   check_input_data,
+  pack_bound_side,
+  pack_box_side,
 )
 from .iteration import solve as solve_impl
-from .kkt_system import KKTSystem
-from .preconditioner import (
-  DenseRuizEquilibration,
-  MultistageRuizEquilibration,
-  RuizEquilibration,
-  SparseRuizEquilibration,
-)
-from .types import FROM_SCALY_STATUS, Info, QPSettings, Result, TO_SCALY_STATUS, Variables
-
-DENSE = QPBackend("dense", DenseQPProblem, DenseRuizEquilibration, DenseKKT)
-SPARSE = QPBackend("sparse", SparseQPProblem, SparseRuizEquilibration, SparseKKT)
-MULTISTAGE_DENSE_BLOCKS = QPBackend("multistage_dense_blocks", MultistageQPProblem, MultistageRuizEquilibration, MultistageKKT)
-MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA = QPBackend(
-  "multistage_dense_blocks_sparse_data", MultistageQPProblem, MultistageRuizEquilibration, SparseDataMultistageKKT
+from .preconditioner import equilibrate, scale_matrix, scale_P, scale_values
+from .types import (
+  FROM_SCALY_STATUS,
+  TO_SCALY_STATUS,
+  CostData,
+  EqData,
+  IneqData,
+  Info,
+  QPData,
+  QPSettings,
+  Scaling,
+  Variables,
 )
 
 RAW_INPUTS = ("P", "c", "A", "b", "G", "h_l", "h_u", "x_l", "x_u")
-SOLUTION_FIELDS = tuple(f.name for f in dataclasses.fields(Variables))
-INFO_FIELDS = tuple(f.name for f in dataclasses.fields(Info) if f.name != "status")
+SOLUTION_FIELDS = Variables._fields
+INFO_FIELDS = tuple(f for f in Info._fields if f != "status")
 _INTEGER_INFO = frozenset({"iter", "factor_retries", "no_primal_update", "no_dual_update"})
+
+
+class VectorData(NamedTuple):
+  """Scaled vector fields returned by ``update_vectors`` without touching any matrix or KKT term."""
+
+  c: Expr
+  b: Expr
+  h_l: Expr
+  h_u: Expr
+  x_l: Expr
+  x_u: Expr
+  h_l_mask: Expr
+  h_u_mask: Expr
+  x_l_mask: Expr
+  x_u_mask: Expr
+  bounds_crossed: Expr
+  bounds_nan: Expr
+
+
+def _tiny_cost_boost(form_or_backend: QPBackend, P_utri: Expr, c: Expr, threshold: float) -> tuple[Expr, Expr, Expr]:
+  if threshold <= 0.0:
+    return P_utri, c, Expr.const(1.0)
+  p_norm = norm_inf(P_utri.values()) if form_or_backend.is_sparse else norm_inf(P_utri)
+  cost_mag = maximum(p_norm, norm_inf(c))
+  is_tiny = (cost_mag > 0.0) & (cost_mag < threshold)
+  boost = where(is_tiny, 1.0 / where(cost_mag > 0.0, cost_mag, 1.0), 1.0)
+  return scale_values(P_utri, boost), c * boost, boost
 
 
 def setup(
@@ -88,71 +97,229 @@ def setup(
   bounds_nan: Expr | None = None,
   settings: QPSettings,
   backend: QPBackend,
-) -> tuple[QPProblem, Result, SolverVars, RuizEquilibration, KKTSystem, KKT]:
-  """PIQP 0.7.0 ``setup_impl`` on Scaly expressions."""
-  problem = backend.problem()
-  problem.resize(P.shape[0], A.shape[0] if A is not None else 0, G.shape[0] if G is not None else 0)
-  check_input_data(problem.n, problem.p, problem.m, P, c, A, b, G, h_l, h_u, x_l, x_u, setup=True)
+) -> tuple[QPForm, QPData]:
+  """PIQP 0.7.0 ``setup_impl`` returning immutable static ``QPForm`` and symbolic ``QPData``."""
+  n = P.shape[0]
+  p = A.shape[0] if A is not None else 0
+  m = G.shape[0] if G is not None else 0
+  check_input_data(n, p, m, P, c, A, b, G, h_l, h_u, x_l, x_u, setup=True)
 
-  problem.P_utri = problem.upper_triangular(P)
-  if A is not None:
-    problem.AT = problem.transpose(A)
-  if G is not None:
-    problem.GT = problem.transpose(G)
+  P_utri = triu(P)
+  AT = backend.transpose(A) if A is not None else backend.zero_matrix(n, 0)
+  GT = backend.transpose(G) if G is not None else backend.zero_matrix(n, 0)
+  b_vec = b if b is not None else zeros(0)
 
-  h_l_idx = np.arange(problem.m) if h_l_idx is None else h_l_idx
-  h_u_idx = np.arange(problem.m) if h_u_idx is None else h_u_idx
-  x_l_idx = np.arange(problem.n) if x_l_idx is None else x_l_idx
-  x_u_idx = np.arange(problem.n) if x_u_idx is None else x_u_idx
+  finite = lambda bound, idx, size: (
+    np.unique(np.asarray(np.arange(size) if idx is None else idx, dtype=np.int64)) if bound is not None else np.zeros(0, dtype=np.int64)
+  )
+  h_l_fin = finite(h_l, h_l_idx, m)
+  h_u_fin = finite(h_u, h_u_idx, m)
+  x_l_fin = finite(x_l, x_l_idx, n)
+  x_u_fin = finite(x_u, x_u_idx, n)
 
-  problem.c = c
-  if b is not None:
-    problem.b = b
-  problem.set_h_l(h_l, h_l_idx, h_l_mask)
-  problem.set_h_u(h_u, h_u_idx, h_u_mask)
-  problem.disable_inf_constraints()
-  problem.set_x_l(x_l, x_l_idx, x_l_mask)
-  problem.set_x_u(x_u, x_u_idx, x_u_mask)
-  if bounds_crossed is not None:
-    problem.bounds_crossed = bounds_crossed
-  if bounds_nan is not None:
-    problem.bounds_nan = bounds_nan
+  disabled = np.setdiff1d(np.arange(m, dtype=np.int64), np.union1d(h_l_fin, h_u_fin))
+  h_l_idx_eff = np.union1d(h_l_fin, disabled) if disabled.size > 0 else h_l_fin
+  h_u_idx_eff = np.union1d(h_u_fin, disabled) if disabled.size > 0 else h_u_fin
 
-  # Tiny-cost normalization: boosts (P, c) to O(1) only when 0 < max(|P|, |c|) < tiny_cost_threshold.
-  if settings.tiny_cost_threshold > 0.0:
-    cost_mag = maximum(problem.P_inf_norm(), inf_norm(problem.c))
-    is_tiny = (cost_mag > 0.0) & (cost_mag < settings.tiny_cost_threshold)
-    boost = where(is_tiny, 1.0 / where(cost_mag > 0.0, cost_mag, 1.0), 1.0)
-    problem.cost_boost = boost
-    problem.P_utri = problem.scale_P_scalar(boost)
-    problem.c = problem.c * boost
+  h_l_v, h_l_m = pack_bound_side(h_l, h_l_fin, disabled, -1.0, h_l_mask)
+  h_u_v, h_u_m = pack_bound_side(h_u, h_u_fin, disabled, 1.0, h_u_mask)
+  x_l_v, x_l_m = pack_box_side(x_l, x_l_fin, x_l_mask)
+  x_u_v, x_u_m = pack_box_side(x_u, x_u_fin, x_u_mask)
+
+  # Zero out statically disabled rows of G before equilibration.
+  if disabled.size > 0 and m > 0:
+    if not backend.is_sparse:
+      keep = np.ones(m, dtype=np.float64)
+      keep[disabled] = 0.0
+      GT = GT * Expr.const(keep)[None, :]
+    else:
+      from ..kkt.sparse import pattern_of
+      from ....ir.expr import index_set, pack
+      from ..common import index
+
+      pat = pattern_of(GT)
+      in_dis = np.flatnonzero(np.isin(np.asarray(pat.cols, dtype=np.int64), disabled))
+      if in_dis.size > 0:
+        GT = pack(index_set(GT.values(), index(in_dis), zeros(int(in_dis.size))), pat)
+
+  P_utri, c_vec, cost_boost = _tiny_cost_boost(backend, P_utri, c, settings.tiny_cost_threshold)
+
+  P_s, AT_s, GT_s, c_s, b_s, h_l_s, h_u_s, x_l_s, x_u_s, scaling = equilibrate(
+    backend,
+    n,
+    p,
+    m,
+    P_utri,
+    AT,
+    GT,
+    c_vec,
+    b_vec,
+    h_l_v,
+    h_u_v,
+    x_l_v,
+    x_u_v,
+    h_l_idx=h_l_idx_eff,
+    h_u_idx=h_u_idx_eff,
+    x_l_idx=x_l_fin,
+    x_u_idx=x_u_fin,
+    cost_boost=cost_boost,
+    scale_cost=settings.preconditioner_scale_cost,
+    max_iter=settings.preconditioner_iter,
+  )
+
+  mats = KKTMatrices(P_s, AT_s, GT_s)
+  form = QPForm.build(
+    n=n,
+    p=p,
+    m=m,
+    mats=mats,
+    backend=backend,
+    h_l_finite=h_l_fin,
+    h_u_finite=h_u_fin,
+    x_l_finite=x_l_fin,
+    x_u_finite=x_u_fin,
+    has_h_l_mask=h_l_mask is not None,
+    has_h_u_mask=h_u_mask is not None,
+    has_x_l_mask=x_l_mask is not None,
+    has_x_u_mask=x_u_mask is not None,
+  )
+  prep = form.kkt.prepare(mats)
+  data = QPData(
+    cost=CostData(P_s, c_s, diag(P_s), prep.P),
+    eq=EqData(AT_s, b_s, prep.A),
+    ineq=IneqData(
+      GT_s,
+      h_l_s,
+      h_u_s,
+      x_l_s,
+      x_u_s,
+      h_l_m,
+      h_u_m,
+      x_l_m,
+      x_u_m,
+      const_bool(False) if bounds_crossed is None else bounds_crossed,
+      const_bool(False) if bounds_nan is None else bounds_nan,
+      prep.G,
+    ),
+    scaling=scaling,
+  )
+  return form, data
+
+
+def update_cost_part(form: QPForm, scaling: Scaling, P: Expr, c: Expr) -> CostData:
+  """Recompute only ``CostData`` under a fixed ``scaling`` (no untouched parts read)."""
+  dx = scaling.delta[: form.n]
+  P_s = scale_P(form.backend, scale_values(triu(P), scaling.cost_boost * scaling.c), dx)
+  c_s = (c * scaling.cost_boost) * (scaling.c * dx)
+  return CostData(P_s, c_s, diag(P_s), form.kkt.prepare_P(P_s))
+
+
+def update_eq_part(form: QPForm, scaling: Scaling, A: Expr | None, b: Expr | None) -> EqData:
+  """Recompute only ``EqData`` (including ``A^T A``) under a fixed ``scaling``."""
+  if form.p == 0:
+    AT_s = form.backend.zero_matrix(form.n, 0)
+    return EqData(AT_s, zeros(0), form.kkt.prepare_A(AT_s))
+  assert A is not None and b is not None
+  dx, dy = scaling.delta[: form.n], scaling.delta[form.n : form.n + form.p]
+  AT_s = scale_matrix(form.backend, form.backend.transpose(A), dx, dy)
+  return EqData(AT_s, b * dy, form.kkt.prepare_A(AT_s))
+
+
+def update_ineq_part(
+  form: QPForm,
+  scaling: Scaling,
+  G: Expr | None = None,
+  h_l: Expr | None = None,
+  h_u: Expr | None = None,
+  x_l: Expr | None = None,
+  x_u: Expr | None = None,
+  *,
+  h_l_mask: Expr | None = None,
+  h_u_mask: Expr | None = None,
+  x_l_mask: Expr | None = None,
+  x_u_mask: Expr | None = None,
+  bounds_crossed: Expr | None = None,
+  bounds_nan: Expr | None = None,
+) -> IneqData:
+  """Recompute only ``IneqData`` under a fixed ``scaling``."""
+  dx, dz = scaling.delta[: form.n], scaling.delta[form.n + form.p :]
+  if form.m > 0:
+    assert G is not None
+    GT_s = scale_matrix(form.backend, form.zero_disabled_G_rows(form.backend.transpose(G)), dx, dz)
   else:
-    problem.cost_boost = Expr.const(1.0)
+    GT_s = form.backend.zero_matrix(form.n, 0)
 
-  finite = lambda bound, idx: np.unique(np.asarray(idx, dtype=np.int64)) if bound is not None else np.zeros(0, dtype=np.int64)  # noqa: E731
-  problem.h_l_finite, problem.h_u_finite = finite(h_l, h_l_idx), finite(h_u, h_u_idx)
-  problem.x_l_finite, problem.x_u_finite = finite(x_l, x_l_idx), finite(x_u, x_u_idx)
+  h_l_v, h_l_m = pack_bound_side(h_l, form.h_l_finite, form.disabled_h, -1.0, h_l_mask)
+  h_u_v, h_u_m = pack_bound_side(h_u, form.h_u_finite, form.disabled_h, 1.0, h_u_mask)
+  x_l_v, x_l_m = pack_box_side(x_l, form.x_l_finite, x_l_mask)
+  x_u_v, x_u_m = pack_box_side(x_u, form.x_u_finite, x_u_mask)
 
-  result = Result()
-  result.resize(*problem.variable_sizes())
-  solver_vars = SolverVars()
-  solver_vars.resize(problem)
+  h_l_s = h_l_v * dz[form.h_l_idx] if form.n_h_l > 0 else h_l_v
+  h_u_s = h_u_v * dz[form.h_u_idx] if form.n_h_u > 0 else h_u_v
+  x_l_s = x_l_v * scaling.delta_b[form.x_l_idx] if form.n_x_l > 0 else x_l_v
+  x_u_s = x_u_v * scaling.delta_b[form.x_u_idx] if form.n_x_u > 0 else x_u_v
+  return IneqData(
+    GT_s,
+    h_l_s,
+    h_u_s,
+    x_l_s,
+    x_u_s,
+    h_l_m,
+    h_u_m,
+    x_l_m,
+    x_u_m,
+    const_bool(False) if bounds_crossed is None else bounds_crossed,
+    const_bool(False) if bounds_nan is None else bounds_nan,
+    form.kkt.prepare_G(GT_s),
+  )
 
-  preconditioner = backend.preconditioner()
-  preconditioner.init(problem)
-  preconditioner.scale_data(problem, False, settings.preconditioner_scale_cost, settings.preconditioner_iter)
 
-  kkt_system = KKTSystem()
-  kkt_system.init(problem)
-  kkt = backend.kkt(problem)
-  return problem, result, solver_vars, preconditioner, kkt_system, kkt
+def update_vectors_part(
+  form: QPForm,
+  scaling: Scaling,
+  c: Expr,
+  b: Expr | None = None,
+  h_l: Expr | None = None,
+  h_u: Expr | None = None,
+  x_l: Expr | None = None,
+  x_u: Expr | None = None,
+  *,
+  h_l_mask: Expr | None = None,
+  h_u_mask: Expr | None = None,
+  x_l_mask: Expr | None = None,
+  x_u_mask: Expr | None = None,
+  bounds_crossed: Expr | None = None,
+  bounds_nan: Expr | None = None,
+) -> VectorData:
+  """Scale only the vector fields under a fixed ``scaling``, leaving all matrices and KKT terms untouched."""
+  dx = scaling.delta[: form.n]
+  dy = scaling.delta[form.n : form.n + form.p]
+  dz = scaling.delta[form.n + form.p :]
+  c_s = (c * scaling.cost_boost) * (scaling.c * dx)
+  b_s = (b * dy) if (form.p > 0 and b is not None) else zeros(0)
+  h_l_v, h_l_m = pack_bound_side(h_l, form.h_l_finite, form.disabled_h, -1.0, h_l_mask)
+  h_u_v, h_u_m = pack_bound_side(h_u, form.h_u_finite, form.disabled_h, 1.0, h_u_mask)
+  x_l_v, x_l_m = pack_box_side(x_l, form.x_l_finite, x_l_mask)
+  x_u_v, x_u_m = pack_box_side(x_u, form.x_u_finite, x_u_mask)
+  return VectorData(
+    c=c_s,
+    b=b_s,
+    h_l=h_l_v * dz[form.h_l_idx] if form.n_h_l > 0 else h_l_v,
+    h_u=h_u_v * dz[form.h_u_idx] if form.n_h_u > 0 else h_u_v,
+    x_l=x_l_v * scaling.delta_b[form.x_l_idx] if form.n_x_l > 0 else x_l_v,
+    x_u=x_u_v * scaling.delta_b[form.x_u_idx] if form.n_x_u > 0 else x_u_v,
+    h_l_mask=h_l_m,
+    h_u_mask=h_u_m,
+    x_l_mask=x_l_m,
+    x_u_mask=x_u_m,
+    bounds_crossed=const_bool(False) if bounds_crossed is None else bounds_crossed,
+    bounds_nan=const_bool(False) if bounds_nan is None else bounds_nan,
+  )
 
 
 def update(
-  problem: QPProblem,
-  preconditioner: RuizEquilibration,
-  kkt_system: Any,
-  kkt: KKT,
+  form: QPForm,
+  data: QPData,
   P: Expr | None = None,
   c: Expr | None = None,
   A: Expr | None = None,
@@ -174,186 +341,174 @@ def update(
   bounds_crossed: Expr | None = None,
   bounds_nan: Expr | None = None,
   settings: QPSettings,
-) -> Expr:
-  """Expression-level partial update of any subset of QP data.
+) -> tuple[QPData, Expr]:
+  """Pure functional partial update of any subset of QP data.
 
-  When ``settings.preconditioner_reuse_on_update`` holds or no matrix changed, keeps the stored
-  equilibration and scales ONLY the given parts without unscaling or reading untouched parts.
-  Otherwise follows PIQP's full re-equilibration.
+  When ``settings.preconditioner_reuse_on_update`` holds or no matrix changed, keeps ``data.scaling``
+  and scales only the supplied inputs without reading untouched parts. Otherwise unscales and runs
+  a fresh Ruiz equilibration (matching PIQP's default update behavior).
   """
-  check_input_data(problem.n, problem.p, problem.m, P, c, A, b, G, h_l, h_u, x_l, x_u)
+  n, p, m = form.n, form.p, form.m
+  check_input_data(n, p, m, P, c, A, b, G, h_l, h_u, x_l, x_u)
 
   bounds_kept = const_bool(True)
-  if not problem.has_runtime_masks:
-    for name, bound, idx, finite, size, lower in (
-      ("h_l", h_l, h_l_idx, problem.h_l_finite, problem.m, True),
-      ("h_u", h_u, h_u_idx, problem.h_u_finite, problem.m, False),
-      ("x_l", x_l, x_l_idx, problem.x_l_finite, problem.n, True),
-      ("x_u", x_u, x_u_idx, problem.x_u_finite, problem.n, False),
+  if not form.has_runtime_masks:
+    for name, bound, idx, fin, size, lower in (
+      ("h_l", h_l, h_l_idx, form.h_l_finite, m, True),
+      ("h_u", h_u, h_u_idx, form.h_u_finite, m, False),
+      ("x_l", x_l, x_l_idx, form.x_l_finite, n, True),
+      ("x_u", x_u, x_u_idx, form.x_u_finite, n, False),
     ):
       if bound is not None:
-        bounds_kept = bounds_kept & _keeps_finite_entries(name, bound, np.arange(size) if idx is None else idx, finite, lower)
-
-  if bounds_crossed is not None:
-    problem.bounds_crossed = bounds_crossed
-  if bounds_nan is not None:
-    problem.bounds_nan = bounds_nan
+        bounds_kept = bounds_kept & _keeps_finite_entries(name, bound, np.arange(size) if idx is None else idx, fin, lower)
 
   has_matrix_update = P is not None or A is not None or G is not None
-  reuse_preconditioner = settings.preconditioner_reuse_on_update or not has_matrix_update
+  reuse = settings.preconditioner_reuse_on_update or not has_matrix_update
 
-  if reuse_preconditioner:
-    # Fast path: keep scaling, NEVER touch omitted parts!
-    update_options = KKTUpdateOptions.KKT_UPDATE_NONE
-    n, p, m = problem.n, problem.p, problem.m
-    delta_x = preconditioner.delta[:n]
-    delta_y = preconditioner.delta[n : n + p]
-    delta_z = preconditioner.delta[n + p :]
+  sc = data.scaling
+  dx, dy, dz = sc.delta[:n], sc.delta[n : n + p], sc.delta[n + p :]
 
+  if reuse:
+    cost, eq, ineq = data.cost, data.eq, data.ineq
     if P is not None:
-      P_utri = problem.upper_triangular(P)
-      if not problem.same_structure(P_utri, problem.P_utri):
+      P_utri = triu(P)
+      if not form.backend.same_structure(P_utri, cost.P_utri):
         raise ValueError("P nonzeros mismatch")
-      problem.P_utri = P_utri
-      problem.P_utri = problem.scale_P_scalar(problem.cost_boost)
-      problem.P_utri = preconditioner.scale_P(preconditioner.scale_values(problem.P_utri, preconditioner.c), delta_x)
-      update_options |= KKTUpdateOptions.KKT_UPDATE_P
-
+      P_s = scale_P(form.backend, scale_values(P_utri, sc.cost_boost * sc.c), dx)
+      cost = cost._replace(P_utri=P_s, P_diag=diag(P_s), kkt=form.kkt.prepare_P(P_s))
     if c is not None:
-      problem.c = (c * problem.cost_boost) * (preconditioner.c * delta_x)
-
+      cost = cost._replace(c=(c * sc.cost_boost) * (sc.c * dx))
     if A is not None:
-      AT = problem.transpose(A)
-      if not problem.same_structure(AT, problem.AT):
+      AT = form.backend.transpose(A)
+      if not form.backend.same_structure(AT, eq.AT):
         raise ValueError("A nonzeros mismatch")
-      problem.AT = preconditioner.scale_matrix(AT, delta_x, delta_y)
-      update_options |= KKTUpdateOptions.KKT_UPDATE_A
-
+      AT_s = scale_matrix(form.backend, AT, dx, dy)
+      eq = eq._replace(AT=AT_s, kkt=form.kkt.prepare_A(AT_s))
     if b is not None:
-      problem.b = b * delta_y
-
+      eq = eq._replace(b=b * dy)
     if G is not None:
-      GT = problem.transpose(G)
-      if not problem.same_structure(GT, problem.GT):
+      GT = form.backend.transpose(G)
+      if not form.backend.same_structure(GT, ineq.GT):
         raise ValueError("G nonzeros mismatch")
-      problem.GT = GT
-      # Zero out statically disabled rows before scaling.
-      disabled = np.setdiff1d(np.arange(m), np.union1d(problem.h_l_finite, problem.h_u_finite))
-      for i in disabled:
-        problem.set_G_row_zero(int(i))
-      problem.GT = preconditioner.scale_matrix(problem.GT, delta_x, delta_z)
-      update_options |= KKTUpdateOptions.KKT_UPDATE_G
-
+      GT_s = scale_matrix(form.backend, form.zero_disabled_G_rows(GT), dx, dz)
+      ineq = ineq._replace(GT=GT_s, kkt=form.kkt.prepare_G(GT_s))
     if h_l is not None:
-      idx_l = np.arange(m) if h_l_idx is None else h_l_idx
-      problem.set_h_l(h_l, idx_l, h_l_mask)
-      disabled = np.setdiff1d(np.arange(m), np.union1d(problem.h_l_finite, problem.h_u_finite))
-      if len(disabled) > 0:
-        from .data import _with_rows
-
-        problem.h_l, problem.h_l_idx, problem.h_l_mask = _with_rows(problem.h_l, problem.h_l_idx, problem.h_l_mask, disabled, -1.0)
-        problem.n_h_l = len(problem.h_l_idx)
-      problem.h_l = problem.h_l * _at_rows_scale(delta_z, problem.h_l_idx)
-
+      v_l, m_l = pack_bound_side(h_l, form.h_l_finite, form.disabled_h, -1.0, h_l_mask)
+      ineq = ineq._replace(h_l=v_l * dz[form.h_l_idx] if form.n_h_l > 0 else v_l, h_l_mask=m_l)
     if h_u is not None:
-      idx_u = np.arange(m) if h_u_idx is None else h_u_idx
-      problem.set_h_u(h_u, idx_u, h_u_mask)
-      disabled = np.setdiff1d(np.arange(m), np.union1d(problem.h_l_finite, problem.h_u_finite))
-      if len(disabled) > 0:
-        from .data import _with_rows
-
-        problem.h_u, problem.h_u_idx, problem.h_u_mask = _with_rows(problem.h_u, problem.h_u_idx, problem.h_u_mask, disabled, 1.0)
-        problem.n_h_u = len(problem.h_u_idx)
-      problem.h_u = problem.h_u * _at_rows_scale(delta_z, problem.h_u_idx)
-
+      v_u, m_u = pack_bound_side(h_u, form.h_u_finite, form.disabled_h, 1.0, h_u_mask)
+      ineq = ineq._replace(h_u=v_u * dz[form.h_u_idx] if form.n_h_u > 0 else v_u, h_u_mask=m_u)
     if x_l is not None:
-      idx_xl = np.arange(n) if x_l_idx is None else x_l_idx
-      problem.set_x_l(x_l, idx_xl, x_l_mask)
-      if problem.n_x_l > 0:
-        from ..common import index as idx_expr
-        from ....ir.expr import gather, index_set
-
-        first = idx_expr(np.arange(problem.n_x_l))
-        problem.x_l = index_set(
-          problem.x_l, first, gather(problem.x_l, first) * gather(preconditioner.delta_b, idx_expr(problem.x_l_idx[: problem.n_x_l]))
-        )
-
+      v_xl, m_xl = pack_box_side(x_l, form.x_l_finite, x_l_mask)
+      ineq = ineq._replace(x_l=v_xl * sc.delta_b[form.x_l_idx] if form.n_x_l > 0 else v_xl, x_l_mask=m_xl)
     if x_u is not None:
-      idx_xu = np.arange(n) if x_u_idx is None else x_u_idx
-      problem.set_x_u(x_u, idx_xu, x_u_mask)
-      if problem.n_x_u > 0:
-        from ..common import index as idx_expr
-        from ....ir.expr import gather, index_set
+      v_xu, m_xu = pack_box_side(x_u, form.x_u_finite, x_u_mask)
+      ineq = ineq._replace(x_u=v_xu * sc.delta_b[form.x_u_idx] if form.n_x_u > 0 else v_xu, x_u_mask=m_xu)
+    if bounds_crossed is not None:
+      ineq = ineq._replace(bounds_crossed=bounds_crossed)
+    if bounds_nan is not None:
+      ineq = ineq._replace(bounds_nan=bounds_nan)
+    return QPData(cost, eq, ineq, sc), bounds_kept
 
-        first = idx_expr(np.arange(problem.n_x_u))
-        problem.x_u = index_set(
-          problem.x_u, first, gather(problem.x_u, first) * gather(preconditioner.delta_b, idx_expr(problem.x_u_idx[: problem.n_x_u]))
-        )
-
-    kkt_system.update_data(problem, update_options, kkt)
-    return bounds_kept
-
-  # Full rescale path (matching PIQP's preconditioner_reuse_on_update=False).
-  preconditioner.unscale_data(problem)
-  # Undo previous cost_boost on unscaled P_utri and c before replacing or recomputing.
-  inv_boost = 1.0 / problem.cost_boost
-  problem.P_utri = problem.scale_P_scalar(inv_boost)
-  problem.c = problem.c * inv_boost
+  # Full re-equilibration path: unscale retained parts, substitute supplied parts, re-run Ruiz.
+  dx_inv, dy_inv, dz_inv = sc.delta_inv[:n], sc.delta_inv[n : n + p], sc.delta_inv[n + p :]
+  inv_boost = 1.0 / sc.cost_boost
 
   if P is not None:
-    P_utri = problem.upper_triangular(P)
-    if not problem.same_structure(P_utri, problem.P_utri):
+    P_utri = triu(P)
+    if not form.backend.same_structure(P_utri, data.cost.P_utri):
       raise ValueError("P nonzeros mismatch")
-    problem.P_utri = P_utri
-  if A is not None:
-    AT = problem.transpose(A)
-    if not problem.same_structure(AT, problem.AT):
-      raise ValueError("A nonzeros mismatch")
-    problem.AT = AT
-  if G is not None:
-    GT = problem.transpose(G)
-    if not problem.same_structure(GT, problem.GT):
-      raise ValueError("G nonzeros mismatch")
-    problem.GT = GT
-  if c is not None:
-    problem.c = c
-  if b is not None:
-    problem.b = b
-  if h_l is not None:
-    problem.set_h_l(h_l, np.arange(problem.m) if h_l_idx is None else h_l_idx, h_l_mask)
-  if h_u is not None:
-    problem.set_h_u(h_u, np.arange(problem.m) if h_u_idx is None else h_u_idx, h_u_mask)
-  if h_l is not None or h_u is not None:
-    if h_l is None:
-      problem.set_h_l(on_rows(problem.h_l, problem.h_l_idx, problem.m), problem.h_l_finite, problem.h_l_mask)
-    if h_u is None:
-      problem.set_h_u(on_rows(problem.h_u, problem.h_u_idx, problem.m), problem.h_u_finite, problem.h_u_mask)
-    problem.disable_inf_constraints()
-  if x_l is not None:
-    problem.set_x_l(x_l, np.arange(problem.n) if x_l_idx is None else x_l_idx, x_l_mask)
-  if x_u is not None:
-    problem.set_x_u(x_u, np.arange(problem.n) if x_u_idx is None else x_u_idx, x_u_mask)
-
-  if settings.tiny_cost_threshold > 0.0:
-    cost_mag = maximum(problem.P_inf_norm(), inf_norm(problem.c))
-    is_tiny = (cost_mag > 0.0) & (cost_mag < settings.tiny_cost_threshold)
-    boost = where(is_tiny, 1.0 / where(cost_mag > 0.0, cost_mag, 1.0), 1.0)
-    problem.cost_boost = boost
-    problem.P_utri = problem.scale_P_scalar(boost)
-    problem.c = problem.c * boost
   else:
-    problem.cost_boost = Expr.const(1.0)
+    P_utri = scale_values(scale_P(form.backend, scale_values(data.cost.P_utri, sc.c_inv), dx_inv), inv_boost)
 
-  preconditioner.scale_data(problem, False, settings.preconditioner_scale_cost, settings.preconditioner_iter)
-  update_options = KKTUpdateOptions.KKT_UPDATE_P | KKTUpdateOptions.KKT_UPDATE_A | KKTUpdateOptions.KKT_UPDATE_G
-  kkt_system.update_data(problem, update_options, kkt)
-  return bounds_kept
+  c_vec = c if c is not None else (data.cost.c * (sc.c_inv * dx_inv)) * inv_boost
 
+  if A is not None:
+    AT = form.backend.transpose(A)
+    if not form.backend.same_structure(AT, data.eq.AT):
+      raise ValueError("A nonzeros mismatch")
+  else:
+    AT = scale_matrix(form.backend, data.eq.AT, dx_inv, dy_inv) if p > 0 else data.eq.AT
 
-def _at_rows_scale(delta_z: Expr, idx: np.ndarray) -> Expr:
-  from ..common import at_rows
+  b_vec = b if b is not None else (data.eq.b * dy_inv if p > 0 else data.eq.b)
 
-  return at_rows(delta_z, idx)
+  if G is not None:
+    GT = form.backend.transpose(G)
+    if not form.backend.same_structure(GT, data.ineq.GT):
+      raise ValueError("G nonzeros mismatch")
+    GT = form.zero_disabled_G_rows(GT)
+  else:
+    GT = scale_matrix(form.backend, data.ineq.GT, dx_inv, dz_inv) if m > 0 else data.ineq.GT
+
+  if h_l is not None:
+    h_l_v, h_l_m = pack_bound_side(h_l, form.h_l_finite, form.disabled_h, -1.0, h_l_mask)
+  else:
+    h_l_v = data.ineq.h_l * dz_inv[form.h_l_idx] if form.n_h_l > 0 else data.ineq.h_l
+    h_l_m = data.ineq.h_l_mask
+
+  if h_u is not None:
+    h_u_v, h_u_m = pack_bound_side(h_u, form.h_u_finite, form.disabled_h, 1.0, h_u_mask)
+  else:
+    h_u_v = data.ineq.h_u * dz_inv[form.h_u_idx] if form.n_h_u > 0 else data.ineq.h_u
+    h_u_m = data.ineq.h_u_mask
+
+  if x_l is not None:
+    x_l_v, x_l_m = pack_box_side(x_l, form.x_l_finite, x_l_mask)
+  else:
+    x_l_v = data.ineq.x_l * sc.delta_b_inv[form.x_l_idx] if form.n_x_l > 0 else data.ineq.x_l
+    x_l_m = data.ineq.x_l_mask
+
+  if x_u is not None:
+    x_u_v, x_u_m = pack_box_side(x_u, form.x_u_finite, x_u_mask)
+  else:
+    x_u_v = data.ineq.x_u * sc.delta_b_inv[form.x_u_idx] if form.n_x_u > 0 else data.ineq.x_u
+    x_u_m = data.ineq.x_u_mask
+
+  P_utri, c_vec, cost_boost = _tiny_cost_boost(form.backend, P_utri, c_vec, settings.tiny_cost_threshold)
+  P_s, AT_s, GT_s, c_s, b_s, h_l_s, h_u_s, x_l_s, x_u_s, new_sc = equilibrate(
+    form.backend,
+    n,
+    p,
+    m,
+    P_utri,
+    AT,
+    GT,
+    c_vec,
+    b_vec,
+    h_l_v,
+    h_u_v,
+    x_l_v,
+    x_u_v,
+    h_l_idx=form.h_l_idx,
+    h_u_idx=form.h_u_idx,
+    x_l_idx=form.x_l_idx,
+    x_u_idx=form.x_u_idx,
+    cost_boost=cost_boost,
+    scale_cost=settings.preconditioner_scale_cost,
+    max_iter=settings.preconditioner_iter,
+  )
+  mats = KKTMatrices(P_s, AT_s, GT_s)
+  prep = form.kkt.prepare(mats)
+  new_data = QPData(
+    cost=CostData(P_s, c_s, diag(P_s), prep.P),
+    eq=EqData(AT_s, b_s, prep.A),
+    ineq=IneqData(
+      GT_s,
+      h_l_s,
+      h_u_s,
+      x_l_s,
+      x_u_s,
+      h_l_m,
+      h_u_m,
+      x_l_m,
+      x_u_m,
+      data.ineq.bounds_crossed if bounds_crossed is None else bounds_crossed,
+      data.ineq.bounds_nan if bounds_nan is None else bounds_nan,
+      prep.G,
+    ),
+    scaling=new_sc,
+  )
+  return new_data, bounds_kept
 
 
 def _keeps_finite_entries(name: str, bound: Expr, idx: np.ndarray, finite: np.ndarray, lower: bool) -> Expr:
@@ -362,76 +517,102 @@ def _keeps_finite_entries(name: str, bound: Expr, idx: np.ndarray, finite: np.nd
   is_finite = bound > -INF if lower else bound < INF
   expected = np.zeros(bound.shape[0], dtype=bool)
   expected[finite] = True
-  return all_true(equal(is_finite, Expr.const(expected)))
+  return sc_all(equal(is_finite, Expr.const(expected)))
 
 
-# ------------------ Grouped CStruct Data & Exported Functions ------------------
+# ------------------ Shared C-Struct Specs for QPData / VectorData ------------------
 
 
-def _group_fields(problem: QPProblem, kkt: KKT) -> dict[str, dict[str, tuple[str, ...]]]:
-  """Partition all solver state fields into four independent parts: ``cost``, ``eq``, ``ineq``, ``scaling``."""
-  kkt_params = kkt.param_fields(problem)
-  cost_kkt = tuple(f for f in kkt_params if f == "P_strict_utri" or f.startswith("P_"))
-  eq_kkt = tuple(f for f in kkt_params if f == "AT_A" or f.startswith("AT_") or f.startswith("AtA_"))
-  ineq_kkt = tuple(f for f in kkt_params if f.startswith("GT_"))
-  assert set(cost_kkt) | set(eq_kkt) | set(ineq_kkt) == set(kkt_params), f"unclassified KKT param fields: {kkt_params}"
-
-  masks = tuple(name for name in ("h_l_mask", "h_u_mask", "x_l_mask", "x_u_mask") if getattr(problem, name) is not None)
-  groups: dict[str, dict[str, tuple[str, ...]]] = {
-    "cost": {
-      "problem": ("P_utri", "c"),
-      "kkt_system": ("P_diag",),
-      **({"kkt": cost_kkt} if cost_kkt else {}),
-    },
-    "eq": {
-      "problem": (("AT", "b") if problem.p > 0 else ("b",)),
-      **({"kkt": eq_kkt} if eq_kkt else {}),
-    },
-    "ineq": {
-      "problem": (
-        *(("GT",) if problem.m > 0 else ()),
-        *(("h_l",) if problem.n_h_l > 0 else ()),
-        *(("h_u",) if problem.n_h_u > 0 else ()),
-        "x_l",
-        "x_u",
-        "bounds_crossed",
-        "bounds_nan",
-        *masks,
-      ),
-      **({"kkt": ineq_kkt} if ineq_kkt else {}),
-    },
-    "scaling": {
-      "problem": ("x_b_scaling", "cost_boost"),
-      "preconditioner": ("c", "c_inv", "delta", "delta_inv", "delta_b", "delta_b_inv"),
-    },
-  }
-  return groups
+def _leaf(name: str, expr: Expr) -> _Leaf:
+  t = TensorType(expr.type.shape, expr.type.dtype, diff=False, pattern=expr.type.pattern)
+  return _Leaf(name, t, layout=sparse_layout(t.pattern, "csr") if t.pattern is not None else None)
 
 
-def _struct_annotation(name: str, values: dict[str, Expr]) -> Any:
-  """One ``CStruct`` ``Tup`` annotation holding every field in ``values`` (nested if more than 8 fields)."""
-  items = [Annotated[AnyTensor, v.type, field_name, CSR if v.type.pattern is not None else RowMajor] for field_name, v in values.items()]
-  if len(items) <= 8:
-    return Tup.of(*items, name=name, c_struct=True)
-  chunks = [_nest(items[i : i + 8], Tup.of) if len(items[i : i + 8]) > 1 else items[i] for i in range(0, len(items), 8)]
-  return _nest(chunks, Tup.of) if len(chunks) > 8 else Tup.of(*chunks, name=name, c_struct=True)
+def _record_spec(
+  struct_name: str, cls: Any, named_exprs: list[tuple[str, Expr]], kkt_exprs: tuple[Expr, ...] = (), kkt_names: tuple[str, ...] = ()
+) -> _Tuple:
+  """Build a C-struct ``_Tuple`` whose Python value is ``cls`` and whose C struct holds flat named fields."""
+  parts: list[Any] = [_leaf(f"{struct_name}_{fname}", expr) for fname, expr in named_exprs]
+  fields: list[str] = [fname for fname, _ in named_exprs]
+  if kkt_names or cls in (CostData, EqData, IneqData):
+    kkt_leaves = tuple(_leaf(f"{struct_name}_{kname}", expr) for kname, expr in zip(kkt_names, kkt_exprs, strict=True))
+    parts.append(_Tuple(kkt_leaves))
+    fields.extend(kkt_names)
+  return _Tuple(tuple(parts), struct=struct_name, cls=cls, fields=tuple(fields))
 
 
-def _pack_struct(names: tuple[str, ...], values: dict[str, Expr]) -> tuple[Expr, ...]:
-  return tuple(values[name] for name in names)
+def qp_data_specs(form: QPForm, template: QPData) -> tuple[_Tuple, dict[str, _Tuple]]:
+  """Build C-struct specs for ``QPData`` and its four parts, returning real ``NamedTuple`` records in Python."""
+  kkt_p_names, kkt_a_names, kkt_g_names = form.kkt.prepared_field_names()
+  cost_spec = _record_spec(
+    "cost",
+    CostData,
+    [("P_utri", template.cost.P_utri), ("c", template.cost.c), ("P_diag", template.cost.P_diag)],
+    template.cost.kkt,
+    kkt_p_names,
+  )
+  eq_spec = _record_spec(
+    "eq",
+    EqData,
+    [("AT", template.eq.AT), ("b", template.eq.b)],
+    template.eq.kkt,
+    kkt_a_names,
+  )
+  ineq_spec = _record_spec(
+    "ineq",
+    IneqData,
+    [
+      ("GT", template.ineq.GT),
+      ("h_l", template.ineq.h_l),
+      ("h_u", template.ineq.h_u),
+      ("x_l", template.ineq.x_l),
+      ("x_u", template.ineq.x_u),
+      ("h_l_mask", template.ineq.h_l_mask),
+      ("h_u_mask", template.ineq.h_u_mask),
+      ("x_l_mask", template.ineq.x_l_mask),
+      ("x_u_mask", template.ineq.x_u_mask),
+      ("bounds_crossed", template.ineq.bounds_crossed),
+      ("bounds_nan", template.ineq.bounds_nan),
+    ],
+    template.ineq.kkt,
+    kkt_g_names,
+  )
+  scaling_spec = _record_spec(
+    "scaling",
+    Scaling,
+    [(name, getattr(template.scaling, name)) for name in Scaling._fields],
+  )
+  parts = {"cost": cost_spec, "eq": eq_spec, "ineq": ineq_spec, "scaling": scaling_spec}
+  data_spec = _Tuple(
+    (cost_spec, eq_spec, ineq_spec, scaling_spec),
+    struct="data",
+    cls=QPData,
+    fields=("cost", "eq", "ineq", "scaling"),
+  )
+  return data_spec, parts
 
 
-def _pack_struct_tree(names: tuple[str, ...], values: dict[str, Expr]) -> Any:
-  vals = [values[name] for name in names]
-  return tuple(vals) if len(vals) <= 8 else _nest(vals, lambda *parts: parts)
+def vector_data_spec(template: VectorData) -> _Tuple:
+  return _record_spec("vectors", VectorData, [(name, getattr(template, name)) for name in VectorData._fields])
 
 
-def _unpack_struct(names: tuple[str, ...], tree: Any) -> dict[str, Expr]:
-  return dict(zip(names, _flatten(tree), strict=True))
+def build_fn(name: str, in_spec: _Tuple, syms: tuple[Expr, ...], out_spec: Any, out_value: Any) -> Function[Any, Any]:
+  leaves = tuple(out_spec.flatten_symbolic(out_value, name))
+  return Function._from_instance(ConcreteFunction.build(name, in_spec, syms, out_spec, leaves))
+
+
+def _scaly_status(status: Expr) -> Expr:
+  out = Expr.const(ScalySolveStatus.ERROR)
+  for piqp, scaly in TO_SCALY_STATUS.items():
+    out = where(equal(status, piqp), scaly, out)
+  return out
+
+
+# ------------------ Matrix-Interface Builder (for raw-matrix benchmarks & tests) ------------------
 
 
 class MatrixQPSolver(NamedTuple):
-  """Generated matrix-interface QP solver Functions with CStruct-grouped state and partial updates."""
+  """Generated matrix-interface QP solver Functions with CStruct-grouped ``QPData`` and partial updates."""
 
   setup: Function[Any, Any]
   solve: Function[Any, Any]
@@ -447,7 +628,7 @@ class MatrixQPSolver(NamedTuple):
 
   def values(self, names: tuple[str, ...] | None = None, **parts: Any) -> Any:
     names = names or self.inputs
-    return Layout(names, ()).pack({name: _raw_value(name, parts[name], self.types[name]) for name in names})
+    return tuple(_raw_value(name, parts[name], self.types[name]) for name in names)
 
   def export_functions(self) -> tuple[Function[Any, Any], ...]:
     """Return ``(setup, update_cost, [update_eq], update_ineq, update_vectors, solve)`` for ``write_module``."""
@@ -472,32 +653,10 @@ def build_qp_solver(
   update_parts: tuple[str, ...] = RAW_INPUTS,
   name: str | None = None,
 ) -> MatrixQPSolver:
-  """Generate ``setup``, part-wise updates (``update_cost``, ``update_eq``, ``update_ineq``, ``update_vectors``),
-  ``update``, and ``solve`` for a raw QP matrix structure (migrated from ``examples/piqp_scaly``).
-
-  Reproduces PIQP 0.7.0. ``setup`` returns grouped ``CStruct`` ``(cost, eq, ineq, scaling)``.
-  """
-  with fresh_names():
-    return _build_qp_solver(P, A, G, h_l, h_u, x_l, x_u, settings=settings, backend=backend, update_parts=update_parts, name=name)
-
-
-def _build_qp_solver(
-  P: Any,
-  A: Any,
-  G: Any,
-  h_l: Any,
-  h_u: Any,
-  x_l: Any,
-  x_u: Any,
-  *,
-  settings: QPSettings,
-  backend: QPBackend,
-  update_parts: tuple[str, ...],
-  name: str | None,
-) -> MatrixQPSolver:
-  name = name or f"qp_ipm_{backend.name}"
+  """Generate ``setup``, part-wise updates, ``update``, and ``solve`` for a raw QP matrix structure."""
   from scipy import sparse
 
+  name = name or f"qp_ipm_{backend.name}"
   P = sparse.csr_array(P)
   n = P.shape[0]
   A = None if A is None else sparse.csr_array(A)
@@ -505,9 +664,9 @@ def _build_qp_solver(
   bounds = {"h_l": h_l, "h_u": h_u, "x_l": x_l, "x_u": x_u}
   idx = {f"{key}_idx": np.flatnonzero(np.abs(np.asarray(bound, dtype=np.float64)) < INF) for key, bound in bounds.items() if bound is not None}
 
-  dense = not backend.problem.stores_pattern
-  matrix = lambda M: TensorType(M.shape, F64) if dense else TensorType(M.shape, F64, pattern=_pattern(M))  # noqa: E731
-  vector = lambda size: TensorType((size,), F64)  # noqa: E731
+  dense = not backend.is_sparse
+  matrix = lambda M: TensorType(M.shape, F64, diff=False) if dense else TensorType(M.shape, F64, diff=False, pattern=_pattern(M))
+  vector = lambda size: TensorType((size,), F64, diff=False)
   types: dict[str, TensorType] = {"P": matrix(P if dense else sparse.triu(P, format="csr")), "c": vector(n)}
   if A is not None:
     types |= {"A": matrix(A), "b": vector(A.shape[0])}
@@ -518,124 +677,80 @@ def _build_qp_solver(
   types |= {key: vector(m if key.startswith("h") else n) for key in given}
   inputs = tuple(key for key in RAW_INPUTS if key in types)
   update_inputs = tuple(key for key in inputs if key in update_parts)
-  raw = Layout(inputs, tuple(types[key] for key in inputs))
-  raw_update = Layout(update_inputs, tuple(types[key] for key in update_inputs))
   idx = {key: value for key, value in idx.items() if key[:-4] in types}
 
-  traced: dict[str, Any] = {}
+  def raw_spec(keys: tuple[str, ...]) -> _Tuple:
+    leaves = []
+    for k in keys:
+      pat = types[k].pattern
+      leaves.append(_Leaf(k, types[k], layout=sparse_layout(pat, "csr") if pat is not None else None))
+    return _Tuple(tuple(leaves))
 
-  def trace_setup(tree: Any) -> Any:
-    kw: dict[str, Any] = {**raw.unpack(tree), **idx}
-    objects = _objects(*setup(**kw, settings=settings, backend=backend))
-    groups = _group_fields(objects.problem, objects.kkt)
-    group_vals = {part: get_fields(objects, flds) for part, flds in groups.items()}
-    if "groups" not in traced:
-      traced["groups"] = groups
-      traced["group_names"] = {part: tuple(vals) for part, vals in group_vals.items()}
-      traced["group_ann"] = {part: _struct_annotation(part, vals) for part, vals in group_vals.items()}
-      traced["data_ann"] = Tup.of(*(traced["group_ann"][p] for p in ("cost", "eq", "ineq", "scaling")), name="data", c_struct=True)
-      traced["problem"] = objects.problem
-    return tuple(_pack_struct_tree(traced["group_names"][p], group_vals[p]) for p in ("cost", "eq", "ineq", "scaling"))
+  setup_in_spec = _Tuple((raw_spec(inputs),))
+  s_syms = tuple(setup_in_spec.flatten_symbolic(setup_in_spec.symbols(diff=False), f"{name}_setup"))
+  raw_dict: dict[str, Any] = {**dict(zip(inputs, s_syms, strict=True)), **idx}
+  form, data0 = setup(**raw_dict, settings=settings, backend=backend)
+  data_spec, part_specs = qp_data_specs(form, data0)
+  setup_fn = build_fn(f"{name}_setup", setup_in_spec, s_syms, data_spec, data0)
 
-  Function.build(trace_setup, (raw.annotation(),), None, f"{name}_setup_probe")
-  template: QPProblem = traced["problem"]
-  group_names: dict[str, tuple[str, ...]] = traced["group_names"]
-  group_ann: dict[str, Any] = traced["group_ann"]
-  data_ann = traced["data_ann"]
-
-  setup_fn = Function.build(trace_setup, (raw.annotation(),), data_ann, f"{name}_setup")
-
-  def unpack_data(data_tree: Any) -> dict[str, Expr]:
-    flat: dict[str, Expr] = {}
-    for part, sub in zip(("cost", "eq", "ineq", "scaling"), data_tree, strict=True):
-      flat.update(_unpack_struct(group_names[part], sub))
-    return flat
-
-  def pack_data(objects: SimpleNamespace) -> Any:
-    groups = traced["groups"]
-    return tuple(_pack_struct_tree(group_names[p], get_fields(objects, groups[p])) for p in ("cost", "eq", "ineq", "scaling"))
-
-  solution = Layout(SOLUTION_FIELDS, tuple(vector(size) for size in _solution_sizes(template)), "result_")
-  info_layout = Layout(INFO_FIELDS, tuple(TensorType((), I32 if f in _INTEGER_INFO else F64) for f in INFO_FIELDS), "info_")
-
-  def solve_body(data_tree: Any) -> Any:
-    objects = _restore(backend, template, unpack_data(data_tree))
-    result, solver_vars = Result(), SolverVars()
-    result.resize(*template.variable_sizes())
-    solver_vars.resize(template)
-    status = solve_impl(objects.problem, result, solver_vars, objects.preconditioner, objects.kkt_system, objects.kkt, settings)
-    stats = {f: getattr(result.info, f) for f in INFO_FIELDS}
-    return _scaly_status(status), solution.pack({f: getattr(result, f) for f in SOLUTION_FIELDS}), info_layout.pack(stats)
-
-  solve_fn = Function.build(
-    solve_body,
-    (data_ann,),
-    Tup.of(Annotated[DenseTensor, TensorType((), I32), "status"], solution.annotation(), info_layout.annotation()),
-    f"{name}_solve",
+  # solve: (data) -> (status, solution, info)
+  solve_in_spec = _Tuple((data_spec,))
+  sv_syms = tuple(solve_in_spec.flatten_symbolic(solve_in_spec.symbols(diff=False), f"{name}_solve"))
+  sv_data = data_spec.unflatten(sv_syms)
+  res = solve_impl(form, sv_data, settings)
+  sol_spec = _Tuple(tuple(_Leaf(f"result_{f}", getattr(res.variables, f).type) for f in SOLUTION_FIELDS))
+  info_spec = _Tuple(tuple(_Leaf(f"info_{f}", TensorType((), I32 if f in _INTEGER_INFO else F64, diff=False)) for f in INFO_FIELDS))
+  solve_out_spec = _Tuple((_Leaf("status", TensorType((), I32, diff=False)), sol_spec, info_spec))
+  solve_out = (
+    _scaly_status(res.info.status),
+    tuple(getattr(res.variables, f) for f in SOLUTION_FIELDS),
+    tuple(getattr(res.info, f) for f in INFO_FIELDS),
   )
+  solve_fn = build_fn(f"{name}_solve", solve_in_spec, sv_syms, solve_out_spec, solve_out)
 
-  # Full update (for compatibility with PIQP's update_impl, rescaling if preconditioner_reuse_on_update=False).
-  def update_body(data_tree: Any, raw_tree: Any) -> Any:
-    objects = _restore(backend, template, unpack_data(data_tree))
-    kw: dict[str, Any] = raw_update.unpack(raw_tree)
-    kw |= {key: value for key, value in idx.items() if key[:-4] in kw}
-    kept = update(objects.problem, objects.preconditioner, objects.kkt_system, objects.kkt, **kw, settings=settings)
-    error = where(kept, const_int(int(ScalySolveStatus.OK)), const_int(int(ScalySolveStatus.ERROR)))
-    return error, pack_data(objects)
+  # full update: (data, raw_update) -> (error, data)
+  upd_raw_spec = raw_spec(update_inputs)
+  upd_in_spec = _Tuple((data_spec, upd_raw_spec))
+  u_syms = tuple(upd_in_spec.flatten_symbolic(upd_in_spec.symbols(diff=False), f"{name}_update"))
+  u_data, u_raw_vals = upd_in_spec.unflatten(u_syms)
+  u_kw: dict[str, Any] = dict(zip(update_inputs, u_raw_vals, strict=True))
+  u_kw |= {k: v for k, v in idx.items() if k[:-4] in u_kw}
+  new_data, kept = update(form, u_data, **u_kw, settings=settings)
+  err_code = where(kept, ScalySolveStatus.OK, ScalySolveStatus.ERROR)
+  upd_out_spec = _Tuple((_Leaf("error", TensorType((), I32, diff=False)), data_spec))
+  update_fn = build_fn(f"{name}_update", upd_in_spec, u_syms, upd_out_spec, (err_code, new_data))
 
-  update_fn = Function.build(
-    update_body,
-    (data_ann, raw_update.annotation()),
-    Tup.of(Annotated[DenseTensor, TensorType((), I32), "error"], data_ann),
-    f"{name}_update",
-  )
+  # Part-wise updates: (part_raw, scaling) -> part
+  scaling_spec = part_specs["scaling"]
 
-  # Part-wise updates: take ONLY their raw inputs + scaling, write ONLY their part!
-  reuse_settings = dataclasses.replace(settings, preconditioner_reuse_on_update=True)
+  def make_part_fn(part: str, keys: tuple[str, ...]) -> Function[Any, Any]:
+    present = tuple(k for k in keys if k in types)
+    p_raw_spec = raw_spec(present)
+    in_spec = _Tuple((p_raw_spec, scaling_spec))
+    syms = tuple(in_spec.flatten_symbolic(in_spec.symbols(diff=False), f"{name}_update_{part}"))
+    raw_vals, sc_val = in_spec.unflatten(syms)
+    kw = dict(zip(present, raw_vals, strict=True))
+    if part == "cost":
+      out = update_cost_part(form, sc_val, kw["P"], kw["c"])
+    elif part == "eq":
+      out = update_eq_part(form, sc_val, kw.get("A"), kw.get("b"))
+    else:
+      out = update_ineq_part(form, sc_val, kw.get("G"), kw.get("h_l"), kw.get("h_u"), kw.get("x_l"), kw.get("x_u"))
+    return build_fn(f"{name}_update_{part}", in_spec, syms, part_specs[part], out)
 
-  def build_part_update(part: str, part_keys: tuple[str, ...]) -> Function[Any, Any]:
-    present = tuple(k for k in part_keys if k in types)
-    part_raw = Layout(present, tuple(types[k] for k in present))
-
-    def part_body(raw_tree: Any, scaling_tree: Any) -> Any:
-      objects = _restore(backend, template, _unpack_struct(group_names["scaling"], scaling_tree))
-      kw: dict[str, Any] = part_raw.unpack(raw_tree)
-      kw |= {key: value for key, value in idx.items() if key[:-4] in kw}
-      update(objects.problem, objects.preconditioner, objects.kkt_system, objects.kkt, **kw, settings=reuse_settings)
-      return _pack_struct_tree(group_names[part], get_fields(objects, traced["groups"][part]))
-
-    return Function.build(part_body, (part_raw.annotation(), group_ann["scaling"]), group_ann[part], f"{name}_update_{part}")
-
-  update_cost_fn = build_part_update("cost", ("P", "c"))
-  update_eq_fn = build_part_update("eq", ("A", "b")) if A is not None else None
+  update_cost_fn = make_part_fn("cost", ("P", "c"))
+  update_eq_fn = make_part_fn("eq", ("A", "b")) if A is not None else None
   ineq_keys = tuple(k for k in ("G", "h_l", "h_u", "x_l", "x_u") if k in types)
-  update_ineq_fn = build_part_update("ineq", ineq_keys) if ineq_keys else build_part_update("ineq", ("c",))  # empty fallback
+  update_ineq_fn = make_part_fn("ineq", ineq_keys if ineq_keys else ("c",))
 
-  # Vectors-only update: scales (c, b, h_l, h_u, x_l, x_u) without touching P, A, A^T A, G.
   vec_keys = tuple(k for k in ("c", "b", "h_l", "h_u", "x_l", "x_u") if k in types)
-  vec_raw = Layout(vec_keys, tuple(types[k] for k in vec_keys))
-  vec_out_fields = (
-    "problem__c",
-    "problem__b",
-    *(("problem__h_l",) if template.n_h_l > 0 else ()),
-    *(("problem__h_u",) if template.n_h_u > 0 else ()),
-    "problem__x_l",
-    "problem__x_u",
-  )
-
-  def vec_body(raw_tree: Any, scaling_tree: Any) -> Any:
-    objects = _restore(backend, template, _unpack_struct(group_names["scaling"], scaling_tree))
-    kw: dict[str, Any] = vec_raw.unpack(raw_tree)
-    kw |= {key: value for key, value in idx.items() if key[:-4] in kw}
-    update(objects.problem, objects.preconditioner, objects.kkt_system, objects.kkt, **kw, settings=reuse_settings)
-    vals = get_fields(objects, {"problem": tuple(f.split("__", 1)[1] for f in vec_out_fields)})
-    return _pack_struct_tree(vec_out_fields, vals)
-
-  vec_ann = _struct_annotation(
-    "vectors",
-    {f: getattr(template, f.split("__", 1)[1]) for f in vec_out_fields},
-  )
-  update_vectors_fn = Function.build(vec_body, (vec_raw.annotation(), group_ann["scaling"]), vec_ann, f"{name}_update_vectors")
+  v_raw_spec = raw_spec(vec_keys)
+  v_in_spec = _Tuple((v_raw_spec, scaling_spec))
+  v_syms = tuple(v_in_spec.flatten_symbolic(v_in_spec.symbols(diff=False), f"{name}_update_vectors"))
+  v_raw_vals, v_sc = v_in_spec.unflatten(v_syms)
+  v_kw = dict(zip(vec_keys, v_raw_vals, strict=True))
+  v_out = update_vectors_part(form, v_sc, v_kw["c"], v_kw.get("b"), v_kw.get("h_l"), v_kw.get("h_u"), v_kw.get("x_l"), v_kw.get("x_u"))
+  update_vectors_fn = build_fn(f"{name}_update_vectors", v_in_spec, v_syms, vector_data_spec(v_out), v_out)
 
   return MatrixQPSolver(
     setup=setup_fn,
@@ -650,45 +765,6 @@ def _build_qp_solver(
     types=types,
     settings=settings,
   )
-
-
-def _objects(problem: QPProblem, result: Result, solver_vars: SolverVars, preconditioner: Any, kkt_system: Any, kkt: KKT) -> SimpleNamespace:
-  return SimpleNamespace(problem=problem, preconditioner=preconditioner, kkt_system=kkt_system, kkt=kkt)
-
-
-def _restore(backend: QPBackend, template: QPProblem, values: dict[str, Expr]) -> SimpleNamespace:
-  problem = backend.problem()
-  problem.resize(template.n, template.p, template.m)
-  for key, value in vars(template).items():
-    if not isinstance(value, Expr):
-      setattr(problem, key, value)
-  # Preserve template's placeholder expressions for any omitted part so restore never fails on unset fields.
-  for key, value in vars(template).items():
-    if isinstance(value, Expr) and f"problem__{key}" not in values:
-      setattr(problem, key, value)
-  objects = SimpleNamespace(problem=problem)
-  set_fields(objects, {key: value for key, value in values.items() if key.startswith("problem__")})
-
-  objects.preconditioner = backend.preconditioner()
-  objects.preconditioner.init(problem)
-  objects.kkt_system = KKTSystem()
-  objects.kkt_system.init(problem)
-  objects.kkt = backend.kkt(problem)
-  set_fields(objects, values)
-  return objects
-
-
-def _solution_sizes(problem: QPProblem) -> tuple[int, ...]:
-  n, p = problem.n, problem.p
-  m_l, m_u = (problem.m if n_h > 0 else 0 for n_h in (problem.n_h_l, problem.n_h_u))
-  return (n, p, m_l, m_u, n, n, m_l, m_u, n, n)
-
-
-def _scaly_status(status: Expr) -> Expr:
-  out = const_int(int(ScalySolveStatus.ERROR))
-  for piqp, scaly in TO_SCALY_STATUS.items():
-    out = where(equal(status, const_int(int(piqp))), const_int(int(scaly)), out)
-  return out
 
 
 def _pattern(M: Any) -> Any:
@@ -725,7 +801,15 @@ __all__ = [
   "SOLUTION_FIELDS",
   "SPARSE",
   "TO_SCALY_STATUS",
+  "VectorData",
+  "build_fn",
   "build_qp_solver",
+  "qp_data_specs",
   "setup",
   "update",
+  "update_cost_part",
+  "update_eq_part",
+  "update_ineq_part",
+  "update_vectors_part",
+  "vector_data_spec",
 ]

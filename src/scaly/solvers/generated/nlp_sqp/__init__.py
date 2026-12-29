@@ -14,7 +14,8 @@ from typing import Any
 
 import numpy as np
 
-from ....function.concrete import ConcreteFunction, CustomRules
+from ....function.api import custom_derivative
+from ....function.concrete import ConcreteFunction
 from ....function.model import Function
 from ....function.spec import _Leaf, _Tuple
 from ....ir.expr import Expr, concat
@@ -93,8 +94,6 @@ def build_nlp_sqp(problem: Problem[Any, Any], *, name: str, options: dict[str, A
   runtime_spec = _Leaf("settings", TensorType((len(RuntimeSQPSettings._fields),), F64, diff=False))
   solve_in = _Tuple((_Tuple(sig_in.parts[:4]), problem.params, runtime_spec))
   stats_spec = _Tuple(tuple(_Leaf(stat, TensorType((), I32 if stat in _INT_STATS else F64, diff=False)) for stat in STATS))
-  refuse = CustomRules(refuse_derivative=True)
-
   with fresh_names():
     symbols = tuple(solve_in.flatten_symbolic(solve_in.symbols(diff=False), f"{name}_solve"))
     n_vars, n_params = problem.vars.size, len(problem._param_symbols)
@@ -109,14 +108,18 @@ def build_nlp_sqp(problem: Problem[Any, Any], *, name: str, options: dict[str, A
       found.lam_g[problem.n_eq :],
     )
     outputs = (*solution, *(found.stats[stat] for stat in STATS))
-    concrete = ConcreteFunction.build(f"{name}_solve", solve_in, symbols, _Tuple((sig_out, stats_spec)), outputs)
-    solve_function = Function._from_instance(dataclasses.replace(concrete, rules=refuse))
+    solve_function = custom_derivative(
+      Function._from_instance(ConcreteFunction.build(f"{name}_solve", solve_in, symbols, _Tuple((sig_out, stats_spec)), outputs)),
+      refuse=True,
+    )
 
     symbols = tuple(sig_in.flatten_symbolic(sig_in.symbols(), name))
     *warm, params = sig_in.unflatten(symbols)
     solved, _ = solve_function(tuple(warm), params, Expr.const(settings.runtime_vector()))
-    concrete = ConcreteFunction.build(name, sig_in, symbols, sig_out, tuple(sig_out.flatten_symbolic(solved, name)))
-    function = Function._from_instance(dataclasses.replace(concrete, rules=refuse))
+    function = custom_derivative(
+      Function._from_instance(ConcreteFunction.build(name, sig_in, symbols, sig_out, tuple(sig_out.flatten_symbolic(solved, name)))),
+      refuse=True,
+    )
 
   return GeneratedSQPSolver(problem=problem, settings=settings, function=function, solve_function=solve_function)
 

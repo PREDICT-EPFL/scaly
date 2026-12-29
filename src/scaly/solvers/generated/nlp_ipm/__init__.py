@@ -14,15 +14,16 @@ from typing import Any
 
 import numpy as np
 
-from ....function.concrete import ConcreteFunction, CustomRules
+from ....function.api import custom_derivative
+from ....function.concrete import ConcreteFunction
 from ....function.model import Function
 from ....function.spec import _Leaf, _Tuple
-from ....ir.expr import Expr, concat, index_set
+from ....ir.expr import Expr, concat, index_set, zeros
 from ....ir.types import TensorType
 from ...model import solver_signature
 from ...problem import Problem
 from ...stats import SolverStats
-from ..common import F64, I32, fresh_names, index, make_solver_stats, zeros, zeros_for_spec
+from ..common import F64, I32, fresh_names, index, make_solver_stats, zeros_for_spec
 from .iteration import solve_nlp_ipm
 from .kkt import AugmentedKKT, BlockAugmentedKKT, DenseAugmentedKKT, SparseAugmentedKKT
 from .oracles import NLPOracles
@@ -224,27 +225,18 @@ def build_nlp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, A
 
     res = solve_nlp_ipm(oracles, kkt, x0_vec, params_tree, settings, RuntimeNLPSettings.from_vector(rt_vec))
     lam_box, lam_eq, lam_ineq = _unpack_multipliers(
-      res["lam_box"],
-      res["lam_e"],
-      res["lam_i"],
+      res.lam_box,
+      res.lam_e,
+      res.lam_i,
       oracles.n_eq_orig,
       oracles.n_ineq_orig,
       oracles.bounds_cls.eq_from_ineq,
       oracles.bounds_cls.ineq_kept,
     )
-    sol_leaves = (*_unstack_vars(res["x"], problem.vars.shapes), *_unstack_vars(lam_box, problem.vars.shapes), lam_eq, lam_ineq)
-    diag_leaves = (
-      res["status"],
-      res["iter"],
-      res["obj"],
-      res["primal_viol"],
-      res["step_inf"],
-      res["alpha"],
-      res["backtracks"],
-    )
+    sol_leaves = (*_unstack_vars(res.x, problem.vars.shapes), *_unstack_vars(lam_box, problem.vars.shapes), lam_eq, lam_ineq)
+    diag_leaves = (res.status, res.iter, res.obj, res.primal_viol, res.step_inf, res.alpha, res.backtracks)
     solve_cf = ConcreteFunction.build(f"{name}_solve", solve_in_spec, s_syms, _Tuple((sig_out, diag_spec)), (*sol_leaves, *diag_leaves))
-    solve_cf = dataclasses.replace(solve_cf, rules=CustomRules(refuse_derivative=True))
-    solve_fn = Function._from_instance(solve_cf)
+    solve_fn = custom_derivative(Function._from_instance(solve_cf), refuse=True)
 
     # Combined 5-in/4-out SolverFunction compatible with sc.Solver.function
     comb_syms = tuple(sig_in.flatten_symbolic(sig_in.symbols(), name))
@@ -254,8 +246,7 @@ def build_nlp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, A
     comb_sol, _ = solve_fn(comb_x0, comb_params, Expr.const(settings.runtime_vector()))
     comb_out_leaves = tuple(sig_out.flatten_symbolic(comb_sol, f"{name}_out"))
     comb_cf = ConcreteFunction.build(name, sig_in, comb_syms, sig_out, comb_out_leaves)
-    comb_cf = dataclasses.replace(comb_cf, rules=CustomRules(refuse_derivative=True))
-    combined_fn = Function._from_instance(comb_cf)
+    combined_fn = custom_derivative(Function._from_instance(comb_cf), refuse=True)
 
   return GeneratedNLPSolver(
     problem=problem,

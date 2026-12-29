@@ -10,8 +10,7 @@ from typing import Any
 from .... import linalg
 from ....function.api import function
 from ....function.model import Function
-from ....ir.expr import Expr, equal, pad
-from ..common import zeros
+from ....ir.expr import Expr, equal, pad, zeros
 from .block_structure import BlockInfo, BlockLayout, BlockPattern, cut_where_changed
 
 
