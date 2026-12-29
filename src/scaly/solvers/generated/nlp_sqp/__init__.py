@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from ....function.api import custom_derivative
+from ....function.api import nondifferentiable
 from ....function.concrete import ConcreteFunction
 from ....function.model import Function
 from ....function.spec import _Leaf, _Tuple
@@ -24,7 +24,7 @@ from ...model import SolverFunction, solver_signature
 from ...problem import Problem
 from ...stats import SolverStats
 from ..bounds import classify_problem_bounds
-from ..common import F64, I32, fresh_names, make_solver_stats, zeros_for_spec
+from ..common import F64, I32, make_solver_stats, zeros_for_spec
 from ..qp_ipm import _select_backend, _unstack_vars
 from .iteration import STATS, _INT_STATS, solve
 from .oracles import SQP_INF, Oracles
@@ -94,32 +94,29 @@ def build_nlp_sqp(problem: Problem[Any, Any], *, name: str, options: dict[str, A
   runtime_spec = _Leaf("settings", TensorType((len(RuntimeSQPSettings._fields),), F64, diff=False))
   solve_in = _Tuple((_Tuple(sig_in.parts[:4]), problem.params, runtime_spec))
   stats_spec = _Tuple(tuple(_Leaf(stat, TensorType((), I32 if stat in _INT_STATS else F64, diff=False)) for stat in STATS))
-  with fresh_names():
-    symbols = tuple(solve_in.flatten_symbolic(solve_in.symbols(diff=False), f"{name}_solve"))
-    n_vars, n_params = problem.vars.size, len(problem._param_symbols)
-    stacked = lambda leaves: concat([leaf.reshape((leaf.size,)) for leaf in leaves])  # noqa: E731
-    start = (stacked(symbols[:n_vars]), stacked(symbols[n_vars : 2 * n_vars]), stacked(symbols[2 * n_vars : 2 * n_vars + 2]))
-    leaves, runtime = symbols[2 * n_vars + 2 : 2 * n_vars + 2 + n_params], RuntimeSQPSettings.from_vector(symbols[-1])
-    found = solve(oracles, settings, backend, runtime, start, leaves)
-    solution = (
-      *_unstack_vars(found.x, problem.vars.shapes),
-      *_unstack_vars(found.lam_box, problem.vars.shapes),
-      found.lam_g[: problem.n_eq],
-      found.lam_g[problem.n_eq :],
-    )
-    outputs = (*solution, *(found.stats[stat] for stat in STATS))
-    solve_function = custom_derivative(
-      Function._from_instance(ConcreteFunction.build(f"{name}_solve", solve_in, symbols, _Tuple((sig_out, stats_spec)), outputs)),
-      refuse=True,
-    )
+  symbols = tuple(solve_in.flatten_symbolic(solve_in.symbols(diff=False), f"{name}_solve"))
+  n_vars, n_params = problem.vars.size, len(problem._param_symbols)
+  stacked = lambda leaves: concat([leaf.reshape((leaf.size,)) for leaf in leaves])  # noqa: E731
+  start = (stacked(symbols[:n_vars]), stacked(symbols[n_vars : 2 * n_vars]), stacked(symbols[2 * n_vars : 2 * n_vars + 2]))
+  leaves, runtime = symbols[2 * n_vars + 2 : 2 * n_vars + 2 + n_params], RuntimeSQPSettings.from_vector(symbols[-1])
+  found = solve(oracles, settings, backend, runtime, start, leaves)
+  solution = (
+    *_unstack_vars(found.x, problem.vars.shapes),
+    *_unstack_vars(found.lam_box, problem.vars.shapes),
+    found.lam_g[: problem.n_eq],
+    found.lam_g[problem.n_eq :],
+  )
+  outputs = (*solution, *(found.stats[stat] for stat in STATS))
+  solve_function = nondifferentiable(
+    Function._from_instance(ConcreteFunction.build(f"{name}_solve", solve_in, symbols, _Tuple((sig_out, stats_spec)), outputs))
+  )
 
-    symbols = tuple(sig_in.flatten_symbolic(sig_in.symbols(), name))
-    *warm, params = sig_in.unflatten(symbols)
-    solved, _ = solve_function(tuple(warm), params, Expr.const(settings.runtime_vector()))
-    function = custom_derivative(
-      Function._from_instance(ConcreteFunction.build(name, sig_in, symbols, sig_out, tuple(sig_out.flatten_symbolic(solved, name)))),
-      refuse=True,
-    )
+  symbols = tuple(sig_in.flatten_symbolic(sig_in.symbols(), name))
+  *warm, params = sig_in.unflatten(symbols)
+  solved, _ = solve_function(tuple(warm), params, Expr.const(settings.runtime_vector()))
+  function = nondifferentiable(
+    Function._from_instance(ConcreteFunction.build(name, sig_in, symbols, sig_out, tuple(sig_out.flatten_symbolic(solved, name))))
+  )
 
   return GeneratedSQPSolver(problem=problem, settings=settings, function=function, solve_function=solve_function)
 

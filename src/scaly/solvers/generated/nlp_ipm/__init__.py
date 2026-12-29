@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from ....function.api import custom_derivative
+from ....function.api import nondifferentiable
 from ....function.concrete import ConcreteFunction
 from ....function.model import Function
 from ....function.spec import _Leaf, _Tuple
@@ -23,7 +23,7 @@ from ....ir.types import TensorType
 from ...model import solver_signature
 from ...problem import Problem
 from ...stats import SolverStats
-from ..common import F64, I32, fresh_names, index, make_solver_stats, zeros_for_spec
+from ..common import F64, I32, index, make_solver_stats, zeros_for_spec
 from .iteration import solve_nlp_ipm
 from .kkt import AugmentedKKT, BlockAugmentedKKT, DenseAugmentedKKT, SparseAugmentedKKT
 from .oracles import NLPOracles
@@ -46,6 +46,8 @@ def _select_linear_solver(problem: Problem[Any, Any], options: dict[str, Any]) -
 
 
 def _parse_settings(options: dict[str, Any]) -> NLPSettings:
+  if "compiled_max_iter" in options and "max_iter_cap" not in options:
+    options["max_iter_cap"] = options.pop("compiled_max_iter")
   valid = {f.name for f in dataclasses.fields(NLPSettings)}
   if unknown := sorted(set(options) - valid):
     raise ValueError(f"nlp_ipm: unknown option {unknown[0]!r}; valid options are {sorted(valid | {'linear_solver', 'kkt_solver'})}")
@@ -214,39 +216,38 @@ def build_nlp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, A
     )
   )
 
-  with fresh_names():
-    s_syms = tuple(solve_in_spec.flatten_symbolic(solve_in_spec.symbols(diff=False), f"{name}_solve"))
-    n_var_leaves = problem.vars.size
-    x0_leaves = s_syms[:n_var_leaves]
-    param_leaves = s_syms[n_var_leaves:-1]
-    rt_vec = s_syms[-1]
-    x0_vec = concat([leaf.ravel() for leaf in x0_leaves]) if n_var_leaves > 1 else x0_leaves[0].ravel()
-    params_tree = problem.params.unflatten(param_leaves)
+  s_syms = tuple(solve_in_spec.flatten_symbolic(solve_in_spec.symbols(diff=False), f"{name}_solve"))
+  n_var_leaves = problem.vars.size
+  x0_leaves = s_syms[:n_var_leaves]
+  param_leaves = s_syms[n_var_leaves:-1]
+  rt_vec = s_syms[-1]
+  x0_vec = concat([leaf.ravel() for leaf in x0_leaves]) if n_var_leaves > 1 else x0_leaves[0].ravel()
+  params_tree = problem.params.unflatten(param_leaves)
 
-    res = solve_nlp_ipm(oracles, kkt, x0_vec, params_tree, settings, RuntimeNLPSettings.from_vector(rt_vec))
-    lam_box, lam_eq, lam_ineq = _unpack_multipliers(
-      res.lam_box,
-      res.lam_e,
-      res.lam_i,
-      oracles.n_eq_orig,
-      oracles.n_ineq_orig,
-      oracles.bounds_cls.eq_from_ineq,
-      oracles.bounds_cls.ineq_kept,
-    )
-    sol_leaves = (*_unstack_vars(res.x, problem.vars.shapes), *_unstack_vars(lam_box, problem.vars.shapes), lam_eq, lam_ineq)
-    diag_leaves = (res.status, res.iter, res.obj, res.primal_viol, res.step_inf, res.alpha, res.backtracks)
-    solve_cf = ConcreteFunction.build(f"{name}_solve", solve_in_spec, s_syms, _Tuple((sig_out, diag_spec)), (*sol_leaves, *diag_leaves))
-    solve_fn = custom_derivative(Function._from_instance(solve_cf), refuse=True)
+  res = solve_nlp_ipm(oracles, kkt, x0_vec, params_tree, settings, RuntimeNLPSettings.from_vector(rt_vec))
+  lam_box, lam_eq, lam_ineq = _unpack_multipliers(
+    res.lam_box,
+    res.lam_e,
+    res.lam_i,
+    oracles.n_eq_orig,
+    oracles.n_ineq_orig,
+    oracles.bounds_cls.eq_from_ineq,
+    oracles.bounds_cls.ineq_kept,
+  )
+  sol_leaves = (*_unstack_vars(res.x, problem.vars.shapes), *_unstack_vars(lam_box, problem.vars.shapes), lam_eq, lam_ineq)
+  diag_leaves = (res.status, res.iter, res.obj, res.primal_viol, res.step_inf, res.alpha, res.backtracks)
+  solve_cf = ConcreteFunction.build(f"{name}_solve", solve_in_spec, s_syms, _Tuple((sig_out, diag_spec)), (*sol_leaves, *diag_leaves))
+  solve_fn = nondifferentiable(Function._from_instance(solve_cf))
 
-    # Combined 5-in/4-out SolverFunction compatible with sc.Solver.function
-    comb_syms = tuple(sig_in.flatten_symbolic(sig_in.symbols(), name))
-    n_param_leaves = problem.params.size
-    comb_x0 = sig_in.parts[0].unflatten(comb_syms[:n_var_leaves])
-    comb_params = sig_in.parts[4].unflatten(comb_syms[len(comb_syms) - n_param_leaves :])
-    comb_sol, _ = solve_fn(comb_x0, comb_params, Expr.const(settings.runtime_vector()))
-    comb_out_leaves = tuple(sig_out.flatten_symbolic(comb_sol, f"{name}_out"))
-    comb_cf = ConcreteFunction.build(name, sig_in, comb_syms, sig_out, comb_out_leaves)
-    combined_fn = custom_derivative(Function._from_instance(comb_cf), refuse=True)
+  # Combined 5-in/4-out SolverFunction compatible with sc.Solver.function
+  comb_syms = tuple(sig_in.flatten_symbolic(sig_in.symbols(), name))
+  n_param_leaves = problem.params.size
+  comb_x0 = sig_in.parts[0].unflatten(comb_syms[:n_var_leaves])
+  comb_params = sig_in.parts[4].unflatten(comb_syms[len(comb_syms) - n_param_leaves :])
+  comb_sol, _ = solve_fn(comb_x0, comb_params, Expr.const(settings.runtime_vector()))
+  comb_out_leaves = tuple(sig_out.flatten_symbolic(comb_sol, f"{name}_out"))
+  comb_cf = ConcreteFunction.build(name, sig_in, comb_syms, sig_out, comb_out_leaves)
+  combined_fn = nondifferentiable(Function._from_instance(comb_cf))
 
   return GeneratedNLPSolver(
     problem=problem,

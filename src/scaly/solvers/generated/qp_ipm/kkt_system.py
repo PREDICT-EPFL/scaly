@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from ....function.sugar import cond, while_loop
-from ....ir.expr import Expr, all_finite, index_set, maximum, norm_inf, where, zeros
+from ....ir.expr import Expr, all_finite, index_add, index_set, maximum, norm_inf, where, zeros
 from ..common import const_bool, index
 from .data import QPForm
 from .types import QPData, QPSettings, Variables
@@ -83,7 +83,7 @@ def factor_kkt_system(
       term = xb * xb / (z_b_inv * s_b + delta)
       if has_mask:
         term = term * mask
-      x_reg = index_set(x_reg, index(b_idx), x_reg[b_idx] + term)
+      x_reg = index_add(x_reg, index(b_idx), term)
 
   z_reg = zeros(form.m)
   for h_idx, z_h_inv, s_h, has_mask, mask in (
@@ -94,7 +94,7 @@ def factor_kkt_system(
       term = 1.0 / (z_h_inv * s_h + delta)
       if has_mask:
         term = term * mask
-      z_reg = index_set(z_reg, index(h_idx), z_reg[h_idx] + term)
+      z_reg = index_add(z_reg, index(h_idx), term)
 
   if form.has_h_l_mask or form.has_h_u_mask:
     z_reg = where(z_reg > 0.0, 1.0 / where(z_reg > 0.0, z_reg, 1.0), 1e16)
@@ -118,6 +118,7 @@ def factor_kkt_system(
     z_u_inv=z_u_inv,
     z_bl_inv=z_bl_inv,
     z_bu_inv=z_bu_inv,
+    # Matches PIQP 0.7.0 kkt_system.hpp: m_x_reg is updated in place before factoring while delta/z_reg stay unperturbed.
     x_reg=x_reg_eff,
     z_reg=z_reg,
     use_ir=iterative_refinement,
@@ -149,7 +150,7 @@ def solve_kkt_system(form: QPForm, data: QPData, settings: QPSettings, st: KKTSt
       term = (rz - z_inv * rs) / (z_inv * s + st.delta)
       if has_mask:
         term = term * mask
-      rhs_z_bar = index_set(rhs_z_bar, index(h_idx), rhs_z_bar[h_idx] + sign * term)
+      rhs_z_bar = index_add(rhs_z_bar, index(h_idx), sign * term)
   rhs_z_bar = rhs_z_bar * st.z_reg
 
   rhs_x_bar = rhs.x
@@ -161,7 +162,7 @@ def solve_kkt_system(form: QPForm, data: QPData, settings: QPSettings, st: KKTSt
       term = data.scaling.x_b_scaling[b_idx] * (rz - z_inv * rs) / (s * z_inv + st.delta)
       if has_mask:
         term = term * mask
-      rhs_x_bar = index_set(rhs_x_bar, index(b_idx), rhs_x_bar[b_idx] + sign * term)
+      rhs_x_bar = index_add(rhs_x_bar, index(b_idx), sign * term)
 
   mats, prep = data.matrices, data.prepared
   lx0, ly0, lz0 = form.kkt.solve(mats, prep, st.factors, rhs_x_bar, rhs.y, rhs_z_bar)
@@ -174,7 +175,7 @@ def solve_kkt_system(form: QPForm, data: QPData, settings: QPSettings, st: KKTSt
   def check_finite() -> tuple[Expr, Expr, Expr, Expr]:
     return lx0, ly0, lz0, all_finite(lx0, ly0, lz0)
 
-  def refine() -> tuple[Expr, Expr, Expr, Expr]:
+  def solve_refine() -> tuple[Expr, Expr, Expr, Expr]:
     rhs_norm = maximum(maximum(norm_inf(rhs_x_bar), norm_inf(rhs.y)), norm_inf(rhs_z_bar))
     tol = settings.iterative_refinement_eps_abs + settings.iterative_refinement_eps_rel * rhs_norm
     ex0, ey0, ez0, err0 = _refine_err(lx0, ly0, lz0)
@@ -201,7 +202,7 @@ def solve_kkt_system(form: QPForm, data: QPData, settings: QPSettings, st: KKTSt
     final, _ = while_loop(lambda s: ~s.stop & (s.refine_error > tol), step, init, max_iter=settings.iterative_refinement_max_iter)
     return final.x, final.y, final.z, all_finite(final.err_x, final.err_y, final.err_z)
 
-  lhs_x, lhs_y, lhs_z, ok_finite = cond(st.use_ir, (check_finite, refine))
+  lhs_x, lhs_y, lhs_z, ok_finite = cond(st.use_ir, (check_finite, solve_refine))
 
   # Recover inequality dual and slack steps from condensed ``lhs_z``.
   lhs_z_l, lhs_z_u = zeros(form.n_h_l), zeros(form.n_h_u)
@@ -276,4 +277,5 @@ def solve_kkt_system(form: QPForm, data: QPData, settings: QPSettings, st: KKTSt
   else:
     z_bu, s_bu = zeros(0), zeros(0)
 
-  return Variables(lhs_x, lhs_y, lhs_z_l, lhs_z_u, z_bl, z_bu, lhs_s_l, lhs_s_u, s_bl, s_bu), ok_finite
+  sol = Variables(lhs_x, lhs_y, lhs_z_l, lhs_z_u, z_bl, z_bu, lhs_s_l, lhs_s_u, s_bl, s_bu)
+  return sol, ok_finite & all_finite(sol)

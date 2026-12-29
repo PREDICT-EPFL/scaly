@@ -37,7 +37,7 @@ from .preconditioner import (
   unscale_primal_res_ineq,
   unscale_variables,
 )
-from .types import Info, PrimalDual, QPData, QPSettings, Result, RuntimeQPSettings, Status, Variables
+from .types import Info, PrimalDual, QPData, QPSettings, Result, RuntimeQPSettings, Sides, Status, Variables
 
 
 class _LoopState(NamedTuple):
@@ -45,7 +45,6 @@ class _LoopState(NamedTuple):
   info: Info
   res_nr: PrimalDual
   res: Variables
-  step: Variables
   prox: PrimalDual
   delta_vars: PrimalDual
   cert_c_x: Expr
@@ -55,7 +54,6 @@ class _LoopState(NamedTuple):
   delta_c_x: Expr
   delta_dual_lin: Expr
   enable_ir: Expr
-  kkt: KKTState
 
 
 class _FactorCarry(NamedTuple):
@@ -69,20 +67,37 @@ class _FactorCarry(NamedTuple):
   kkt: KKTState
 
 
+def _side_masks(form: QPForm, data: QPData) -> tuple[tuple[bool, Expr], tuple[bool, Expr], tuple[bool, Expr], tuple[bool, Expr]]:
+  return (
+    (form.has_h_l_mask, data.ineq.h_l_mask),
+    (form.has_h_u_mask, data.ineq.h_u_mask),
+    (form.has_x_l_mask, data.ineq.x_l_mask),
+    (form.has_x_u_mask, data.ineq.x_u_mask),
+  )
+
+
 def _masked(vec: Expr, has_mask: bool, mask: Expr) -> Expr:
   return vec * mask if has_mask else vec
 
 
-def _active_count(form: QPForm, data: QPData) -> Expr:
-  if not form.has_runtime_masks:
-    return Expr.const(float(form.n_h_l + form.n_h_u + form.n_x_l + form.n_x_u))
+def _mask_sides(sides: Sides, form: QPForm, data: QPData) -> Sides:
+  return Sides(*(_masked(v, hm, m) for v, (hm, m) in zip(sides, _side_masks(form, data), strict=True)))
+
+
+def _sides_dot(a: Sides, b: Sides) -> Expr:
   total = Expr.const(0.0)
-  for count, has_mask, mask in (
-    (form.n_h_l, form.has_h_l_mask, data.ineq.h_l_mask),
-    (form.n_h_u, form.has_h_u_mask, data.ineq.h_u_mask),
-    (form.n_x_l, form.has_x_l_mask, data.ineq.x_l_mask),
-    (form.n_x_u, form.has_x_u_mask, data.ineq.x_u_mask),
-  ):
+  for x, y in zip(a, b, strict=True):
+    if x.size > 0:
+      total = total + dot(x, y)
+  return total
+
+
+def _active_count(form: QPForm, data: QPData) -> Expr:
+  counts = (form.n_h_l, form.n_h_u, form.n_x_l, form.n_x_u)
+  if not form.has_runtime_masks:
+    return Expr.const(float(sum(counts)))
+  total = Expr.const(0.0)
+  for count, (has_mask, mask) in zip(counts, _side_masks(form, data), strict=True):
     if count > 0:
       total = total + (mask.sum() if has_mask else Expr.const(float(count)))
   return std_max(total, 1.0)
@@ -132,25 +147,19 @@ def solve(form: QPForm, data: QPData, settings: QPSettings, runtime: RuntimeQPSe
   status = where(data.ineq.bounds_crossed, Status.PRIMAL_INFEASIBLE, status)
   status = where(data.ineq.bounds_nan, Status.NUMERICS, status)
 
-  init_vars = Variables(
-    x=zeros(form.n),
-    y=zeros(form.p),
-    z_l=Expr.const(np.ones(form.n_h_l)),
-    z_u=Expr.const(np.ones(form.n_h_u)),
-    z_bl=Expr.const(np.ones(form.n_x_l)),
-    z_bu=Expr.const(np.ones(form.n_x_u)),
-    s_l=Expr.const(np.ones(form.n_h_l)),
-    s_u=Expr.const(np.ones(form.n_h_u)),
-    s_bl=Expr.const(np.ones(form.n_x_l)),
-    s_bu=Expr.const(np.ones(form.n_x_u)),
+  ones_sides = Sides(
+    Expr.const(np.ones(form.n_h_l)),
+    Expr.const(np.ones(form.n_h_u)),
+    Expr.const(np.ones(form.n_x_l)),
+    Expr.const(np.ones(form.n_x_u)),
   )
+  init_vars = Variables(zeros(form.n), zeros(form.p), *ones_sides, *ones_sides)
   z0 = Expr.const(0.0)
   state = _LoopState(
     vars=init_vars,
     info=_initial_info(settings, status),
     res_nr=PrimalDual.zeros(*sizes),
     res=Variables.zeros(*sizes),
-    step=Variables.zeros(*sizes),
     prox=PrimalDual.zeros(*sizes),
     delta_vars=PrimalDual.zeros(*sizes),
     cert_c_x=z0,
@@ -160,14 +169,13 @@ def solve(form: QPForm, data: QPData, settings: QPSettings, runtime: RuntimeQPSe
     delta_c_x=z0,
     delta_dual_lin=z0,
     enable_ir=const_bool(settings.iterative_refinement_always_enabled),
-    kkt=zero_kkt_state(form),
   )
 
   def start_solve() -> _LoopState:
-    st = _factorize(form, data, settings, rt, state)
-    return cond(equal(st.info.status, Status.NUMERICS), (lambda: _initial_point(form, data, settings, st), lambda: st))
+    st, kkt = _factorize(form, data, settings, rt, state)
+    return cond(not_equal(st.info.status, Status.NUMERICS), (lambda: st, lambda: _initial_point(form, data, settings, st, kkt)))
 
-  state = cond(not_equal(state.info.status, Status.UNSOLVED), (start_solve, lambda: state))
+  state = cond(equal(state.info.status, Status.UNSOLVED), (lambda: state, start_solve))
 
   def iteration(st: _LoopState) -> _LoopState:
     return _iteration(form, data, settings, rt, st)
@@ -184,7 +192,7 @@ def solve(form: QPForm, data: QPData, settings: QPSettings, runtime: RuntimeQPSe
 
   # Undo tiny-cost normalization on duals and reported objective/residuals (exact no-op when cost_boost == 1.0).
   inv_boost = 1.0 / data.scaling.cost_boost
-  v = v._replace(y=v.y * inv_boost, z_l=v.z_l * inv_boost, z_u=v.z_u * inv_boost, z_bl=v.z_bl * inv_boost, z_bu=v.z_bu * inv_boost)
+  v = v._replace(y=v.y * inv_boost).with_z(tree_map(lambda z: z * inv_boost, v.z_sides))
   info = info._replace(
     primal_obj=info.primal_obj * inv_boost,
     dual_obj=info.dual_obj * inv_boost,
@@ -203,7 +211,7 @@ def _iteration(form: QPForm, data: QPData, settings: QPSettings, rt: RuntimeQPSe
     infeas = _check_infeasibility_certificates(form, data, rt, st1)
     return where(st1.info.iter > 0, infeas, st1)
 
-  st = cond(solved, (on_unsolved, lambda: st))
+  st = cond(~solved, (lambda: st, on_unsolved))
 
   def rest() -> _LoopState:
     move_dual, move_primal = _prox_moves(st.info)
@@ -211,21 +219,22 @@ def _iteration(form: QPForm, data: QPData, settings: QPSettings, rt: RuntimeQPSe
     info = st1.info._replace(iter=st1.info.iter + const_int(1))
 
     v = st1.vars
-    z_l, sh_l = _shift_from_boundary(v.z_l, per_entry=True)
-    z_u, sh_u = _shift_from_boundary(v.z_u, per_entry=True)
-    z_bl, sh_bl = _shift_from_boundary(v.z_bl, per_entry=False)
-    z_bu, sh_bu = _shift_from_boundary(v.z_bu, per_entry=False)
-    v = v._replace(z_l=z_l, z_u=z_u, z_bl=z_bl, z_bu=z_bu)
-    info = info._replace(mu=where(sh_l | sh_u | sh_bl | sh_bu, _calculate_mu(form, data, v), info.mu))
+    shifted_z, shifted_flags = zip(
+      *(_shift_from_boundary(z, per_entry=pe) for z, pe in zip(v.z_sides, (True, True, False, False), strict=True)),
+      strict=True,
+    )
+    v = v.with_z(Sides(*shifted_z))
+    any_shifted = shifted_flags[0] | shifted_flags[1] | shifted_flags[2] | shifted_flags[3]
+    info = info._replace(mu=where(any_shifted, _calculate_mu(form, data, v), info.mu))
     info = _avoid_local_minimum(info, settings)
 
-    st2 = _factorize(form, data, settings, rt, st1._replace(vars=v, info=info))
-    return cond(equal(st2.info.status, Status.NUMERICS), (lambda: _pred_corr_step(form, data, settings, rt, st2), lambda: st2))
+    st2, kkt = _factorize(form, data, settings, rt, st1._replace(vars=v, info=info))
+    return cond(not_equal(st2.info.status, Status.NUMERICS), (lambda: st2, lambda: _pred_corr_step(form, data, settings, rt, st2, kkt)))
 
-  return cond(not_equal(st.info.status, Status.UNSOLVED), (rest, lambda: st))
+  return cond(equal(st.info.status, Status.UNSOLVED), (lambda: st, rest))
 
 
-def _initial_point(form: QPForm, data: QPData, settings: QPSettings, st: _LoopState) -> _LoopState:
+def _initial_point(form: QPForm, data: QPData, settings: QPSettings, st: _LoopState, kkt: KKTState) -> _LoopState:
   rhs = Variables(
     x=-data.cost.c,
     y=data.eq.b,
@@ -238,36 +247,24 @@ def _initial_point(form: QPForm, data: QPData, settings: QPSettings, st: _LoopSt
     s_bl=zeros(form.n_x_l),
     s_bu=zeros(form.n_x_u),
   )
-  v, _ = solve_kkt_system(form, data, settings, st.kkt, rhs)
+  v, ok_solve = solve_kkt_system(form, data, settings, kkt, rhs)
   info = st.info._replace(factor_retries=const_int(0))
 
   if form.m + form.n_x_l + form.n_x_u > 0:
     delta_s = Expr.const(0.0)
     delta_z = Expr.const(0.0)
-    for count, s_side, z_side, has_mask, mask in (
-      (form.n_h_l, v.s_l, v.z_l, form.has_h_l_mask, data.ineq.h_l_mask),
-      (form.n_h_u, v.s_u, v.z_u, form.has_h_u_mask, data.ineq.h_u_mask),
-      (form.n_x_l, v.s_bl, v.z_bl, form.has_x_l_mask, data.ineq.x_l_mask),
-      (form.n_x_u, v.s_bu, v.z_bu, form.has_x_u_mask, data.ineq.x_u_mask),
-    ):
-      if count > 0:
-        delta_s = std_max(delta_s, -_masked(s_side, has_mask, mask).min())
-        delta_z = std_max(delta_z, -_masked(z_side, has_mask, mask).min())
+    for s_side, z_side in zip(_mask_sides(v.s_sides, form, data), _mask_sides(v.z_sides, form, data), strict=True):
+      if s_side.size > 0:
+        delta_s = std_max(delta_s, -s_side.min())
+        delta_z = std_max(delta_z, -z_side.min())
 
-    v = v._replace(
-      s_l=v.s_l + delta_s if form.n_h_l > 0 else v.s_l,
-      z_l=v.z_l + delta_z if form.n_h_l > 0 else v.z_l,
-      s_u=v.s_u + delta_s if form.n_h_u > 0 else v.s_u,
-      z_u=v.z_u + delta_z if form.n_h_u > 0 else v.z_u,
-      s_bl=v.s_bl + delta_s if form.n_x_l > 0 else v.s_bl,
-      z_bl=v.z_bl + delta_z if form.n_x_l > 0 else v.z_bl,
-      s_bu=v.s_bu + delta_s if form.n_x_u > 0 else v.s_bu,
-      z_bu=v.z_bu + delta_z if form.n_x_u > 0 else v.z_bu,
+    v = v.with_s(tree_map(lambda s: s + delta_s if s.size > 0 else s, v.s_sides)).with_z(
+      tree_map(lambda z: z + delta_z if z.size > 0 else z, v.z_sides)
     )
     mu = std_max(_calculate_mu(form, data, v), 1e-10)
 
-    def _push_pair(z_cur: Expr, count: int, has_mask: bool, mask: Expr) -> tuple[Expr, Expr]:
-      if count == 0:
+    def _push_pair(z_cur: Expr, has_mask: bool, mask: Expr) -> tuple[Expr, Expr]:
+      if z_cur.size == 0:
         return z_cur, z_cur
       c_val = z_cur - delta_z
       z_new = (c_val + (c_val * c_val + 4.0 * mu).sqrt()) / 2.0
@@ -277,20 +274,18 @@ def _initial_point(form: QPForm, data: QPData, settings: QPSettings, st: _LoopSt
         z_new, s_new = where(active, z_new, 1.0), where(active, s_new, 1.0)
       return z_new, s_new
 
-    z_l, s_l = _push_pair(v.z_l, form.n_h_l, form.has_h_l_mask, data.ineq.h_l_mask)
-    z_u, s_u = _push_pair(v.z_u, form.n_h_u, form.has_h_u_mask, data.ineq.h_u_mask)
-    z_bl, s_bl = _push_pair(v.z_bl, form.n_x_l, form.has_x_l_mask, data.ineq.x_l_mask)
-    z_bu, s_bu = _push_pair(v.z_bu, form.n_x_u, form.has_x_u_mask, data.ineq.x_u_mask)
-    v = v._replace(z_l=z_l, z_u=z_u, z_bl=z_bl, z_bu=z_bu, s_l=s_l, s_u=s_u, s_bl=s_bl, s_bu=s_bu)
+    pushed_z, pushed_s = zip(*(_push_pair(z, hm, m) for z, (hm, m) in zip(v.z_sides, _side_masks(form, data), strict=True)), strict=True)
+    v = v.with_z(Sides(*pushed_z)).with_s(Sides(*pushed_s))
     info = info._replace(mu=_calculate_mu(form, data, v))
 
-  st = st._replace(vars=v, info=info, res=rhs, prox=v.primal_dual)
-  st = _update_residuals_nr(form, data, st)
-  return st._replace(
-    prox_c_x=st.cert_c_x,
-    prox_dual_lin=st.cert_dual_lin,
-    info=st.info._replace(prev_primal_res=st.info.primal_res, prev_dual_res=st.info.dual_res),
+  st_ok = st._replace(vars=v, info=info, res=rhs, prox=v.primal_dual)
+  st_ok = _update_residuals_nr(form, data, st_ok)
+  st_ok = st_ok._replace(
+    prox_c_x=st_ok.cert_c_x,
+    prox_dual_lin=st_ok.cert_dual_lin,
+    info=st_ok.info._replace(prev_primal_res=st_ok.info.primal_res, prev_dual_res=st_ok.info.dual_res),
   )
+  return where(ok_solve, st_ok, st._replace(info=st.info._replace(status=const_int(Status.NUMERICS))))
 
 
 def _prox_moves(info: Info) -> tuple[Expr, Expr]:
@@ -304,11 +299,7 @@ def _move_prox_centers(form: QPForm, data: QPData, st: _LoopState) -> _LoopState
   prox = st.prox._replace(
     x=where(move_primal, pd.x, st.prox.x),
     y=where(move_dual, pd.y, st.prox.y),
-    z_l=where(move_dual, pd.z_l, st.prox.z_l),
-    z_u=where(move_dual, pd.z_u, st.prox.z_u),
-    z_bl=where(move_dual, pd.z_bl, st.prox.z_bl),
-    z_bu=where(move_dual, pd.z_bu, st.prox.z_bu),
-  )
+  ).with_z(where(move_dual, pd.z_sides, st.prox.z_sides))
   st = st._replace(
     prox=prox,
     prox_c_x=where(move_primal, st.cert_c_x, st.prox_c_x),
@@ -330,91 +321,63 @@ def _avoid_local_minimum(info: Info, settings: QPSettings) -> Info:
   )
 
 
-def _pred_corr_step(form: QPForm, data: QPData, settings: QPSettings, rt: RuntimeQPSettings, st: _LoopState) -> _LoopState:
+def _pred_corr_step(form: QPForm, data: QPData, settings: QPSettings, rt: RuntimeQPSettings, st: _LoopState, kkt: KKTState) -> _LoopState:
   reg_changed = st.info.factor_retries > 0
   st = st._replace(info=st.info._replace(factor_retries=const_int(0)))
   st = cond(reg_changed, (lambda: st, lambda: _update_residuals_r(form, data, st)))
 
   v, info = st.vars, st.info
   if form.m + form.n_x_l + form.n_x_u > 0:
-    res_aff = st.res._replace(
-      s_l=-_masked(v.s_l * v.z_l, form.has_h_l_mask, data.ineq.h_l_mask),
-      s_u=-_masked(v.s_u * v.z_u, form.has_h_u_mask, data.ineq.h_u_mask),
-      s_bl=-_masked(v.s_bl * v.z_bl, form.has_x_l_mask, data.ineq.x_l_mask),
-      s_bu=-_masked(v.s_bu * v.z_bu, form.has_x_u_mask, data.ineq.x_u_mask),
-    )
-    step_aff, _ = solve_kkt_system(form, data, settings, st.kkt, res_aff)
+    res_aff = st.res.with_s(_mask_sides(tree_map(lambda s, z: -(s * z), v.s_sides, v.z_sides), form, data))
+    step_aff, ok_aff = solve_kkt_system(form, data, settings, kkt, res_aff)
 
     alpha_s, alpha_z = _calculate_step(form, data, v, step_aff)
     alpha_s, alpha_z = alpha_s * settings.tau, alpha_z * settings.tau
 
-    sigma = dot(
-      _masked(v.s_l + alpha_s * step_aff.s_l, form.has_h_l_mask, data.ineq.h_l_mask),
-      _masked(v.z_l + alpha_z * step_aff.z_l, form.has_h_l_mask, data.ineq.h_l_mask),
-    )
-    sigma = sigma + dot(
-      _masked(v.s_u + alpha_s * step_aff.s_u, form.has_h_u_mask, data.ineq.h_u_mask),
-      _masked(v.z_u + alpha_z * step_aff.z_u, form.has_h_u_mask, data.ineq.h_u_mask),
-    )
-    sigma = sigma + dot(
-      _masked(v.s_bl + alpha_s * step_aff.s_bl, form.has_x_l_mask, data.ineq.x_l_mask),
-      _masked(v.z_bl + alpha_z * step_aff.z_bl, form.has_x_l_mask, data.ineq.x_l_mask),
-    )
-    sigma = sigma + dot(
-      _masked(v.s_bu + alpha_s * step_aff.s_bu, form.has_x_u_mask, data.ineq.x_u_mask),
-      _masked(v.z_bu + alpha_z * step_aff.z_bu, form.has_x_u_mask, data.ineq.x_u_mask),
-    )
-    sigma = clip(sigma / (info.mu * _active_count(form, data)), 0.0, 1.0)
+    s_aff = _mask_sides(tree_map(lambda s, ds: s + alpha_s * ds, v.s_sides, step_aff.s_sides), form, data)
+    z_aff = _mask_sides(tree_map(lambda z, dz: z + alpha_z * dz, v.z_sides, step_aff.z_sides), form, data)
+    sigma = clip(_sides_dot(s_aff, z_aff) / (info.mu * _active_count(form, data)), 0.0, 1.0)
     sigma_cubed = sigma * sigma * sigma
     sigma_mu = sigma_cubed * info.mu
 
-    res_cc = res_aff._replace(
-      s_l=res_aff.s_l + _masked(-step_aff.s_l * step_aff.z_l + sigma_mu, form.has_h_l_mask, data.ineq.h_l_mask),
-      s_u=res_aff.s_u + _masked(-step_aff.s_u * step_aff.z_u + sigma_mu, form.has_h_u_mask, data.ineq.h_u_mask),
-      s_bl=res_aff.s_bl + _masked(-step_aff.s_bl * step_aff.z_bl + sigma_mu, form.has_x_l_mask, data.ineq.x_l_mask),
-      s_bu=res_aff.s_bu + _masked(-step_aff.s_bu * step_aff.z_bu + sigma_mu, form.has_x_u_mask, data.ineq.x_u_mask),
-    )
-    step, _ = solve_kkt_system(form, data, settings, st.kkt, res_cc)
+    cc_corr = _mask_sides(tree_map(lambda ds, dz: -ds * dz + sigma_mu, step_aff.s_sides, step_aff.z_sides), form, data)
+    res_cc = res_aff.with_s(tree_map(lambda a, b: a + b, res_aff.s_sides, cc_corr))
+    step, ok_cc = solve_kkt_system(form, data, settings, kkt, res_cc)
+    ok_solve = ok_aff & ok_cc
 
     alpha_s, alpha_z = _calculate_step(form, data, v, step)
     p_step, d_step = alpha_s * settings.tau, alpha_z * settings.tau
 
-    v_new = Variables(
-      x=v.x + p_step * step.x,
-      y=v.y + d_step * step.y,
-      z_l=v.z_l + d_step * step.z_l,
-      z_u=v.z_u + d_step * step.z_u,
-      z_bl=v.z_bl + d_step * step.z_bl,
-      z_bu=v.z_bu + d_step * step.z_bu,
-      s_l=v.s_l + p_step * step.s_l,
-      s_u=v.s_u + p_step * step.s_u,
-      s_bl=v.s_bl + p_step * step.s_bl,
-      s_bu=v.s_bu + p_step * step.s_bu,
+    v_new = (
+      v._replace(x=v.x + p_step * step.x, y=v.y + d_step * step.y)
+      .with_z(tree_map(lambda z, dz: z + d_step * dz, v.z_sides, step.z_sides))
+      .with_s(tree_map(lambda s, ds: s + p_step * ds, v.s_sides, step.s_sides))
     )
     delta_vars = tree_map(lambda a, b: a - b, v_new.primal_dual, st.prox)
     mu_prev = info.mu
     mu_new = _calculate_mu(form, data, v_new)
     mu_rate = std_max(0.0, (mu_prev - mu_new) / mu_prev)
 
-    st = st._replace(
+    st_ok = st._replace(
       vars=v_new,
       res=res_cc,
-      step=step,
       delta_vars=delta_vars,
       info=info._replace(sigma=sigma_cubed, primal_step=p_step, dual_step=d_step, mu=mu_new),
     )
-    st = _update_residuals_nr(form, data, st)
-    st = st._replace(delta_c_x=st.cert_c_x - st.prox_c_x, delta_dual_lin=st.cert_dual_lin - st.prox_dual_lin)
-    return _update_regularization(st, settings, rt, 1.0 - mu_rate, 1.0 - 0.666 * mu_rate, at_finetune_limit=True)
+    st_ok = _update_residuals_nr(form, data, st_ok)
+    st_ok = st_ok._replace(delta_c_x=st_ok.cert_c_x - st_ok.prox_c_x, delta_dual_lin=st_ok.cert_dual_lin - st_ok.prox_dual_lin)
+    st_ok = _update_regularization(st_ok, settings, rt, 1.0 - mu_rate, 1.0 - 0.666 * mu_rate, at_finetune_limit=True)
+    return where(ok_solve, st_ok, st._replace(info=info._replace(status=const_int(Status.NUMERICS))))
 
-  step, _ = solve_kkt_system(form, data, settings, st.kkt, st.res)
+  step, ok_solve = solve_kkt_system(form, data, settings, kkt, st.res)
   one = Expr.const(1.0)
   v_new = v._replace(x=v.x + step.x, y=v.y + step.y)
   delta_vars = st.delta_vars._replace(x=v_new.x - st.prox.x, y=v_new.y - st.prox.y)
-  st = st._replace(vars=v_new, step=step, delta_vars=delta_vars, info=info._replace(primal_step=one, dual_step=one))
-  st = _update_residuals_nr(form, data, st)
-  st = st._replace(delta_c_x=st.cert_c_x - st.prox_c_x, delta_dual_lin=st.cert_dual_lin - st.prox_dual_lin)
-  return _update_regularization(st, settings, rt, 0.1, 0.5, at_finetune_limit=False)
+  st_ok = st._replace(vars=v_new, delta_vars=delta_vars, info=info._replace(primal_step=one, dual_step=one))
+  st_ok = _update_residuals_nr(form, data, st_ok)
+  st_ok = st_ok._replace(delta_c_x=st_ok.cert_c_x - st_ok.prox_c_x, delta_dual_lin=st_ok.cert_dual_lin - st_ok.prox_dual_lin)
+  st_ok = _update_regularization(st_ok, settings, rt, 0.1, 0.5, at_finetune_limit=False)
+  return where(ok_solve, st_ok, st._replace(info=info._replace(status=const_int(Status.NUMERICS))))
 
 
 def _update_regularization(
@@ -426,24 +389,24 @@ def _update_regularization(
   if at_finetune_limit:
     dual_improved = dual_improved | equal(info.rho, settings.reg_finetune_lower_limit)
   slow_p = (info.iter < 5) | (info.dual_prox_inf < settings.infeasibility_threshold)
-  rho_slow = where(slow_p, std_max(info.reg_limit, slow_decrease * info.rho), info.rho)
-  rho_new = where(dual_improved, std_max(info.reg_limit, decrease * info.rho), rho_slow)
+  rho_new = where(
+    dual_improved, std_max(info.reg_limit, decrease * info.rho), where(slow_p, std_max(info.reg_limit, slow_decrease * info.rho), info.rho)
+  )
 
   primal_improved = (info.primal_res < 0.95 * info.prev_primal_res) | ((info.primal_res < rt.eps_abs) | (info.primal_res_rel < rt.eps_rel))
   if at_finetune_limit:
     primal_improved = primal_improved | equal(info.delta, settings.reg_finetune_lower_limit)
   slow_d = (info.iter < 5) | (info.primal_prox_inf < settings.infeasibility_threshold)
-  delta_slow = where(slow_d, std_max(info.reg_limit, slow_decrease * info.delta), info.delta)
-  delta_new = where(primal_improved, std_max(info.reg_limit, decrease * info.delta), delta_slow)
+  delta_new = where(
+    primal_improved,
+    std_max(info.reg_limit, decrease * info.delta),
+    where(slow_d, std_max(info.reg_limit, slow_decrease * info.delta), info.delta),
+  )
 
-  prox = PrimalDual(
+  prox = st.prox._replace(
     x=where(dual_improved, pd.x, st.prox.x),
     y=where(primal_improved, pd.y, st.prox.y),
-    z_l=where(primal_improved, pd.z_l, st.prox.z_l),
-    z_u=where(primal_improved, pd.z_u, st.prox.z_u),
-    z_bl=where(primal_improved, pd.z_bl, st.prox.z_bl),
-    z_bu=where(primal_improved, pd.z_bu, st.prox.z_bu),
-  )
+  ).with_z(where(primal_improved, pd.z_sides, st.prox.z_sides))
   return st._replace(
     prox=prox,
     prox_c_x=where(dual_improved, st.cert_c_x, st.prox_c_x),
@@ -458,18 +421,10 @@ def _update_regularization(
 
 
 def _calculate_mu(form: QPForm, data: QPData, v: Variables) -> Expr:
-  mu = Expr.const(0.0)
-  if form.m > 0:
-    mu = mu + dot(_masked(v.s_l, form.has_h_l_mask, data.ineq.h_l_mask), _masked(v.z_l, form.has_h_l_mask, data.ineq.h_l_mask))
-    mu = mu + dot(_masked(v.s_u, form.has_h_u_mask, data.ineq.h_u_mask), _masked(v.z_u, form.has_h_u_mask, data.ineq.h_u_mask))
-  if form.n_x_l > 0:
-    mu = mu + dot(_masked(v.s_bl, form.has_x_l_mask, data.ineq.x_l_mask), _masked(v.z_bl, form.has_x_l_mask, data.ineq.x_l_mask))
-  if form.n_x_u > 0:
-    mu = mu + dot(_masked(v.s_bu, form.has_x_u_mask, data.ineq.x_u_mask), _masked(v.z_bu, form.has_x_u_mask, data.ineq.x_u_mask))
-  return mu / _active_count(form, data)
+  return _sides_dot(_mask_sides(v.s_sides, form, data), _mask_sides(v.z_sides, form, data)) / _active_count(form, data)
 
 
-def _factorize(form: QPForm, data: QPData, settings: QPSettings, rt: RuntimeQPSettings, st: _LoopState) -> _LoopState:
+def _factorize(form: QPForm, data: QPData, settings: QPSettings, rt: RuntimeQPSettings, st: _LoopState) -> tuple[_LoopState, KKTState]:
   init = _FactorCarry(
     factorized=const_bool(False),
     rho=st.info.rho,
@@ -478,11 +433,14 @@ def _factorize(form: QPForm, data: QPData, settings: QPSettings, rt: RuntimeQPSe
     reg_limit=st.info.reg_limit,
     status=st.info.status,
     enable_ir=st.enable_ir,
-    kkt=st.kkt,
+    kkt=zero_kkt_state(form),
   )
 
-  def factor_step(c: _FactorCarry) -> _FactorCarry:
-    ok, new_kkt = factor_kkt_system(form, data, settings, c.enable_ir, c.rho, c.delta, st.vars)
+  def not_factorized(c: _FactorCarry, _d: QPData, _r: RuntimeQPSettings, _v: Variables) -> Expr:
+    return ~c.factorized & not_equal(c.status, Status.NUMERICS)
+
+  def factor_step(c: _FactorCarry, d: QPData, r: RuntimeQPSettings, v: Variables) -> _FactorCarry:
+    ok, new_kkt = factor_kkt_system(form, d, settings, c.enable_ir, c.rho, c.delta, v)
     failed = ~ok
     switch_ir = failed & ~c.enable_ir
     regularize = failed & c.enable_ir & (c.factor_retries < settings.max_factor_retries)
@@ -492,21 +450,21 @@ def _factorize(form: QPForm, data: QPData, settings: QPSettings, rt: RuntimeQPSe
       rho=where(regularize, 100.0 * c.rho, c.rho),
       delta=where(regularize, 100.0 * c.delta, c.delta),
       factor_retries=where(regularize, c.factor_retries + const_int(1), c.factor_retries),
-      reg_limit=where(regularize, std_min(10.0 * c.reg_limit, rt.eps_abs), c.reg_limit),
+      reg_limit=where(regularize, std_min(10.0 * c.reg_limit, r.eps_abs), c.reg_limit),
       status=where(give_up, Status.NUMERICS, c.status),
       enable_ir=c.enable_ir | switch_ir,
       kkt=new_kkt,
     )
 
   final, _ = while_loop(
-    lambda c: ~c.factorized & not_equal(c.status, Status.NUMERICS),
+    not_factorized,
     factor_step,
     init,
     max_iter=settings.max_factor_retries + 2,
+    params=(data, rt, st.vars),
   )
-  return st._replace(
+  next_st = st._replace(
     enable_ir=final.enable_ir,
-    kkt=final.kkt,
     info=st.info._replace(
       rho=final.rho,
       delta=final.delta,
@@ -515,6 +473,7 @@ def _factorize(form: QPForm, data: QPData, settings: QPSettings, rt: RuntimeQPSe
       status=final.status,
     ),
   )
+  return next_st, final.kkt
 
 
 def _is_solved(info: Info, settings: QPSettings, rt: RuntimeQPSettings) -> Expr:
@@ -533,39 +492,54 @@ def _shift_from_boundary(z: Expr, *, per_entry: bool) -> tuple[Expr, Expr]:
   return where(below if per_entry else shifted, z + eps, z), shifted
 
 
+def _sides_step_size(cur: Sides, delta: Sides, form: QPForm, data: QPData) -> Expr:
+  alpha = Expr.const(1.0)
+  for c, dc, (has_mask, mask) in zip(cur, delta, _side_masks(form, data), strict=True):
+    cond_neg = (dc < 0) & (mask > 0.5) if has_mask else (dc < 0)
+    alpha = std_min(alpha, masked_min(-c / dc, cond_neg))
+  return alpha
+
+
 def _calculate_step(form: QPForm, data: QPData, v: Variables, step: Variables) -> tuple[Expr, Expr]:
-  alpha_s = Expr.const(1.0)
-  for s, ds, has_mask, mask in (
-    (v.s_l, step.s_l, form.has_h_l_mask, data.ineq.h_l_mask),
-    (v.s_u, step.s_u, form.has_h_u_mask, data.ineq.h_u_mask),
-    (v.s_bl, step.s_bl, form.has_x_l_mask, data.ineq.x_l_mask),
-    (v.s_bu, step.s_bu, form.has_x_u_mask, data.ineq.x_u_mask),
-  ):
-    cond_neg = (ds < 0) & (mask > 0.5) if has_mask else (ds < 0)
-    alpha_s = std_min(alpha_s, masked_min(-s / ds, cond_neg))
-  alpha_z = Expr.const(1.0)
-  for z, dz, has_mask, mask in (
-    (v.z_l, step.z_l, form.has_h_l_mask, data.ineq.h_l_mask),
-    (v.z_u, step.z_u, form.has_h_u_mask, data.ineq.h_u_mask),
-    (v.z_bl, step.z_bl, form.has_x_l_mask, data.ineq.x_l_mask),
-    (v.z_bu, step.z_bu, form.has_x_u_mask, data.ineq.x_u_mask),
-  ):
-    cond_neg = (dz < 0) & (mask > 0.5) if has_mask else (dz < 0)
-    alpha_z = std_min(alpha_z, masked_min(-z / dz, cond_neg))
-  return alpha_s, alpha_z
+  return _sides_step_size(v.s_sides, step.s_sides, form, data), _sides_step_size(v.z_sides, step.z_sides, form, data)
+
+
+def _unscale_primal_res_sides(form: QPForm, data: QPData, sides: Sides) -> Sides:
+  sc = data.scaling
+  raw = Sides(
+    unscale_primal_res_ineq(form, sc, sides.h_l, form.h_l_idx),
+    unscale_primal_res_ineq(form, sc, sides.h_u, form.h_u_idx),
+    unscale_primal_res_box(sc, sides.x_l, form.x_l_idx),
+    unscale_primal_res_box(sc, sides.x_u, form.x_u_idx),
+  )
+  return _mask_sides(raw, form, data)
+
+
+def _unscale_dual_sides(form: QPForm, data: QPData, sides: Sides) -> Sides:
+  sc = data.scaling
+  raw = Sides(
+    unscale_dual_ineq(form, sc, sides.h_l, form.h_l_idx),
+    unscale_dual_ineq(form, sc, sides.h_u, form.h_u_idx),
+    unscale_dual_box(sc, sides.x_l, form.x_l_idx),
+    unscale_dual_box(sc, sides.x_u, form.x_u_idx),
+  )
+  return _mask_sides(raw, form, data)
+
+
+def _sides_norm_inf(sides: Sides) -> Expr:
+  out = Expr.const(0.0)
+  for v in sides:
+    out = std_max(out, norm_inf(v))
+  return out
 
 
 def _update_residuals_nr(form: QPForm, data: QPData, st: _LoopState) -> _LoopState:
   v, info, sc = st.vars, st.info, data.scaling
   mats, prep = data.matrices, data.prepared
-
-  z_l_eff = _masked(v.z_l, form.has_h_l_mask, data.ineq.h_l_mask)
-  z_u_eff = _masked(v.z_u, form.has_h_u_mask, data.ineq.h_u_mask)
-  z_bl_eff = _masked(v.z_bl, form.has_x_l_mask, data.ineq.x_l_mask)
-  z_bu_eff = _masked(v.z_bu, form.has_x_u_mask, data.ineq.x_u_mask)
+  z_eff = _mask_sides(v.z_sides, form, data)
 
   res_y, work_x = form.kkt.eval_A_xn_and_AT_xt(mats, prep, -1.0, 1.0, v.x, v.y)
-  z_u_minus_z_l = on_rows(z_u_eff, form.h_u_idx, form.m) - on_rows(z_l_eff, form.h_l_idx, form.m)
+  z_u_minus_z_l = on_rows(z_eff.h_u, form.h_u_idx, form.m) - on_rows(z_eff.h_l, form.h_l_idx, form.m)
   work_z, work_x_2 = form.kkt.eval_G_xn_and_GT_xt(mats, prep, 1.0, 1.0, v.x, z_u_minus_z_l)
   work_x = work_x + work_x_2
 
@@ -583,10 +557,10 @@ def _update_residuals_nr(form: QPForm, data: QPData, st: _LoopState) -> _LoopSta
 
   terms = (
     dot(data.eq.b, v.y),
-    -dot(data.ineq.h_l, z_l_eff),
-    dot(data.ineq.h_u, z_u_eff),
-    -dot(data.ineq.x_l, z_bl_eff),
-    dot(data.ineq.x_u, z_bu_eff),
+    -dot(data.ineq.h_l, z_eff.h_l),
+    dot(data.ineq.h_u, z_eff.h_u),
+    -dot(data.ineq.x_l, z_eff.x_l),
+    dot(data.ineq.x_u, z_eff.x_u),
   )
   cert_dual_lin = terms[0]
   for k, term in enumerate(terms):
@@ -603,9 +577,9 @@ def _update_residuals_nr(form: QPForm, data: QPData, st: _LoopState) -> _LoopSta
   res_x = res_x - data.cost.c
   dual_rel_norm = std_max(dual_rel_norm, norm_inf(unscale_dual_res(form, sc, data.cost.c)))
   if form.n_x_l > 0:
-    work_x = index_add(work_x, index(form.x_l_idx), -(sc.x_b_scaling[form.x_l_idx] * z_bl_eff))
+    work_x = index_add(work_x, index(form.x_l_idx), -(sc.x_b_scaling[form.x_l_idx] * z_eff.x_l))
   if form.n_x_u > 0:
-    work_x = index_add(work_x, index(form.x_u_idx), sc.x_b_scaling[form.x_u_idx] * z_bu_eff)
+    work_x = index_add(work_x, index(form.x_u_idx), sc.x_b_scaling[form.x_u_idx] * z_eff.x_u)
   dual_rel_norm = std_max(dual_rel_norm, norm_inf(unscale_dual_res(form, sc, work_x)))
   res_x = res_x - work_x
 
@@ -613,43 +587,27 @@ def _update_residuals_nr(form: QPForm, data: QPData, st: _LoopState) -> _LoopSta
   res_y = res_y + data.eq.b
   primal_rel_norm = std_max(primal_rel_norm, norm_inf(unscale_primal_res_eq(form, sc, data.eq.b)))
 
-  res_z_l = zeros(form.n_h_l)
-  if form.n_h_l > 0:
-    r = work_z[form.h_l_idx]
-    for vec in (r, data.ineq.h_l, v.s_l):
-      primal_rel_norm = std_max(
-        primal_rel_norm, norm_inf(_masked(unscale_primal_res_ineq(form, sc, vec, form.h_l_idx), form.has_h_l_mask, data.ineq.h_l_mask))
-      )
-    res_z_l = _masked(r + (-data.ineq.h_l - v.s_l), form.has_h_l_mask, data.ineq.h_l_mask)
+  r_sides = Sides(
+    work_z[form.h_l_idx] if form.n_h_l > 0 else zeros(0),
+    (-work_z)[form.h_u_idx] if form.n_h_u > 0 else zeros(0),
+    sc.x_b_scaling[form.x_l_idx] * v.x[form.x_l_idx] if form.n_x_l > 0 else zeros(0),
+    -sc.x_b_scaling[form.x_u_idx] * v.x[form.x_u_idx] if form.n_x_u > 0 else zeros(0),
+  )
+  b_sides = Sides(data.ineq.h_l, data.ineq.h_u, data.ineq.x_l, data.ineq.x_u)
+  for vec_sides in (r_sides, b_sides, v.s_sides):
+    primal_rel_norm = std_max(primal_rel_norm, _sides_norm_inf(_unscale_primal_res_sides(form, data, vec_sides)))
+  res_z = _mask_sides(
+    Sides(
+      r_sides.h_l + (-b_sides.h_l - v.s_l),
+      r_sides.h_u + (b_sides.h_u - v.s_u),
+      r_sides.x_l + (-b_sides.x_l - v.s_bl),
+      r_sides.x_u + (b_sides.x_u - v.s_bu),
+    ),
+    form,
+    data,
+  )
 
-  res_z_u = zeros(form.n_h_u)
-  if form.n_h_u > 0:
-    r = (-work_z)[form.h_u_idx]
-    for vec in (r, data.ineq.h_u, v.s_u):
-      primal_rel_norm = std_max(
-        primal_rel_norm, norm_inf(_masked(unscale_primal_res_ineq(form, sc, vec, form.h_u_idx), form.has_h_u_mask, data.ineq.h_u_mask))
-      )
-    res_z_u = _masked(r + (data.ineq.h_u - v.s_u), form.has_h_u_mask, data.ineq.h_u_mask)
-
-  res_z_bl = zeros(form.n_x_l)
-  if form.n_x_l > 0:
-    r = sc.x_b_scaling[form.x_l_idx] * v.x[form.x_l_idx]
-    for vec in (r, data.ineq.x_l, v.s_bl):
-      primal_rel_norm = std_max(
-        primal_rel_norm, norm_inf(_masked(unscale_primal_res_box(sc, vec, form.x_l_idx), form.has_x_l_mask, data.ineq.x_l_mask))
-      )
-    res_z_bl = _masked(r + (-data.ineq.x_l - v.s_bl), form.has_x_l_mask, data.ineq.x_l_mask)
-
-  res_z_bu = zeros(form.n_x_u)
-  if form.n_x_u > 0:
-    r = -sc.x_b_scaling[form.x_u_idx] * v.x[form.x_u_idx]
-    for vec in (r, data.ineq.x_u, v.s_bu):
-      primal_rel_norm = std_max(
-        primal_rel_norm, norm_inf(_masked(unscale_primal_res_box(sc, vec, form.x_u_idx), form.has_x_u_mask, data.ineq.x_u_mask))
-      )
-    res_z_bu = _masked(r + (data.ineq.x_u - v.s_bu), form.has_x_u_mask, data.ineq.x_u_mask)
-
-  res_nr = PrimalDual(res_x, res_y, res_z_l, res_z_u, res_z_bl, res_z_bu)
+  res_nr = PrimalDual(res_x, res_y, *res_z)
   p_res = _primal_res(form, data, res_nr)
   d_res = norm_inf(unscale_dual_res(form, sc, res_nr.x))
   return st._replace(
@@ -673,28 +631,17 @@ def _update_residuals_nr(form: QPForm, data: QPData, st: _LoopState) -> _LoopSta
 
 def _update_residuals_r(form: QPForm, data: QPData, st: _LoopState) -> _LoopState:
   v, info, res_nr, prox, sc = st.vars, st.info, st.res_nr, st.prox, data.scaling
-
+  z_diff = tree_map(lambda p, cur: p - cur, prox.z_sides, v.z_sides)
   res = st.res._replace(
     x=res_nr.x - info.rho * (v.x - prox.x),
     y=res_nr.y - info.delta * (prox.y - v.y),
-    z_l=_masked(res_nr.z_l - info.delta * (prox.z_l - v.z_l), form.has_h_l_mask, data.ineq.h_l_mask),
-    z_u=_masked(res_nr.z_u - info.delta * (prox.z_u - v.z_u), form.has_h_u_mask, data.ineq.h_u_mask),
-    z_bl=_masked(res_nr.z_bl - info.delta * (prox.z_bl - v.z_bl), form.has_x_l_mask, data.ineq.x_l_mask),
-    z_bu=_masked(res_nr.z_bu - info.delta * (prox.z_bu - v.z_bu), form.has_x_u_mask, data.ineq.x_u_mask),
-  )
+  ).with_z(_mask_sides(tree_map(lambda r, d: r - info.delta * d, res_nr.z_sides, z_diff), form, data))
 
   p_rel_scale = where(info.primal_res_rel > 0, info.primal_res / info.primal_res_rel, 1.0)
   d_rel_scale = where(info.dual_res_rel > 0, info.dual_res / info.dual_res_rel, 1.0)
   p_reg = _primal_res(form, data, res.primal_dual)
   d_reg = norm_inf(unscale_dual_res(form, sc, res.x))
-
-  p_prox = norm_inf(unscale_dual_eq(form, sc, prox.y - v.y))
-  p_prox = std_max(p_prox, norm_inf(_masked(unscale_dual_ineq(form, sc, prox.z_l - v.z_l, form.h_l_idx), form.has_h_l_mask, data.ineq.h_l_mask)))
-  p_prox = std_max(p_prox, norm_inf(_masked(unscale_dual_ineq(form, sc, prox.z_u - v.z_u, form.h_u_idx), form.has_h_u_mask, data.ineq.h_u_mask)))
-  if form.n_x_l > 0:
-    p_prox = std_max(p_prox, norm_inf(_masked(unscale_dual_box(sc, prox.z_bl - v.z_bl, form.x_l_idx), form.has_x_l_mask, data.ineq.x_l_mask)))
-  if form.n_x_u > 0:
-    p_prox = std_max(p_prox, norm_inf(_masked(unscale_dual_box(sc, prox.z_bu - v.z_bu, form.x_u_idx), form.has_x_u_mask, data.ineq.x_u_mask)))
+  p_prox = std_max(norm_inf(unscale_dual_eq(form, sc, prox.y - v.y)), _sides_norm_inf(_unscale_dual_sides(form, data, z_diff)))
 
   return st._replace(
     res=res,
@@ -710,33 +657,21 @@ def _update_residuals_r(form: QPForm, data: QPData, st: _LoopState) -> _LoopStat
 
 
 def _primal_res(form: QPForm, data: QPData, r: PrimalDual) -> Expr:
-  sc = data.scaling
-  norm = norm_inf(unscale_primal_res_eq(form, sc, r.y))
-  norm = std_max(norm, norm_inf(_masked(unscale_primal_res_ineq(form, sc, r.z_l, form.h_l_idx), form.has_h_l_mask, data.ineq.h_l_mask)))
-  norm = std_max(norm, norm_inf(_masked(unscale_primal_res_ineq(form, sc, r.z_u, form.h_u_idx), form.has_h_u_mask, data.ineq.h_u_mask)))
-  if form.n_x_l > 0:
-    norm = std_max(norm, norm_inf(_masked(unscale_primal_res_box(sc, r.z_bl, form.x_l_idx), form.has_x_l_mask, data.ineq.x_l_mask)))
-  if form.n_x_u > 0:
-    norm = std_max(norm, norm_inf(_masked(unscale_primal_res_box(sc, r.z_bu, form.x_u_idx), form.has_x_u_mask, data.ineq.x_u_mask)))
-  return norm
+  return std_max(norm_inf(unscale_primal_res_eq(form, data.scaling, r.y)), _sides_norm_inf(_unscale_primal_res_sides(form, data, r.z_sides)))
 
 
 def _check_infeasibility_certificates(form: QPForm, data: QPData, rt: RuntimeQPSettings, st: _LoopState) -> _LoopState:
   info, dv, sc = st.info, st.delta_vars, data.scaling
   mats, prep = data.matrices, data.prepared
 
-  dz_l = _masked(unscale_dual_ineq(form, sc, dv.z_l, form.h_l_idx), form.has_h_l_mask, data.ineq.h_l_mask)
-  dz_u = _masked(unscale_dual_ineq(form, sc, dv.z_u, form.h_u_idx), form.has_h_u_mask, data.ineq.h_u_mask)
-  dz_bl = _masked(unscale_dual_box(sc, dv.z_bl, form.x_l_idx), form.has_x_l_mask, data.ineq.x_l_mask)
-  dz_bu = _masked(unscale_dual_box(sc, dv.z_bu, form.x_u_idx), form.has_x_u_mask, data.ineq.x_u_mask)
-  norm_dual = norm_inf(unscale_dual_eq(form, sc, dv.y))
-  for dvec in (dz_l, dz_u, dz_bl, dz_bu):
-    norm_dual = std_max(norm_dual, norm_inf(dvec))
+  dz = _unscale_dual_sides(form, data, dv.z_sides)
+  norm_dual = std_max(norm_inf(unscale_dual_eq(form, sc, dv.y)), _sides_norm_inf(dz))
   farkas_obj = unscale_cost(sc, st.delta_dual_lin)
 
   eps_p = rt.eps_primal_inf * norm_dual
   primal_cand = (info.primal_res >= 0.95 * info.prev_primal_res) & (norm_dual > 0) & (farkas_obj < -eps_p)
-  primal_cand = primal_cand & sc_all(dz_l >= -eps_p) & sc_all(dz_u >= -eps_p) & sc_all(dz_bl >= -eps_p) & sc_all(dz_bu >= -eps_p)
+  for dvec in dz:
+    primal_cand = primal_cand & sc_all(dvec >= -eps_p)
 
   dx = unscale_primal(form, sc, dv.x)
   norm_dx = norm_inf(dx)
@@ -747,19 +682,15 @@ def _check_infeasibility_certificates(form: QPForm, data: QPData, rt: RuntimeQPS
   if form.n_x_u > 0:
     dual_cand = dual_cand & sc_all(_masked(dx[form.x_u_idx], form.has_x_u_mask, data.ineq.x_u_mask) <= eps_d)
 
-  dz_m = zeros(form.m)
-  if form.n_h_l > 0:
-    dz_m = index_add(dz_m, index(form.h_l_idx), -_masked(dv.z_l, form.has_h_l_mask, data.ineq.h_l_mask))
-  if form.n_h_u > 0:
-    dz_m = index_add(dz_m, index(form.h_u_idx), _masked(dv.z_u, form.has_h_u_mask, data.ineq.h_u_mask))
-
+  dv_eff = _mask_sides(dv.z_sides, form, data)
+  dz_m = on_rows(dv_eff.h_u, form.h_u_idx, form.m) - on_rows(dv_eff.h_l, form.h_l_idx, form.m)
   A_dx, AT_dy = form.kkt.eval_A_xn_and_AT_xt(mats, prep, 1.0, 1.0, dv.x, dv.y)
   G_dx, GT_dz = form.kkt.eval_G_xn_and_GT_xt(mats, prep, 1.0, 1.0, dv.x, dz_m)
   dual_sum = AT_dy + GT_dz
   if form.n_x_l > 0:
-    dual_sum = index_add(dual_sum, index(form.x_l_idx), -(sc.x_b_scaling[form.x_l_idx] * _masked(dv.z_bl, form.has_x_l_mask, data.ineq.x_l_mask)))
+    dual_sum = index_add(dual_sum, index(form.x_l_idx), -(sc.x_b_scaling[form.x_l_idx] * dv_eff.x_l))
   if form.n_x_u > 0:
-    dual_sum = index_add(dual_sum, index(form.x_u_idx), sc.x_b_scaling[form.x_u_idx] * _masked(dv.z_bu, form.has_x_u_mask, data.ineq.x_u_mask))
+    dual_sum = index_add(dual_sum, index(form.x_u_idx), sc.x_b_scaling[form.x_u_idx] * dv_eff.x_u)
 
   primal_inf = primal_cand & (norm_inf(unscale_dual_res(form, sc, dual_sum)) <= eps_p)
   dual_inf = dual_cand & ~primal_inf & (norm_inf(unscale_primal_res_eq(form, sc, A_dx)) <= eps_d)
@@ -771,17 +702,12 @@ def _check_infeasibility_certificates(form: QPForm, data: QPData, rt: RuntimeQPS
     dual_inf = dual_inf & sc_all(
       _masked(unscale_primal_res_ineq(form, sc, G_dx[form.h_u_idx], form.h_u_idx), form.has_h_u_mask, data.ineq.h_u_mask) <= eps_d
     )
-  P_dx = form.kkt.eval_P_x(mats, prep, 1.0, dv.x)
-  dual_inf = dual_inf & (norm_inf(unscale_dual_res(form, sc, P_dx)) <= eps_d)
+  dual_inf = dual_inf & (norm_inf(unscale_dual_res(form, sc, form.kkt.eval_P_x(mats, prep, 1.0, dv.x))) <= eps_d)
 
   v = st.vars._replace(
     y=where(primal_inf, dv.y / norm_dual, st.vars.y),
-    z_l=where(primal_inf, dv.z_l / norm_dual, st.vars.z_l),
-    z_u=where(primal_inf, dv.z_u / norm_dual, st.vars.z_u),
-    z_bl=where(primal_inf, dv.z_bl / norm_dual, st.vars.z_bl),
-    z_bu=where(primal_inf, dv.z_bu / norm_dual, st.vars.z_bu),
     x=where(dual_inf, dv.x / norm_dx, st.vars.x),
-  )
+  ).with_z(where(primal_inf, tree_map(lambda d: d / norm_dual, dv.z_sides), st.vars.z_sides))
   cert_status = where(primal_inf, Status.PRIMAL_INFEASIBLE, where(dual_inf, Status.DUAL_INFEASIBLE, Status.UNSOLVED))
   return st._replace(
     vars=v,

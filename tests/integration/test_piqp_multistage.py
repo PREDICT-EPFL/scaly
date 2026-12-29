@@ -11,7 +11,7 @@ from scaly.function.model import as_concrete
 from scaly.ir.expr import callees_of, topo
 from scaly.solvers.generated.kkt import KKTMatrices, block_structure
 from scaly.solvers.generated.kkt.arrow import extract_arrow_structure
-from scaly.solvers.generated.kkt.block import MultistageKKT, SparseDataMultistageKKT, _unpack_kkt, _unpack_mat
+from scaly.solvers.generated.kkt.block import MultistageKKT, SparseDataMultistageKKT
 from scaly.solvers.generated.kkt.stage_kernels import StageKernels
 from scipy import sparse
 
@@ -259,8 +259,8 @@ def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree
   q = oscillating_masses(8)
   regular, reg_prep = _kkt_of(q.P, q.A, q.G, SparseDataMultistageKKT)
   assert regular.layout.segments == _kkt_of(q.P, q.A, q.G)[0].layout.segments == (range(0, 1), range(1, 7), range(7, 8))
-  reg_P = _unpack_kkt(reg_prep.P, regular._P_mask)
-  reg_GT = _unpack_mat(reg_prep.G, regular._GT_meta)
+  reg_P = regular._P_pack.unpack(reg_prep.P)
+  reg_GT = regular._GT_pack.unpack(reg_prep.G)
   assert reg_P.D[1] is not None and reg_P.D[1].type.pattern is not None
   assert reg_GT.D[1] is not None and reg_GT.D[1].type.pattern is not None
   assert [reg_P.D[1].type.pattern.nnz, reg_GT.D[1].type.pattern.nnz] == [6, 6]
@@ -272,7 +272,7 @@ def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree
   assert _kkt_of(q.P, q.A, G)[0].layout.segments == (range(0, 1), range(1, 7), range(7, 8))
   irregular, irr_prep = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
   assert irregular.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
-  irr_GT = _unpack_mat(irr_prep.G, irregular._GT_meta)
+  irr_GT = irregular._GT_pack.unpack(irr_prep.G)
   assert [b.type.pattern.nnz for b in irr_GT.D[:5] if b is not None and b.type.pattern is not None] == [6, 6, 7, 6, 6]
 
   G = sparse.lil_array(q.G)
@@ -280,7 +280,7 @@ def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree
   assert _kkt_of(q.P, q.A, G)[0].layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
   coupled, cpl_prep = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
   assert coupled.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 6), range(6, 7), range(7, 8))
-  cpl_GT = _unpack_mat(cpl_prep.G, coupled._GT_meta)
+  cpl_GT = coupled._GT_pack.unpack(cpl_prep.G)
   assert [b.type.pattern.nnz for b in cpl_GT.D[:6] if b is not None and b.type.pattern is not None] == [6, 6, 6, 6, 6, 6]
 
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ....ir.expr import Expr, index_set, norm_inf, pack, zeros
+from ....ir.expr import Expr, index_set, pack, zeros
 from ..common import index
 from ..kkt import KKT, KKTMatrices
 from ..kkt.block import MultistageKKT, SparseDataMultistageKKT
@@ -39,6 +39,22 @@ DENSE = QPBackend("dense", False, DenseKKT)
 SPARSE = QPBackend("sparse", True, SparseKKT)
 MULTISTAGE_DENSE_BLOCKS = QPBackend("multistage_dense_blocks", True, MultistageKKT, use_stage_loops=True)
 MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA = QPBackend("multistage_dense_blocks_sparse_data", True, SparseDataMultistageKKT, use_stage_loops=True)
+
+
+def zero_disabled_G_rows(backend: QPBackend, m: int, disabled: np.ndarray, GT: Expr) -> Expr:
+  """Zero out statically disabled rows of ``G`` (columns of ``GT``) before equilibration or scaling."""
+  if disabled.size == 0 or m == 0:
+    return GT
+  if not backend.is_sparse:
+    keep = np.ones(m, dtype=np.float64)
+    keep[disabled] = 0.0
+    return GT * Expr.const(keep)[None, :]
+  pat = pattern_of(GT)
+  cols = np.asarray(pat.cols, dtype=np.int64)
+  in_disabled = np.flatnonzero(np.isin(cols, disabled))
+  if in_disabled.size == 0:
+    return GT
+  return pack(index_set(GT.values(), index(in_disabled), zeros(int(in_disabled.size))), pat)
 
 
 @dataclass(frozen=True, eq=False)
@@ -100,21 +116,7 @@ class QPForm:
     return self.n, self.p, self.n_h_l, self.n_h_u, self.n_x_l, self.n_x_u
 
   def zero_disabled_G_rows(self, GT: Expr) -> Expr:
-    if self.disabled_h.size == 0 or self.m == 0:
-      return GT
-    if not self.backend.is_sparse:
-      keep = np.ones(self.m, dtype=np.float64)
-      keep[self.disabled_h] = 0.0
-      return GT * Expr.const(keep)[None, :]
-    pat = pattern_of(GT)
-    cols = np.asarray(pat.cols, dtype=np.int64)
-    in_disabled = np.flatnonzero(np.isin(cols, self.disabled_h))
-    if in_disabled.size == 0:
-      return GT
-    return pack(index_set(GT.values(), index(in_disabled), zeros(int(in_disabled.size))), pat)
-
-  def P_inf_norm(self, P_utri: Expr) -> Expr:
-    return norm_inf(P_utri.values()) if self.backend.is_sparse else norm_inf(P_utri)
+    return zero_disabled_G_rows(self.backend, self.m, self.disabled_h, GT)
 
   @classmethod
   def build(

@@ -103,7 +103,7 @@ class NLPSettings:
 
   # Iteration caps
   max_iter: int = 500
-  compiled_max_iter: int | None = None
+  max_iter_cap: int | None = None
 
   # Barrier update (WB06 §2.1 Eqs. (5)-(8) & Fatrop 1.2.0 fast monotone decrease)
   mu_init: float = 0.1
@@ -165,8 +165,8 @@ class NLPSettings:
   it_ref_tol: float = 1e-10
 
   @property
-  def max_iter_cap(self) -> int:
-    return max(int(self.max_iter), 500) if self.compiled_max_iter is None else int(self.compiled_max_iter)
+  def compiled_max_iter(self) -> int:
+    return max(int(self.max_iter), 500) if self.max_iter_cap is None else int(self.max_iter_cap)
 
   def runtime_vector(self) -> np.ndarray:
     return np.array(

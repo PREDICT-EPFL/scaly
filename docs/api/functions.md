@@ -145,6 +145,8 @@ name, and an input name.
 
 ::: scaly.function.api.custom_derivative
 
+::: scaly.function.api.nondifferentiable
+
 
 ## Mapped calls
 

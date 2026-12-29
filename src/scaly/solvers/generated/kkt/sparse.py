@@ -39,7 +39,7 @@ class SparseFactors(NamedTuple):
   D: Expr
 
 
-class SparseKKT(KKT):
+class SparseKKT(KKT[SparseFactors]):
   """Pure functional sparse condensed KKT solver using ``sc.linalg.analyze(..., assume="sym")``."""
 
   ordering: Ordering = "amd"
@@ -49,10 +49,8 @@ class SparseKKT(KKT):
     self.p = mats.AT.shape[1]
     self.m = mats.GT.shape[1]
 
-    # Precompute static AT @ AT^T upper-triangle assembly tables.
     self._at_a_left, self._at_a_right, self._at_a_pos, self._at_a_pat = self._analyze_at_a(mats.AT)
 
-    # Compute the structural union pattern of K = P_utri + diag + AT_A + triu(GT @ GT^T).
     gt_g_pat = pattern_of(triu(mats.GT @ mats.GT.T)) if self.m > 0 else pattern_of(empty_sparse(self.n, self.n))
     self._gt_g_pat = gt_g_pat
     patterns = [
@@ -105,10 +103,6 @@ class SparseKKT(KKT):
     products = vals[self._at_a_left] * vals[self._at_a_right]
     return (pack(segment_sum(products, index(self._at_a_pos), self._at_a_pat.nnz), self._at_a_pat),)
 
-  def prepare_G(self, GT: Expr) -> tuple[Expr, ...]:
-    del GT
-    return ()
-
   def zero_factors(self) -> SparseFactors:
     assert self.fac.factor_pattern is not None
     return SparseFactors(
@@ -138,29 +132,7 @@ class SparseKKT(KKT):
     return equal(status, 0), SparseFactors(delta, z_reg_inv, LT, D)
 
   def solve(self, mats: KKTMatrices, prepared: KKTPrepared, factors: SparseFactors, rhs_x: Expr, rhs_y: Expr, rhs_z: Expr) -> tuple[Expr, Expr, Expr]:
-    del prepared
-    delta_inv = 1.0 / factors.delta
-    rhs = rhs_x
-    if self.m > 0:
-      rhs = rhs + mats.GT @ (factors.z_reg_inv * rhs_z)
-    if self.p > 0:
-      rhs = rhs + delta_inv * (mats.AT @ rhs_y)
-    lhs_x = self.fac.solve(factors.LT, factors.D, rhs)
-    lhs_y = delta_inv * (mats.AT.T @ lhs_x) - delta_inv * rhs_y if self.p > 0 else zeros(0)
-    lhs_z = (mats.GT.T @ lhs_x - rhs_z) * factors.z_reg_inv if self.m > 0 else zeros(0)
-    return lhs_x, lhs_y, lhs_z
+    return self._solve_condensed(mats, factors.delta, factors.z_reg_inv, lambda rhs: self.fac.solve(factors.LT, factors.D, rhs), rhs_x, rhs_y, rhs_z)
 
   def eval_P_x(self, mats: KKTMatrices, prepared: KKTPrepared, alpha: float, x: Expr) -> Expr:
     return alpha * (mats.P_utri @ x) + alpha * (prepared.P[0].T @ x)
-
-  def eval_A_xn_and_AT_xt(self, mats: KKTMatrices, prepared: KKTPrepared, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
-    del prepared
-    if self.p == 0:
-      return zeros(0), zeros(self.n)
-    return alpha_n * (mats.AT.T @ xn), alpha_t * (mats.AT @ xt)
-
-  def eval_G_xn_and_GT_xt(self, mats: KKTMatrices, prepared: KKTPrepared, alpha_n: float, alpha_t: float, xn: Expr, xt: Expr) -> tuple[Expr, Expr]:
-    del prepared
-    if self.m == 0:
-      return zeros(0), zeros(self.n)
-    return alpha_n * (mats.GT.T @ xn), alpha_t * (mats.GT @ xt)

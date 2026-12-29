@@ -11,7 +11,23 @@ from ..function.annotated import DenseTensor, Tup, tup
 from ..function.api import _custom_derivative, function
 from ..function.model import Function
 from ..function.sugar import broadcast, scan, vmap
-from ..ir.expr import Expr, _operands, argmax, as_expr, equal, from_dense, gather, minimum, promote_dtype, scatter, stack, where, zeros_like
+from ..ir.expr import (
+  Expr,
+  _operands,
+  argmax,
+  as_expr,
+  equal,
+  from_dense,
+  gather,
+  minimum,
+  promote_dtype,
+  scatter,
+  stack,
+  tril,
+  triu,
+  where,
+  zeros_like,
+)
 from ..ir.types import SparsityPattern, TensorType, dtypes
 
 _STATUS = TensorType((), dtypes.int32)
@@ -48,17 +64,13 @@ def _lower_cotangent(G: Expr) -> Expr:
   An off-diagonal stored entry stands for both mirrored entries, so it collects both contributions.
   """
   n = G.shape[0]
-  return _masked(G + G.T, np.tril(np.ones((n, n)), -1)) + _masked(G, np.eye(n))
-
-
-def _strict_lower(n: int) -> np.ndarray:
-  return np.tril(np.ones((n, n)), -1)
+  return tril(G + G.T, -1) + _masked(G, np.eye(n))
 
 
 def _symmetric_tangent(dA: Expr) -> Expr:
   """The symmetric matrix that the lower triangle of ``dA`` stands for."""
   n = dA.shape[0]
-  low = _masked(dA, _strict_lower(n))
+  low = tril(dA, -1)
   return low + low.T + _masked(dA, np.eye(n))
 
 
@@ -113,8 +125,7 @@ def _triangular(lower: bool, trans: bool, unit: bool) -> Function:
     T, X = residuals
     B_bar = _substitution(lower, not trans, unit)(T, X_bar)
     G = -(X @ B_bar.T) if trans else -(B_bar @ X.T)
-    n = T.shape[0]
-    return tup(_masked(G, np.tril(np.ones((n, n)), -int(unit)) if lower else np.triu(np.ones((n, n)), int(unit))), B_bar)
+    return tup(tril(G, -int(unit)) if lower else triu(G, int(unit)), B_bar)
 
   @function(f"{name}_tangent")
   def tangent(
@@ -174,7 +185,7 @@ def _cholesky_fwd(A: DenseTensor) -> Tup[CholeskyResult, Annotated[DenseTensor, 
 def _phi(M: Expr) -> Expr:
   """The lower triangle of ``M`` with its diagonal halved."""
   n = M.shape[0]
-  return _masked(M, np.tril(np.ones((n, n)), -1)) + _masked(M, 0.5 * np.eye(n))
+  return tril(M, -1) + _masked(M, 0.5 * np.eye(n))
 
 
 @function("cholesky_tangent")
@@ -307,8 +318,8 @@ def _ldl_tangent(LD: DenseTensor, dA: DenseTensor) -> LDLResult:
   n = LD.shape[0]
   unit = _triangular(True, False, True)
   F = unit(LD, unit(LD, _symmetric_tangent(dA)).T).T
-  L = _masked(LD, _strict_lower(n)) + _like(LD, np.eye(n))
-  return tup(L @ (_masked(F, _strict_lower(n)) / _diagonal(LD).reshape((1, n))) + _masked(F, np.eye(n)), _status(0))
+  L = tril(LD, -1) + _like(LD, np.eye(n))
+  return tup(L @ (tril(F, -1) / _diagonal(LD).reshape((1, n))) + _masked(F, np.eye(n)), _status(0))
 
 
 _ldl = _custom_derivative(function("ldl")(_ldl_parts), fwd=_ldl_fwd, tangent=_ldl_tangent, residual_tangent_outputs=(0,))
@@ -365,11 +376,10 @@ def _lu(n: int) -> Function:
     The factors and the row exchanges are those of the call.
     """
     M, perm = residuals
-    strict = _strict_lower(n)
     G = _triangular(True, False, True)(M, gather(dA, perm, axis=0))
-    S = _masked(_triangular(False, True, False)(M, G.T).T, strict)
-    L, U = _masked(M, strict) + _like(M, np.eye(n)), _masked(M, 1.0 - strict)
-    return tup(_masked(L @ S, strict) + _masked(G - S @ U, 1.0 - strict), zeros_like(perm), zeros_like(perm), _status(0))
+    S = tril(_triangular(False, True, False)(M, G.T).T, -1)
+    L, U = tril(M, -1) + _like(M, np.eye(n)), triu(M)
+    return tup(tril(L @ S, -1) + triu(G - S @ U), zeros_like(perm), zeros_like(perm), _status(0))
 
   return _custom_derivative(function("lu")(parts), fwd=fwd, tangent=tangent, residual_tangent_outputs=(0, 2))
 
@@ -536,7 +546,7 @@ def ldl(A: Any) -> tuple[Expr, Expr, Expr]:
   A = as_expr(A)
   LD, status = _mapped(_ldl, _square("ldl", A), A)
   n = A.shape[-1]
-  return where(Expr.const(_strict_lower(n) > 0), LD, _like(LD, np.eye(n))), _diagonal(LD), status
+  return tril(LD, -1) + _like(LD, np.eye(n)), _diagonal(LD), status
 
 
 def lu_factor(A: Any) -> tuple[Expr, Expr, Expr]:

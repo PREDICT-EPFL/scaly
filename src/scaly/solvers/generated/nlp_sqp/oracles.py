@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -53,15 +52,6 @@ class Oracles:
   @property
   def ineq_rows(self) -> np.ndarray:
     return self.cls.n_eq_orig + self.cls.ineq_kept
-
-  def fixed(self, leaves: tuple[Expr, ...], bounds: Bounds) -> dict[str, Expr]:
-    """The parameters and bounds under the names that carry them into loops and branches."""
-    return {f"param{i}": leaf for i, leaf in enumerate(leaves)} | {f"bounds_{name}": side for name, side in vars(bounds).items()}
-
-  def unpack(self, values: Mapping[str, Expr]) -> tuple[tuple[Expr, ...], Bounds]:
-    """Inverse of ``fixed``, from any values that hold its names."""
-    leaves = tuple(values[f"param{i}"] for i in range(len(self.problem._param_symbols)))
-    return leaves, Bounds(**{field.name: values[f"bounds_{field.name}"] for field in fields(Bounds)})
 
   def params(self, leaves: tuple[Expr, ...]) -> Any:
     return self.problem.params.unflatten(leaves)

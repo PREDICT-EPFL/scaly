@@ -335,3 +335,12 @@ def test_qp_ipm_box_violation_manual_cache_tiny_cost_and_promoted_inf() -> None:
   s_inf = sc.solver(eq_inf, "qp_ipm", options={"linear_solver": "dense"})
   s_inf(np.array(np.inf))
   assert s_inf.stats().status == sc.ScalySolveStatus.PRIMAL_INFEASIBLE
+
+  # Finite KKT factorization with overflowing RHS must propagate solve failure into NUMERICS.
+  @sc.problem
+  def huge_rhs(x: sc.Vector2d, r: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=0.5e-10 * (x[0] ** 2 + x[1] ** 2) + sc.dot(r, x))
+
+  s_ovf = sc.solver(huge_rhs, "qp_ipm", options={"linear_solver": "dense", "tiny_cost_threshold": 0.0, "preconditioner_iter": 0})
+  s_ovf(np.array([1e308, 1e308]))
+  assert s_ovf.stats().status == sc.ScalySolveStatus.NUMERICS

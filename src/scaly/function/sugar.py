@@ -29,7 +29,7 @@ from ..ir.expr import (
 from ..ir.expr_spec import loop_result_type
 from ..ir.layout import _is_scipy_sparse, bind_sparse
 from ..ir.types import CanonicalPattern, DType, TensorType
-from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, _validate_skeleton, as_concrete
+from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, as_concrete
 from .spec import (
   clash,
   classes,
@@ -531,99 +531,6 @@ def _unique_captures(groups: Iterable[Sequence[Expr]]) -> list[Expr]:
         seen.add(expr.id)
         out.append(expr)
   return out
-
-
-def _closure_expr_key(fn: Callable[..., Any]) -> tuple[Any, ...] | None:
-  """Cache key of outer ``Expr`` ids held in ``fn``'s closure, or ``None`` if a mutable cell could change."""
-  closure = getattr(fn, "__closure__", None)
-  if not closure:
-    return ()
-  key: list[Any] = []
-
-  def walk(val: Any) -> bool:
-    if isinstance(val, Expr):
-      key.append(val.id)
-      return True
-    if isinstance(val, tuple):
-      return all(walk(item) for item in tuple.__iter__(val))
-    if isinstance(val, (int, float, bool, str, bytes, type(None), np.ndarray, np.generic, type, Function, ConcreteFunction)):
-      return True
-    if callable(val) and not isinstance(val, _Outlined):
-      return True
-    return False
-
-  for cell in closure:
-    try:
-      val = cell.cell_contents
-    except ValueError:
-      return None
-    if not walk(val):
-      return None
-  return tuple(key)
-
-
-class _Outlined:
-  """Symbolic-only callable that outlines its body into one shared ``ConcreteFunction`` and captures outer ``Expr``s."""
-
-  def __init__(
-    self,
-    fn: Callable[..., Any],
-    name: str,
-    inputs: _Spec | None = None,
-    outputs: _Spec | None = None,
-  ) -> None:
-    self._fn = fn
-    self.name = name
-    self.inputs = inputs
-    self.outputs = outputs
-    self._call_cache: dict[Any, tuple[ConcreteFunction[Any, Any], tuple[Expr, ...]]] = {}
-    self._graph_cache: dict[Any, ConcreteFunction[Any, Any]] = {}
-    self._bound_cache: dict[int, _Outlined] = {}
-
-  def __get__(self, instance: Any, owner: Any = None) -> Any:
-    if instance is None:
-      return self
-    bound = self._bound_cache.get(id(instance))
-    if bound is None:
-      bound = _Outlined(cast(Any, self._fn).__get__(instance, owner), self.name, self.inputs, self.outputs)
-      self._bound_cache[id(instance)] = bound
-    return bound
-
-  def __call__(self, *args: Any) -> Any:
-    actuals = _leaves(args)
-    if any(not isinstance(leaf, Expr) for leaf in actuals):
-      raise TypeError(f"{self.name}: outlined function requires Expr inputs; wrap numerical constants in scaly.const")
-    skeleton = cast(tuple[Any, ...], _map_leaves(args, lambda leaf: leaf.type))
-    cls_tree = classes(skeleton)
-    closure_key = _closure_expr_key(self._fn)
-    cache_key = (skeleton, cls_tree, closure_key) if closure_key is not None else None
-    if cache_key is not None and cache_key in self._call_cache:
-      concrete, captures = self._call_cache[cache_key]
-    else:
-      if self.inputs is not None:
-        spec = self.inputs.materialize(args, self.name) if self.inputs.is_variadic else self.inputs
-        types = _validate_skeleton(spec, skeleton, self.name)
-        base_spec = cast(_Tuple, spec.with_types(types))
-      else:
-        base_spec = inferred_input_spec(skeleton, self._fn, layout="csr", use_param_names=True)
-      traced = _trace_capturing(self._fn, base_spec, self.name)
-      if self.outputs is not None:
-        out_skeleton = _map_leaves(traced.output_spec.unflatten(traced.output_exprs), lambda leaf: leaf.type)
-        out_spec = self.outputs.materialize(out_skeleton, self.name) if self.outputs.is_variadic else self.outputs
-        _validate_skeleton(out_spec, out_skeleton, self.name)
-      captures = traced.captures
-      candidate = _finalize_captured(traced, captures)
-      graph_key = (
-        candidate.input_spec.types,
-        candidate.output_spec.types,
-        candidate.outputs,
-        classes(candidate.output_spec.unflatten(candidate.outputs)),
-      )
-      concrete = self._graph_cache.setdefault(graph_key, candidate)
-      if cache_key is not None:
-        self._call_cache[cache_key] = (concrete, captures)
-    results = concrete._call((*actuals, *captures))[: len(concrete.outputs)]
-    return concrete.output_spec.unflatten(results)
 
 
 def _cond_node(branches: tuple[ConcreteFunction, ...], args: tuple[Expr, ...], output: int) -> Expr:
@@ -1422,6 +1329,20 @@ def scan[C1: _SymTree, C2: _SymTree, *Xs](
 
 
 @overload
+def scan[Y1: _SymTree, *Ys](
+  body: Callable[[Expr[Any]], tuple[Y1, *Ys]],
+  init: tuple[()],
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[()], tuple[Y1, *Ys]]: ...
+
+
+@overload
 def scan[Y1: _SymTree, *Ys, *Xs](
   body: Callable[[Expr[Any], *Xs], tuple[Y1, *Ys]],
   init: tuple[()],
@@ -1430,6 +1351,20 @@ def scan[Y1: _SymTree, *Ys, *Xs](
   length: int,
   trip: Expr | int | None = None,
   index: Literal[True],
+  reverse: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[tuple[()], tuple[Y1, *Ys]]: ...
+
+
+@overload
+def scan[Y1: _SymTree, *Ys](
+  body: Callable[[], tuple[Y1, *Ys]],
+  init: tuple[()],
+  xs: tuple[()] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: Literal[False] = False,
   reverse: bool = False,
   max_trajectory: int | None = None,
 ) -> tuple[tuple[()], tuple[Y1, *Ys]]: ...

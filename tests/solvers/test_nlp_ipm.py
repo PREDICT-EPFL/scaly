@@ -235,7 +235,7 @@ def test_runtime_max_iter_and_derivative_refusal() -> None:
     x, _, _, _ = solver(p)
     return x
 
-  with pytest.raises(NotImplementedError, match="generated solver"):
+  with pytest.raises(NotImplementedError, match="non-differentiable function"):
     sc.jacobian(solve_p).instantiate()
 
 

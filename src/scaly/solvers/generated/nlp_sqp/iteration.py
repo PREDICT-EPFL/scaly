@@ -16,7 +16,7 @@ from ..qp_ipm.data import QPBackend
 from ..qp_ipm.preconditioner import initial_scaling
 from ..qp_ipm.types import QPData, Scaling, Status
 from .convexify import Convexifier
-from .globalization import Point, Search, initial_state
+from .globalization import Point, Search, initial_memory
 from .oracles import SQP_INF, Bounds, Oracles, complementarity, largest, primal_residual, stationarity
 from .types import RuntimeSQPSettings, SQPSettings
 
@@ -128,8 +128,7 @@ def solve(
 
   zero = Expr.const(0.0)
   i0 = const_int(0)
-  mem0 = initial_state(oracles, settings)
-  mem_keys = tuple(mem0)
+  mem0 = initial_memory(oracles, settings)
 
   class _SQPState(NamedTuple):
     x: Expr
@@ -148,7 +147,7 @@ def solve(
     step_inf: Expr
     alpha: Expr
     merit_penalty: Expr
-    memory: tuple[Expr, ...]
+    memory: Any
     scaling: Scaling
 
   init_state = _SQPState(
@@ -168,14 +167,14 @@ def solve(
     step_inf=zero,
     alpha=zero,
     merit_penalty=zero,
-    memory=tuple(mem0[k] for k in mem_keys),
+    memory=mem0,
     scaling=subproblem.initial_scaling(),
   )
 
   def iterate(st: _SQPState) -> _SQPState:
     f, g = oracles.base(st.x, leaves)
     grad, jac = oracles.grad(st.x, leaves) * scale, oracles.jac(st.x, leaves)
-    finite = all_finite(f, g, grad, *(() if jac is None else (jac,)))
+    finite = _finite(f, g, grad, jac)
     primal = primal_residual(st.x, g, bounds)
     first_ineq = oracles.cls.n_eq_orig
     slackness = maximum(
@@ -204,8 +203,8 @@ def solve(
       usable = h_finite & not_equal(qp.status, Status.NUMERICS) & all_finite(qp.x, qp.lam_box, qp.lam_g)
 
       point = Point(st1.x, st1.lam_box, st1.lam_g, f * scale, g, grad, qp.x, qp.lam_box, qp.lam_g)
-      search = Search(oracles, settings, oracles.fixed(leaves, bounds), scale, usable)
-      trials, memory_dict = search.run(point, dict(zip(mem_keys, st1.memory, strict=True)))
+      search = Search(oracles, settings, leaves, bounds, scale, usable)
+      trials, next_memory = search.run(point, st1.memory)
       accepted, alpha, start = usable & trials.accepted, trials.alpha, trials.point
       advance = lambda old, change: where(accepted, old + alpha * change, old)  # noqa: E731
       return st1._replace(
@@ -222,7 +221,7 @@ def solve(
         step_inf=norm_inf(qp.x),
         alpha=where(accepted, alpha, st1.alpha),
         merit_penalty=trials.penalty,
-        memory=tuple(memory_dict[k] for k in mem_keys),
+        memory=next_memory,
         scaling=new_scaling,
       )
 

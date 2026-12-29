@@ -805,14 +805,20 @@ def _recover_local_jvp(
   return total
 
 
+def _refuse_if_nondifferentiable(callee: ConcreteFunction) -> None:
+  if callee.rules is not None and callee.rules.refuse_derivative:
+    raise NotImplementedError(f"active derivative through non-differentiable function {callee.name!r} needs sc.custom_derivative")
+
+
 def _vmap_jvp_outputs(
   expr: Expr, outputs: tuple[int, ...], tangents: Sequence[Expr | None], nseed: int, *, pushforward: _Pushforward
 ) -> dict[int, Expr]:
   """Differentiate sibling results together in one helper invocation."""
   active = {i: t for i, t in enumerate(tangents) if t is not None and _map_reads_tangent(expr, i, t)}
+  if not active:
+    return {}
   callee = expr.attrs["callee"]
-  if callee.rules is not None and callee.rules.refuse_derivative:
-    raise NotImplementedError(f"active derivative through generated solver {callee.name!r} needs sc.custom_derivative on a wrapping Function")
+  _refuse_if_nondifferentiable(callee)
   reads = {i: _reads(callee, i) for i in outputs}
   outputs = tuple(i for i, used in reads.items() if any(used[j] for j in active))
   if not outputs:
@@ -913,6 +919,8 @@ def _vmap_jvp_many(
   pushforward: _Pushforward,
 ) -> Expr:
   callee = expr.attrs["callee"]
+  if any(t is not None and not _is_zero_const(t) for t in tangents):
+    _refuse_if_nondifferentiable(callee)
   output_idx = expr.attrs["output"]
   length = expr.attrs["length"]
   starts = expr.attrs["starts"]
@@ -1002,8 +1010,7 @@ def _call_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
       Expr.const(np.zeros((nseed, *expr.type.storage_shape), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype), expr, (nseed,)
     )
   callee = expr.attrs["callee"]
-  if callee.rules is not None and callee.rules.refuse_derivative:
-    raise NotImplementedError(f"active derivative through generated solver {callee.name!r} needs sc.custom_derivative on a wrapping Function")
+  _refuse_if_nondifferentiable(callee)
   active_tangents = {i: t for i in formals if (t := tangents[i]) is not None}
   masked = tuple(i for i, t in active_tangents.items() if _mask_of(t) is not None)
   constants = tuple(values(t).value if values(t).op == ExprOp.CONST else None for t in active_tangents.values())
@@ -1237,6 +1244,7 @@ def _vmap_vjp(
   )
   if not active_formals:
     return []
+  _refuse_if_nondifferentiable(callee)
 
   mask = cotangent_mask(_sample_stored(cot, cot.type))
   adj_fn, arg_indices = _vmap_adj_function(callee, output_idx, active_formals, pullback=pullback, masked=mask is not None)
@@ -1286,8 +1294,7 @@ def _vmap_vjp(
 def _call_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None, *, pullback: _Pullback) -> tuple[Expr, ...]:
   args = expr.args
   callee = expr.attrs["callee"]
-  if callee.rules is not None and callee.rules.refuse_derivative:
-    raise NotImplementedError(f"active derivative through generated solver {callee.name!r} needs sc.custom_derivative on a wrapping Function")
+  _refuse_if_nondifferentiable(callee)
   output_idx = expr.attrs["output"]
   callee_out = callee.results[output_idx]
   # Differentiate the callee body against a fresh cotangent symbol, then graft the real ``cot``

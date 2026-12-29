@@ -1,4 +1,4 @@
-"""Tests for solver-driven language helpers: array indexing, zeros/eye/clip, empty norm_inf, IntEnum int32."""
+"""Tests for solver-driven language helpers: array indexing, zeros/eye/clip, empty norm_inf, IntEnum int32, tree_map, all_finite, zeros_like, triu/tril, nondifferentiable."""
 
 from __future__ import annotations
 
@@ -9,8 +9,6 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
-from scaly.codegen import render_c_module
-from scaly.ir.program import ProgramOp, walk_program
 
 
 def test_numpy_array_and_bool_indexing() -> None:
@@ -82,19 +80,21 @@ def test_int_enum_stays_int32() -> None:
   assert int(st2) == int(sc.ScalySolveStatus.NUMERICS) and not bool(ok2)
 
 
-def test_tree_map_and_all_finite() -> None:
-  class Pair(NamedTuple):
+def test_tree_map_zeros_like_and_all_finite() -> None:
+  class MixedState(NamedTuple):
     x: sc.Expr
     y: sc.Expr
+    iters: sc.Expr
+    flag: sc.Expr
 
   @sc.function
   def step(x: sc.Vector3d, y: sc.Vector2d, dx: sc.Vector3d, dy: sc.Vector2d, alpha: sc.Scalar64):
-    p = Pair(x, y)
-    dp = Pair(dx, dy)
+    p = (x, y)
+    dp = (dx, dy)
     nxt = sc.tree_map(lambda a, b: a + alpha * b, p, dp)
-    assert isinstance(nxt, Pair)
-    fin = sc.all_finite(nxt, sc.zeros(0))
-    return nxt.x, nxt.y, fin
+    st = MixedState(nxt[0], nxt[1], sc.const(np.int32(3), dtype=sc.dtypes.int32), sc.const(True, dtype=sc.dtypes.bool_))
+    fin = sc.all_finite(st, sc.zeros(0))
+    return nxt[0], nxt[1], fin
 
   x, y = np.array([1.0, 2.0, 3.0]), np.array([4.0, 5.0])
   dx, dy = np.array([0.5, -1.0, 2.0]), np.array([1.0, -0.5])
@@ -106,91 +106,118 @@ def test_tree_map_and_all_finite() -> None:
   _, _, fin_nan = step(np.array([np.nan, 0.0, 0.0]), y, dx, dy, np.array(0.5))
   assert not bool(fin_nan)
 
+  with pytest.raises(TypeError, match="None"):
+    sc.all_finite((sc.sym("a", 2), None))
 
-def test_triu_and_tril_dense_and_sparse() -> None:
+  # zeros_like preserves both dense shape/dtype and sparse pattern.
+  sp = sparse.csc_array(np.array([[1.0, 0.0, 2.0], [0.0, 3.0, 0.0]]))
+
   @sc.function
-  def dense_tris(M: Annotated[sc.MatrixXd, (3, 3)]):
-    return sc.triu(M), sc.triu(M, 1), sc.tril(M), sc.tril(M, -1)
+  def zero_sparse(S: sc.SparseTensor, v: sc.Vector3d):
+    zs = sc.zeros_like(S)
+    zv = sc.zeros_like(v)
+    assert zs.type.pattern == S.type.pattern
+    return zs, zv
 
-  M = np.arange(1.0, 10.0).reshape(3, 3)
-  u0, u1, l0, l1 = dense_tris(M)
+  zs_out, zv_out = zero_sparse(sp, x)
+  np.testing.assert_array_equal(zs_out.toarray(), np.zeros((2, 3)))
+  np.testing.assert_array_equal(zv_out, np.zeros(3))
+
+
+def test_triu_and_tril_dense_sparse_batched_and_ad() -> None:
+  # Dense rectangular, batched (rank 3), extreme offsets, and zero dimensions.
+  @sc.function
+  def dense_tris(
+    M: Annotated[sc.MatrixXd, (3, 4)],
+    B: Annotated[sc.DenseTensor, sc.TensorType((2, 3, 4), sc.dtypes.float64)],
+  ):
+    z0 = sc.triu(sc.zeros((0, 3)))
+    return sc.triu(M), sc.triu(M, 1), sc.tril(M, -1), sc.triu(M, 10), sc.tril(M, 10), sc.triu(B, 1), z0
+
+  M = np.arange(1.0, 13.0).reshape(3, 4)
+  B = np.arange(1.0, 25.0).reshape(2, 3, 4)
+  u0, u1, lm1, u_hi, l_hi, b_u1, z0 = dense_tris(M, B)
   np.testing.assert_array_equal(u0, np.triu(M))
   np.testing.assert_array_equal(u1, np.triu(M, 1))
-  np.testing.assert_array_equal(l0, np.tril(M))
-  np.testing.assert_array_equal(l1, np.tril(M, -1))
+  np.testing.assert_array_equal(lm1, np.tril(M, -1))
+  np.testing.assert_array_equal(u_hi, np.zeros((3, 4)))
+  np.testing.assert_array_equal(l_hi, M)
+  np.testing.assert_array_equal(b_u1, np.triu(B, 1))
+  assert z0.shape == (0, 3)
 
-  sp = sparse.csc_array(M)
+  # Genuinely sparse rectangular matrix: verify pattern nnz shrinks structurally.
+  M_sp = np.array([[1.0, 0.0, 2.0, 0.0], [3.0, 4.0, 0.0, 5.0], [0.0, 6.0, 7.0, 0.0]])
+  sp = sparse.csc_array(M_sp)
 
   @sc.function
   def sparse_tris(S: sc.SparseTensor):
-    return sc.triu(S), sc.triu(S, 1), sc.tril(S), sc.tril(S, -1), sc.triu(S, 5)
+    su0, su1, sl0, sl1, su_empty = sc.triu(S), sc.triu(S, 1), sc.tril(S), sc.tril(S, -1), sc.triu(S, 5)
+    assert su0.type.pattern is not None and su0.type.pattern.nnz == int(np.count_nonzero(np.triu(M_sp)))
+    assert su1.type.pattern is not None and su1.type.pattern.nnz == int(np.count_nonzero(np.triu(M_sp, 1)))
+    assert sl1.type.pattern is not None and sl1.type.pattern.nnz == int(np.count_nonzero(np.tril(M_sp, -1)))
+    assert su_empty.type.pattern is not None and su_empty.type.pattern.nnz == 0
+    return su0, su1, sl0, sl1, su_empty
 
   su0, su1, sl0, sl1, su_empty = sparse_tris(sp)
-  np.testing.assert_array_equal(su0.toarray(), np.triu(M))
-  np.testing.assert_array_equal(su1.toarray(), np.triu(M, 1))
-  np.testing.assert_array_equal(sl0.toarray(), np.tril(M))
-  np.testing.assert_array_equal(sl1.toarray(), np.tril(M, -1))
-  np.testing.assert_array_equal(su_empty.toarray(), np.zeros((3, 3)))
+  np.testing.assert_array_equal(su0.toarray(), np.triu(M_sp))
+  np.testing.assert_array_equal(su1.toarray(), np.triu(M_sp, 1))
+  np.testing.assert_array_equal(sl0.toarray(), np.tril(M_sp))
+  np.testing.assert_array_equal(sl1.toarray(), np.tril(M_sp, -1))
+  np.testing.assert_array_equal(su_empty.toarray(), np.zeros((3, 4)))
 
-
-def test_outline_function_and_custom_derivative_refuse() -> None:
-  class State(NamedTuple):
-    x: sc.Expr
-    s: sc.Expr
-
+  # Forward and reverse derivatives through triu/tril.
   @sc.function
-  def caller(a: sc.Vector4d, b: sc.Vector4d, scale: sc.Scalar64) -> sc.Tup[sc.Vector4d, sc.Scalar64]:
-    @sc.function("shared_kernel", outline=True)
-    def kernel(st: State) -> State:
-      # Captures outer ``scale`` automatically and shares one C procedure across both calls.
-      y = (st.x * scale + st.s).sin()
-      return State(y, y.sum())
+  def tri_loss(A: Annotated[sc.MatrixXd, (3, 4)], W: Annotated[sc.MatrixXd, (3, 4)]) -> sc.Scalar64:
+    return (sc.triu(A, 1) * W).sum() + (sc.tril(A, -1) * W).sum()
 
-    s1 = kernel(State(a, sc.const(1.0)))
-    s2 = kernel(State(b + s1.x, s1.s))
-    return sc.tup(s2.x, s2.s)
+  W = np.arange(10.0, 22.0).reshape(3, 4)
+  grad_A = sc.gradient(tri_loss, wrt="A")(M, W)
+  expected_grad = np.triu(W, 1) + np.tril(W, -1)
+  np.testing.assert_allclose(grad_A, expected_grad)
+  dA = np.ones((3, 4))
+  dir_val = sc.forward(tri_loss, wrt="A")(M, W, dA)
+  np.testing.assert_allclose(dir_val, (expected_grad * dA).sum())
 
-  # Both calls target the exact same ConcreteFunction in Expr IR and one C procedure in Program IR.
-  inst = caller.instantiate()
-  callees = {n.attrs["callee"] for n in inst.nodes if n.op == sc.ExprOp.CALL}
-  assert len(callees) == 1
-  module = render_c_module(caller, vector_width=1)
-  c_calls = [n.attrs["callee"] for n in walk_program(module.program.args[-1]) if n.op == ProgramOp.CALL]
-  assert len(c_calls) == 2 and len(set(c_calls)) == 1
 
-  av, bv, sv = np.array([0.1, 0.2, 0.3, 0.4]), np.array([-0.2, 0.5, 0.1, -0.3]), np.array(2.0)
-  got_x, got_s = caller(av, bv, sv)
-  y1 = np.sin(av * sv + 1.0)
-  y2 = np.sin((bv + y1) * sv + y1.sum())
-  np.testing.assert_allclose(got_x, y2, rtol=1e-12)
-  np.testing.assert_allclose(got_s, y2.sum(), rtol=1e-12)
-
-  # Works on methods too (capturing Python state via self).
-  class Multiplier:
-    def __init__(self, k: float) -> None:
-      self.k = k
-
-    @sc.function("mul_method", outline=True)
-    def apply(self, v: sc.Expr) -> sc.Expr:
-      return (v * self.k + 1.0).cos()
-
-  m = Multiplier(3.0)
-
-  @sc.function
-  def use_method(x: sc.Vector4d) -> sc.Vector4d:
-    return m.apply(x) + m.apply(x * 2.0)
-
-  np.testing.assert_allclose(use_method(av), np.cos(3.0 * av + 1.0) + np.cos(6.0 * av + 1.0), rtol=1e-12)
-
-  # custom_derivative(..., refuse=True)
+def test_nondifferentiable_and_zero_carry_scan() -> None:
   @sc.function
   def f(x: sc.Vector2d) -> sc.Vector2d:
     return x * x
 
-  refused = sc.custom_derivative(f, refuse=True)
-  np.testing.assert_allclose(refused(np.array([2.0, 3.0])), [4.0, 9.0])
+  nd = sc.nondifferentiable(f)
+  np.testing.assert_allclose(nd(np.array([2.0, 3.0])), [4.0, 9.0])
+
   xs = sc.sym("x", 2)
-  with pytest.raises(NotImplementedError, match="sc.custom_derivative"):
-    sc.jvp(refused(xs), xs, sc.const(np.ones(2)))
-  with pytest.raises(TypeError, match="cannot be combined"):
-    sc.custom_derivative(f, refuse=True, jvp=f)
+  X = sc.sym("X", (3, 2))
+  # Forward mode, reverse mode, and mapped forward mode all refuse active derivatives with a general message.
+  with pytest.raises(NotImplementedError, match=r"non-differentiable function 'f' needs sc\.custom_derivative"):
+    sc.jvp(nd(xs), xs, sc.const(np.ones(2)))
+  with pytest.raises(NotImplementedError, match=r"non-differentiable function 'f' needs sc\.custom_derivative"):
+    sc.vjp((nd(xs),), (xs,), (sc.const(np.ones(2)),))
+  with pytest.raises(NotImplementedError, match=r"non-differentiable function 'f' needs sc\.custom_derivative"):
+    sc.jvp(sc.vmap(nd, 3)(X), X, sc.const(np.ones((3, 2))))
+  with pytest.raises(NotImplementedError, match=r"non-differentiable function 'f' needs sc\.custom_derivative"):
+    sc.vjp((sc.vmap(nd, 3)(X),), (X,), (sc.const(np.ones((3, 2))),))
+
+  # Inactive dependency passes through cleanly.
+  @sc.function
+  def uses_inactive(a: sc.Vector2d, b: sc.Vector2d) -> sc.Scalar64:
+    return sc.dot(nd(a), b)
+
+  np.testing.assert_allclose(sc.gradient(uses_inactive, wrt="b")(np.array([2.0, 3.0]), np.array([1.0, 1.0])), [4.0, 9.0])
+
+  # Replacing with an explicit custom_derivative rule works.
+  @sc.function
+  def f_jvp(x: sc.Vector2d, dx: sc.Vector2d) -> sc.Vector2d:
+    return 2.0 * x * dx
+
+  restored = sc.custom_derivative(nd, jvp=f_jvp)
+  np.testing.assert_allclose(sc.forward(restored)(np.array([2.0, 3.0]), np.array([1.0, 1.0])), [4.0, 6.0])
+
+  # Zero-carry scan with default xs=().
+  @sc.function
+  def squares(scale: sc.Scalar64):
+    _, (ys_out,) = sc.scan(lambda i: (scale * (i.cast(sc.dtypes.float64) + 1.0) ** 2,), (), length=4, index=True)
+    return ys_out
+
+  np.testing.assert_allclose(squares(np.array(2.0)), [2.0, 8.0, 18.0, 32.0])

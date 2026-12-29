@@ -25,6 +25,7 @@ from .data import (
   check_input_data,
   pack_bound_side,
   pack_box_side,
+  zero_disabled_G_rows,
 )
 from .iteration import solve as solve_impl
 from .preconditioner import equilibrate, scale_matrix, scale_P, scale_values
@@ -64,14 +65,45 @@ class VectorData(NamedTuple):
   bounds_nan: Expr
 
 
-def _tiny_cost_boost(form_or_backend: QPBackend, P_utri: Expr, c: Expr, threshold: float) -> tuple[Expr, Expr, Expr]:
+def _tiny_cost_boost(backend: QPBackend, P_utri: Expr, c: Expr, threshold: float) -> tuple[Expr, Expr, Expr]:
   if threshold <= 0.0:
     return P_utri, c, Expr.const(1.0)
-  p_norm = norm_inf(P_utri.values()) if form_or_backend.is_sparse else norm_inf(P_utri)
+  p_norm = norm_inf(P_utri.values()) if backend.is_sparse else norm_inf(P_utri)
   cost_mag = maximum(p_norm, norm_inf(c))
   is_tiny = (cost_mag > 0.0) & (cost_mag < threshold)
   boost = where(is_tiny, 1.0 / where(cost_mag > 0.0, cost_mag, 1.0), 1.0)
   return scale_values(P_utri, boost), c * boost, boost
+
+
+def _pack_and_scale_bounds(
+  form: QPForm,
+  scaling: Scaling,
+  h_l: Expr | None,
+  h_u: Expr | None,
+  x_l: Expr | None,
+  x_u: Expr | None,
+  *,
+  h_l_mask: Expr | None = None,
+  h_u_mask: Expr | None = None,
+  x_l_mask: Expr | None = None,
+  x_u_mask: Expr | None = None,
+) -> tuple[Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr]:
+  """Compact and scale all four bound sides under a fixed ``scaling``."""
+  dz = scaling.delta[form.n + form.p :]
+  h_l_v, h_l_m = pack_bound_side(h_l, form.h_l_finite, form.disabled_h, -1.0, h_l_mask)
+  h_u_v, h_u_m = pack_bound_side(h_u, form.h_u_finite, form.disabled_h, 1.0, h_u_mask)
+  x_l_v, x_l_m = pack_box_side(x_l, form.x_l_finite, x_l_mask)
+  x_u_v, x_u_m = pack_box_side(x_u, form.x_u_finite, x_u_mask)
+  return (
+    h_l_v * dz[form.h_l_idx] if form.n_h_l > 0 else h_l_v,
+    h_u_v * dz[form.h_u_idx] if form.n_h_u > 0 else h_u_v,
+    x_l_v * scaling.delta_b[form.x_l_idx] if form.n_x_l > 0 else x_l_v,
+    x_u_v * scaling.delta_b[form.x_u_idx] if form.n_x_u > 0 else x_u_v,
+    h_l_m,
+    h_u_m,
+    x_l_m,
+    x_u_m,
+  )
 
 
 def setup(
@@ -126,21 +158,7 @@ def setup(
   x_l_v, x_l_m = pack_box_side(x_l, x_l_fin, x_l_mask)
   x_u_v, x_u_m = pack_box_side(x_u, x_u_fin, x_u_mask)
 
-  # Zero out statically disabled rows of G before equilibration.
-  if disabled.size > 0 and m > 0:
-    if not backend.is_sparse:
-      keep = np.ones(m, dtype=np.float64)
-      keep[disabled] = 0.0
-      GT = GT * Expr.const(keep)[None, :]
-    else:
-      from ..kkt.sparse import pattern_of
-      from ....ir.expr import index_set, pack
-      from ..common import index
-
-      pat = pattern_of(GT)
-      in_dis = np.flatnonzero(np.isin(np.asarray(pat.cols, dtype=np.int64), disabled))
-      if in_dis.size > 0:
-        GT = pack(index_set(GT.values(), index(in_dis), zeros(int(in_dis.size))), pat)
+  GT = zero_disabled_G_rows(backend, m, disabled, GT)
 
   P_utri, c_vec, cost_boost = _tiny_cost_boost(backend, P_utri, c, settings.tiny_cost_threshold)
 
@@ -249,15 +267,9 @@ def update_ineq_part(
   else:
     GT_s = form.backend.zero_matrix(form.n, 0)
 
-  h_l_v, h_l_m = pack_bound_side(h_l, form.h_l_finite, form.disabled_h, -1.0, h_l_mask)
-  h_u_v, h_u_m = pack_bound_side(h_u, form.h_u_finite, form.disabled_h, 1.0, h_u_mask)
-  x_l_v, x_l_m = pack_box_side(x_l, form.x_l_finite, x_l_mask)
-  x_u_v, x_u_m = pack_box_side(x_u, form.x_u_finite, x_u_mask)
-
-  h_l_s = h_l_v * dz[form.h_l_idx] if form.n_h_l > 0 else h_l_v
-  h_u_s = h_u_v * dz[form.h_u_idx] if form.n_h_u > 0 else h_u_v
-  x_l_s = x_l_v * scaling.delta_b[form.x_l_idx] if form.n_x_l > 0 else x_l_v
-  x_u_s = x_u_v * scaling.delta_b[form.x_u_idx] if form.n_x_u > 0 else x_u_v
+  h_l_s, h_u_s, x_l_s, x_u_s, h_l_m, h_u_m, x_l_m, x_u_m = _pack_and_scale_bounds(
+    form, scaling, h_l, h_u, x_l, x_u, h_l_mask=h_l_mask, h_u_mask=h_u_mask, x_l_mask=x_l_mask, x_u_mask=x_u_mask
+  )
   return IneqData(
     GT_s,
     h_l_s,
@@ -294,20 +306,18 @@ def update_vectors_part(
   """Scale only the vector fields under a fixed ``scaling``, leaving all matrices and KKT terms untouched."""
   dx = scaling.delta[: form.n]
   dy = scaling.delta[form.n : form.n + form.p]
-  dz = scaling.delta[form.n + form.p :]
   c_s = (c * scaling.cost_boost) * (scaling.c * dx)
   b_s = (b * dy) if (form.p > 0 and b is not None) else zeros(0)
-  h_l_v, h_l_m = pack_bound_side(h_l, form.h_l_finite, form.disabled_h, -1.0, h_l_mask)
-  h_u_v, h_u_m = pack_bound_side(h_u, form.h_u_finite, form.disabled_h, 1.0, h_u_mask)
-  x_l_v, x_l_m = pack_box_side(x_l, form.x_l_finite, x_l_mask)
-  x_u_v, x_u_m = pack_box_side(x_u, form.x_u_finite, x_u_mask)
+  h_l_s, h_u_s, x_l_s, x_u_s, h_l_m, h_u_m, x_l_m, x_u_m = _pack_and_scale_bounds(
+    form, scaling, h_l, h_u, x_l, x_u, h_l_mask=h_l_mask, h_u_mask=h_u_mask, x_l_mask=x_l_mask, x_u_mask=x_u_mask
+  )
   return VectorData(
     c=c_s,
     b=b_s,
-    h_l=h_l_v * dz[form.h_l_idx] if form.n_h_l > 0 else h_l_v,
-    h_u=h_u_v * dz[form.h_u_idx] if form.n_h_u > 0 else h_u_v,
-    x_l=x_l_v * scaling.delta_b[form.x_l_idx] if form.n_x_l > 0 else x_l_v,
-    x_u=x_u_v * scaling.delta_b[form.x_u_idx] if form.n_x_u > 0 else x_u_v,
+    h_l=h_l_s,
+    h_u=h_u_s,
+    x_l=x_l_s,
+    x_u=x_u_s,
     h_l_mask=h_l_m,
     h_u_mask=h_u_m,
     x_l_mask=x_l_m,

@@ -16,17 +16,56 @@ import numpy as np
 from .... import linalg
 from ....function.api import function
 from ....function.sugar import scan
-from ....ir.expr import Expr, all_ as sc_all, concat, diag, equal, gather, index_set, pack, values as stored_values, where, zeros
+from ....ir.expr import Expr, all_ as sc_all, concat, diag, equal, gather, index_set, values as stored_values, where, zeros
 from ....ir.types import CanonicalPattern, SparsityPattern
 from ...stages import StageLayout
 from ..common import const_bool, const_int, index, std_max
-from . import LinsolFlag, combine_rhs, d_true_and_eff, refine_solve, split_lam
+from . import LinsolFlag, d_true_and_eff, solve_augmented_system, sparse_sym_mul
+
+
+class _SegData(NamedTuple):
+  H: Expr
+  A: Expr
+  E: Expr
+  C: Expr
+  Dx: Expr
+  Dd: Expr
+  Dloc: Expr
+
+
+class _StageInputs(NamedTuple):
+  segs: tuple[_SegData, ...]
+  e_valid: Expr
+  H_N: Expr
+  C_N: Expr
+  Dx_N: Expr
+  Dloc_N: Expr
+
+
+class _SegState(NamedTuple):
+  A: Expr
+  E: Expr
+  C: Expr
+  Dd: Expr
+  Dloc: Expr
+  Pnext: Expr
+  Pt: Expr
+  Lw: Expr
+  V: Expr
+  Lu: Expr
+  K: Expr
 
 
 class RiccatiFactors(NamedTuple):
-  """Stage data and backward Riccati Cholesky factors carried as one Scaly tree."""
+  """Stage data and backward Riccati Cholesky factors carried as one typed Scaly tree."""
 
-  vals: tuple[Expr, ...]
+  segs: tuple[_SegState, ...]
+  C_N: Expr
+  Dloc_N: Expr
+  L_N: Expr
+  K_N: Expr
+  L_0: Expr
+  P_0: Expr
 
 
 @dataclass(frozen=True)
@@ -255,13 +294,21 @@ class RiccatiAugmentedKKT:
       n=n, m_a=self.m_a, hess_pat=hess_pat, a_all_pat=a_all_pat, orig_to_all=orig_to_all, layout=layout
     )
 
-    self._stage_keys: tuple[str, ...] = ()
-    self._fac_out_keys: tuple[str, ...] = ()
-    self._state_keys: tuple[str, ...] = ()
-    # Pre-build per-segment scan body Functions once so generated C is O(1) in horizon N!
+    # Pre-build per-segment scan body Functions and outlined factor/substitution Functions once (O(1) C in horizon N).
     self._fac_bodies = [self._build_seg_factor_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
     self._bwd_bodies = [self._build_seg_bwd_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
     self._fwd_bodies = [self._build_seg_fwd_fn(seg, s_idx) for s_idx, seg in enumerate(self._segments)]
+
+    @function("riccati_factor", symbolic_only=True)
+    def factor_fn(stage_in: _StageInputs) -> tuple[Expr, RiccatiFactors]:
+      return self._factor_impl(stage_in)
+
+    @function("riccati_sub", symbolic_only=True)
+    def sub_fn(res_x: Expr, res_z: Expr, factors: RiccatiFactors) -> tuple[Expr, Expr]:
+      return self._substitute_impl(res_x, res_z, factors)
+
+    self._factor_fn = factor_fn
+    self._sub_fn = sub_fn
 
   def _build_seg_factor_fn(self, seg: _StageSegment, s_idx: int) -> Any:
     nx, nu, ml = seg.nx, seg.nu, seg.m_loc
@@ -328,244 +375,163 @@ class RiccatiAugmentedKKT:
 
     return body
 
-  def _extract_stage_data(self, H_utri: Expr, A_all: Expr, D_x: Expr, D_e: Expr, D_eff: Expr) -> dict[str, Expr]:
+  def zero_factors(self) -> RiccatiFactors:
+    """Zero-filled ``RiccatiFactors`` matching the exact shapes produced by ``factor``."""
+    segs = tuple(
+      _SegState(
+        A=zeros((seg.length, seg.nx_next, seg.nz)),
+        E=zeros((seg.length, seg.nx_next)),
+        C=zeros((seg.length, seg.m_loc, seg.nz)),
+        Dd=zeros((seg.length, seg.nx_next)),
+        Dloc=zeros((seg.length, seg.m_loc)),
+        Pnext=zeros((seg.length, seg.nx_next, seg.nx_next)),
+        Pt=zeros((seg.length, seg.nx_next, seg.nx_next)),
+        Lw=zeros((seg.length, seg.nx_next, seg.nx_next)),
+        V=zeros((seg.length, seg.nx_next, seg.nx_next)),
+        Lu=zeros((seg.length, seg.nu, seg.nu)),
+        K=zeros((seg.length, seg.nu, seg.nx)),
+      )
+      for seg in self._segments
+    )
+    t = self._term
+    nx0 = self._segments[0].nx if self._segments else t.nx
+    return RiccatiFactors(
+      segs=segs,
+      C_N=zeros((t.m_loc, t.nz)),
+      Dloc_N=zeros(t.m_loc),
+      L_N=zeros((t.nu, t.nu)),
+      K_N=zeros((t.nu, t.nx)),
+      L_0=zeros((nx0, nx0)),
+      P_0=zeros((nx0, nx0)),
+    )
+
+  def _extract_stage_data(self, H_utri: Expr, A_all: Expr, D_x: Expr, D_e: Expr, D_eff: Expr) -> _StageInputs:
     h_vals = stored_values(H_utri) if H_utri.type.pattern is not None and H_utri.type.pattern.nnz > 0 else zeros(0)
     a_vals = stored_values(A_all) if A_all.type.pattern is not None and A_all.type.pattern.nnz > 0 else zeros(0)
-    out: dict[str, Expr] = {}
+    segs: list[_SegData] = []
     e_valid = const_bool(True)
-    for s_idx, seg in enumerate(self._segments):
+    for seg in self._segments:
       L, nz, nxn, ml = seg.length, seg.nz, seg.nx_next, seg.m_loc
       H_tri = _scatter_batched(h_vals, seg.h_src, seg.h_dst, (L, nz, nz))
-      out[f"H_{s_idx}"] = _symmetrize_stage(H_tri)
       B_raw = _scatter_batched(a_vals, seg.b_src, seg.b_dst, (L, nxn, nz))
       E_raw = _scatter_batched(a_vals, seg.e_src, seg.e_dst, (L, nxn))
-      e_nz = E_raw.abs() > Expr.const(1e-30)
+      e_nz = E_raw.abs() > 1e-30
       e_valid = e_valid & sc_all(e_nz)
-      E_diag = where(e_nz, E_raw, Expr.const(1.0))
-      out[f"E_{s_idx}"] = E_diag
-      out[f"A_{s_idx}"] = -B_raw / E_diag[:, :, None]
-      out[f"C_{s_idx}"] = _scatter_batched(a_vals, seg.c_src, seg.c_dst, (L, ml, nz)) if ml > 0 else Expr.const(np.zeros((L, 0, nz)))
-      out[f"Dx_{s_idx}"] = gather(D_x, index(seg.z_idx.ravel())).reshape((L, nz))
-      Dd_raw = gather(D_e, index(seg.dyn_idx.ravel())).reshape((L, nxn)) if self.m_e > 0 else Expr.const(np.zeros((L, nxn)))
-      out[f"Dd_{s_idx}"] = Dd_raw / (E_diag * E_diag)
-      out[f"Dloc_{s_idx}"] = gather(D_eff, index(seg.loc_idx.ravel())).reshape((L, ml)) if ml > 0 else Expr.const(np.zeros((L, 0)))
-    out["e_valid"] = e_valid
+      E_diag = where(e_nz, E_raw, 1.0)
+      Dd_raw = gather(D_e, index(seg.dyn_idx.ravel())).reshape((L, nxn)) if self.m_e > 0 else zeros((L, nxn))
+      segs.append(
+        _SegData(
+          H=_symmetrize_stage(H_tri),
+          A=-B_raw / E_diag[:, :, None],
+          E=E_diag,
+          C=_scatter_batched(a_vals, seg.c_src, seg.c_dst, (L, ml, nz)) if ml > 0 else zeros((L, 0, nz)),
+          Dx=gather(D_x, index(seg.z_idx.ravel())).reshape((L, nz)),
+          Dd=Dd_raw / (E_diag * E_diag),
+          Dloc=gather(D_eff, index(seg.loc_idx.ravel())).reshape((L, ml)) if ml > 0 else zeros((L, 0)),
+        )
+      )
 
-    # Terminal stage
     t = self._term
     H_t = _symmetrize_stage(_scatter_batched(h_vals, t.h_src, t.h_dst, (1, t.nz, t.nz))[0])
-    out["H_N"] = H_t
-    out["C_N"] = _scatter_batched(a_vals, t.c_src, t.c_dst, (1, t.m_loc, t.nz))[0] if t.m_loc > 0 else Expr.const(np.zeros((0, t.nz)))
-    out["Dx_N"] = gather(D_x, index(t.z_idx.ravel()))
-    out["Dloc_N"] = gather(D_eff, index(t.loc_idx.ravel())) if t.m_loc > 0 else zeros(0)
-    return out
+    C_N = _scatter_batched(a_vals, t.c_src, t.c_dst, (1, t.m_loc, t.nz))[0] if t.m_loc > 0 else zeros((0, t.nz))
+    Dx_N = gather(D_x, index(t.z_idx.ravel()))
+    Dloc_N = gather(D_eff, index(t.loc_idx.ravel())) if t.m_loc > 0 else zeros(0)
+    return _StageInputs(tuple(segs), e_valid, H_t, C_N, Dx_N, Dloc_N)
 
-  def _factor_impl(self, v: dict[str, Expr]) -> dict[str, Expr]:
+  def _factor_impl(self, v: _StageInputs) -> tuple[Expr, RiccatiFactors]:
     t = self._term
-    # Terminal stage M_N and elimination of terminal controls (if nu_N > 0)
-    M_N = v["H_N"] + diag(v["Dx_N"])
+    M_N = v.H_N + diag(v.Dx_N)
     if t.m_loc > 0:
-      M_N = M_N + v["C_N"].T @ (v["C_N"] / v["Dloc_N"][:, None])
-    M_N = Expr.const(0.5) * (M_N + M_N.T)
+      M_N = M_N + v.C_N.T @ (v.C_N / v.Dloc_N[:, None])
+    M_N = 0.5 * (M_N + M_N.T)
     ok = const_bool(True)
     if t.nu > 0:
-      Q_N = M_N[: t.nx, : t.nx]
-      S_N = M_N[t.nx :, : t.nx]
-      R_N = M_N[t.nx :, t.nx :]
+      Q_N, S_N, R_N = M_N[: t.nx, : t.nx], M_N[t.nx :, : t.nx], M_N[t.nx :, t.nx :]
       L_N, st_N = linalg.cholesky(R_N)
       ok = ok & equal(st_N, const_int(0))
       K_N = linalg.solve_triangular(L_N, S_N, lower=True)
-      P = Q_N - K_N.T @ K_N
-      P = Expr.const(0.5) * (P + P.T)
+      P = 0.5 * ((Q_N - K_N.T @ K_N) + (Q_N - K_N.T @ K_N).T)
     else:
-      L_N = Expr.const(np.zeros((0, 0)))
-      K_N = Expr.const(np.zeros((0, t.nx)))
-      P = M_N
+      L_N, K_N, P = zeros((0, 0)), zeros((0, t.nx)), M_N
 
-    out: dict[str, Expr] = {"L_N": L_N, "K_N": K_N}
+    seg_states: list[_SegState | None] = [None] * len(self._segments)
     for s_idx in reversed(range(len(self._segments))):
-      seg = self._segments[s_idx]
-      args = (v[f"H_{s_idx}"], v[f"A_{s_idx}"], v[f"C_{s_idx}"], v[f"Dx_{s_idx}"], v[f"Dd_{s_idx}"], v[f"Dloc_{s_idx}"])
+      seg, sd = self._segments[s_idx], v.segs[s_idx]
+      args = (sd.H, sd.A, sd.C, sd.Dx, sd.Dd, sd.Dloc)
       if seg.length == 1:
         P, ok, p_next, pt, lw, vm, l_u, k_m = self._fac_bodies[s_idx](P, ok, *(a[0] for a in args))
         P_nexts, Pts, Lws, Vs, L_us, Ks = (x[None] for x in (p_next, pt, lw, vm, l_u, k_m))
       else:
-        (P, ok), (P_nexts, Pts, Lws, Vs, L_us, Ks) = scan(
-          self._fac_bodies[s_idx],
-          (P, ok),
-          args,
-          length=seg.length,
-          reverse=True,
-        )
-      out[f"Pnext_{s_idx}"] = P_nexts
-      out[f"Pt_{s_idx}"] = Pts
-      out[f"Lw_{s_idx}"] = Lws
-      out[f"V_{s_idx}"] = Vs
-      out[f"Lu_{s_idx}"] = L_us
-      out[f"K_{s_idx}"] = Ks
+        (P, ok), (P_nexts, Pts, Lws, Vs, L_us, Ks) = scan(self._fac_bodies[s_idx], (P, ok), args, length=seg.length, reverse=True)
+      seg_states[s_idx] = _SegState(sd.A, sd.E, sd.C, sd.Dd, sd.Dloc, P_nexts, Pts, Lws, Vs, L_us, Ks)
 
-    # Initial state x_0 solve: P_0 = L_0 L_0^T
     L_0, st_0 = linalg.cholesky(P)
-    ok = ok & v["e_valid"] & equal(st_0, const_int(0))
-    out["L_0"] = L_0
-    out["P_0"] = P
-    out["ok"] = ok
-    return out
+    ok = ok & v.e_valid & equal(st_0, const_int(0))
+    return ok, RiccatiFactors(tuple(s for s in seg_states if s is not None), v.C_N, v.Dloc_N, L_N, K_N, L_0, P)
 
-  def _substitute_impl(self, v: dict[str, Expr]) -> dict[str, Expr]:
+  def _substitute_impl(self, res_x: Expr, res_z: Expr, fac: RiccatiFactors) -> tuple[Expr, Expr]:
     """One O(N) backward + forward Riccati substitution for ``[H+Dx, A^T; A, -D_eff] [dx; dlam] = [res_x; res_z]``."""
-    # Note sign convention: input (res_x, res_z) is the RHS of [H+Dx, A^T; A, -D_eff] [dx; dlam] = [res_x; res_z],
-    # i.e. standard minimization form has m = -res_x - C^T Dloc^-1 res_loc and b_eff = res_dyn / E_diag!
-    res_x, res_z = v["res_x"], v["res_z"]
     t = self._term
     m_N = -gather(res_x, index(t.z_idx.ravel()))
     if t.m_loc > 0:
-      r_loc_N = gather(res_z, index(t.loc_idx.ravel()))
-      m_N = m_N - v["C_N"].T @ (r_loc_N / v["Dloc_N"])
+      m_N = m_N - fac.C_N.T @ (gather(res_z, index(t.loc_idx.ravel())) / fac.Dloc_N)
     if t.nu > 0:
-      k_N = linalg.solve_triangular(v["L_N"], m_N[t.nx :], lower=True)
-      p = m_N[: t.nx] - v["K_N"].T @ k_N
+      k_N = linalg.solve_triangular(fac.L_N, m_N[t.nx :], lower=True)
+      p = m_N[: t.nx] - fac.K_N.T @ k_N
     else:
-      k_N = zeros(0)
-      p = m_N[: t.nx]
+      k_N, p = zeros(0), m_N[: t.nx]
 
-    # Backward RHS sweep over segments
     p_nexts_list: list[Expr] = []
     k_vecs_list: list[Expr] = []
     b_effs_list: list[Expr] = []
     for s_idx in reversed(range(len(self._segments))):
-      seg = self._segments[s_idx]
+      seg, ss = self._segments[s_idx], fac.segs[s_idx]
       L, nz, nxn, ml = seg.length, seg.nz, seg.nx_next, seg.m_loc
       m_seg = -gather(res_x, index(seg.z_idx.ravel())).reshape((L, nz))
       if ml > 0:
         r_loc_seg = gather(res_z, index(seg.loc_idx.ravel())).reshape((L, ml))
-        # m_seg -= C_seg^T (r_loc_seg / Dloc_seg)
-        scaled = (r_loc_seg / v[f"Dloc_{s_idx}"])[:, :, None]
-        m_seg = m_seg - (v[f"C_{s_idx}"] * scaled).sum(axis=1)
-      b_eff_seg = gather(res_z, index(seg.dyn_idx.ravel())).reshape((L, nxn)) / v[f"E_{s_idx}"]
-      bwd_args = (
-        m_seg,
-        b_eff_seg,
-        v[f"A_{s_idx}"],
-        v[f"Pt_{s_idx}"],
-        v[f"Lw_{s_idx}"],
-        v[f"V_{s_idx}"],
-        v[f"Dd_{s_idx}"],
-        v[f"Lu_{s_idx}"],
-        v[f"K_{s_idx}"],
-      )
+        m_seg = m_seg - (ss.C * (r_loc_seg / ss.Dloc)[:, :, None]).sum(axis=1)
+      b_eff_seg = gather(res_z, index(seg.dyn_idx.ravel())).reshape((L, nxn)) / ss.E
+      bwd_args = (m_seg, b_eff_seg, ss.A, ss.Pt, ss.Lw, ss.V, ss.Dd, ss.Lu, ss.K)
       if L == 1:
         p, p_n1, k_v1 = self._bwd_bodies[s_idx](p, *(a[0] for a in bwd_args))
         p_nexts, k_vecs = p_n1[None], k_v1[None]
       else:
-        (p,), (p_nexts, k_vecs) = scan(
-          self._bwd_bodies[s_idx],
-          (p,),
-          bwd_args,
-          length=L,
-          reverse=True,
-        )
+        (p,), (p_nexts, k_vecs) = scan(self._bwd_bodies[s_idx], (p,), bwd_args, length=L, reverse=True)
       p_nexts_list.insert(0, p_nexts)
       k_vecs_list.insert(0, k_vecs)
       b_effs_list.insert(0, b_eff_seg)
 
-    # Initial state x_0 = -P_0^-1 p_0
-    x_cur = -linalg.solve_triangular(v["L_0"].T, linalg.solve_triangular(v["L_0"], p, lower=True), lower=False)
+    x_cur = -linalg.solve_triangular(fac.L_0.T, linalg.solve_triangular(fac.L_0, p, lower=True), lower=False)
 
-    # Forward sweep over segments
-    dx = zeros(self.n)
-    dlam = zeros(self.m_a)
+    dx, dlam = zeros(self.n), zeros(self.m_a)
     for s_idx, seg in enumerate(self._segments):
-      L, nxn, ml = seg.length, seg.nx_next, seg.m_loc
-      fwd_args = (
-        p_nexts_list[s_idx],
-        k_vecs_list[s_idx],
-        b_effs_list[s_idx],
-        v[f"A_{s_idx}"],
-        v[f"Pnext_{s_idx}"],
-        v[f"Lw_{s_idx}"],
-        v[f"Dd_{s_idx}"],
-        v[f"Lu_{s_idx}"],
-        v[f"K_{s_idx}"],
-      )
+      ss = fac.segs[s_idx]
+      L, ml = seg.length, seg.m_loc
+      fwd_args = (p_nexts_list[s_idx], k_vecs_list[s_idx], b_effs_list[s_idx], ss.A, ss.Pnext, ss.Lw, ss.Dd, ss.Lu, ss.K)
       if L == 1:
         x_cur, z_1, ld_1 = self._fwd_bodies[s_idx](x_cur, *(a[0] for a in fwd_args))
         z_seg, lam_d_tilde = z_1[None], ld_1[None]
       else:
-        (x_cur,), (z_seg, lam_d_tilde) = scan(
-          self._fwd_bodies[s_idx],
-          (x_cur,),
-          fwd_args,
-          length=L,
-        )
+        (x_cur,), (z_seg, lam_d_tilde) = scan(self._fwd_bodies[s_idx], (x_cur,), fwd_args, length=L)
       dx = index_set(dx, index(seg.z_idx.ravel()), z_seg.ravel())
-      lam_d = lam_d_tilde / v[f"E_{s_idx}"]
-      dlam = index_set(dlam, index(seg.dyn_idx.ravel()), lam_d.ravel())
+      dlam = index_set(dlam, index(seg.dyn_idx.ravel()), (lam_d_tilde / ss.E).ravel())
       if ml > 0:
         r_loc_seg = gather(res_z, index(seg.loc_idx.ravel())).reshape((L, ml))
-        cz = (v[f"C_{s_idx}"] * z_seg[:, None, :]).sum(axis=2)
-        lam_loc = (cz - r_loc_seg) / v[f"Dloc_{s_idx}"]
-        dlam = index_set(dlam, index(seg.loc_idx.ravel()), lam_loc.ravel())
+        cz = (ss.C * z_seg[:, None, :]).sum(axis=2)
+        dlam = index_set(dlam, index(seg.loc_idx.ravel()), ((cz - r_loc_seg) / ss.Dloc).ravel())
 
-    # Terminal stage z_N and local multipliers
-    if t.nu > 0:
-      u_N = -linalg.solve_triangular(v["L_N"].T, k_N + v["K_N"] @ x_cur, lower=False)
-      z_N = concat([x_cur, u_N])
-    else:
-      z_N = x_cur
+    z_N = concat([x_cur, -linalg.solve_triangular(fac.L_N.T, k_N + fac.K_N @ x_cur, lower=False)]) if t.nu > 0 else x_cur
     dx = index_set(dx, index(t.z_idx.ravel()), z_N)
     if t.m_loc > 0:
       r_loc_N = gather(res_z, index(t.loc_idx.ravel()))
-      lam_loc_N = (v["C_N"] @ z_N - r_loc_N) / v["Dloc_N"]
-      dlam = index_set(dlam, index(t.loc_idx.ravel()), lam_loc_N)
-    return {"dx": dx, "dlam": dlam}
+      dlam = index_set(dlam, index(t.loc_idx.ravel()), (fac.C_N @ z_N - r_loc_N) / fac.Dloc_N)
+    return dx, dlam
 
-  def _h_sym_mul(self, H_utri: Expr, x: Expr) -> Expr:
-    out = H_utri @ x if H_utri.type.pattern is not None and H_utri.type.pattern.nnz > 0 else zeros(self.n)
-    if self._h_strict_pat.nnz > 0:
-      h_strict = pack(gather(stored_values(H_utri), Expr.const(self._h_strict_gather)), self._h_strict_pat)
-      out = out + h_strict.T @ x
-    return out
-
-  @function("riccati_factor", outline=True)
-  def _factor_outlined(self, keys_vals: tuple[Expr, ...]) -> tuple[Expr, ...]:
-    v = dict(zip(self._stage_keys, keys_vals, strict=True))
-    out = self._factor_impl(v)
-    return tuple(out[k] for k in self._fac_out_keys)
-
-  @function("riccati_sub", outline=True)
-  def _sub_outlined(self, res_x: Expr, res_z: Expr, state_vals: tuple[Expr, ...]) -> tuple[Expr, Expr]:
-    v = {"res_x": res_x, "res_z": res_z, **dict(zip(self._state_keys, state_vals, strict=True))}
-    out = self._substitute_impl(v)
-    return out["dx"], out["dlam"]
-
-  def factor(
-    self,
-    H_utri: Expr,
-    A_all: Expr,
-    D_x: Expr,
-    D_e: Expr,
-    D_i: Expr,
-  ) -> tuple[Expr, RiccatiFactors]:
-    _, D_eff, _ = d_true_and_eff(D_e, D_i, self._delta)
-    stage_data = self._extract_stage_data(H_utri, A_all, D_x, D_e, D_eff)
-    self._stage_keys = tuple(stage_data)
-    self._fac_out_keys = (
-      "L_N",
-      "K_N",
-      *(f"{pfx}_{s}" for s in reversed(range(len(self._segments))) for pfx in ("Pnext", "Pt", "Lw", "V", "Lu", "K")),
-      "L_0",
-      "P_0",
-      "ok",
-    )
-    fac_vals = self._factor_outlined(tuple(stage_data[k] for k in self._stage_keys))
-    fac = dict(zip(self._fac_out_keys, fac_vals, strict=True))
-    ok = fac["ok"]
-    keep_stage = {k: v for k, v in stage_data.items() if not k.startswith("H_") and not k.startswith("Dx_")}
-    state = {**keep_stage, **{k: v for k, v in fac.items() if k != "ok"}}
-    self._state_keys = tuple(state)
-    flag = where(ok, Expr.const(LinsolFlag.SUCCESS), Expr.const(LinsolFlag.INDEFINITE))
-    return flag, RiccatiFactors(tuple(state[k] for k in self._state_keys))
+  def factor(self, H_utri: Expr, A_all: Expr, D_x: Expr, D_e: Expr, D_i: Expr) -> tuple[Expr, RiccatiFactors]:
+    _, D_eff = d_true_and_eff(D_e, D_i, self._delta)
+    ok, factors = self._factor_fn(self._extract_stage_data(H_utri, A_all, D_x, D_e, D_eff))
+    return where(ok, Expr.const(LinsolFlag.SUCCESS), Expr.const(LinsolFlag.INDEFINITE)), factors
 
   def solve(
     self,
@@ -579,38 +545,26 @@ class RiccatiAugmentedKKT:
     r_e: Expr,
     r_i: Expr,
   ) -> tuple[Expr, Expr, Expr, Expr]:
-    D_true, _, has_zero_de = d_true_and_eff(D_e, D_i, self._delta)
-    r_z = combine_rhs(r_e, r_i)
-    state_vals = factor_state.vals
+    D_true, _ = d_true_and_eff(D_e, D_i, self._delta)
 
     def mv(x: Expr, lam: Expr) -> tuple[Expr, Expr]:
-      hx = self._h_sym_mul(H_utri, x) + D_x * x
+      hx = sparse_sym_mul(H_utri, self._h_strict_pat, self._h_strict_gather, x) + D_x * x
       if self.m_a > 0 and A_all.type.pattern is not None and A_all.type.pattern.nnz > 0:
-        hx = hx + A_all.T @ lam
-        ax = A_all @ x - D_true * lam
-      else:
-        ax = -D_true * lam
-      return hx, ax
+        return hx + A_all.T @ lam, A_all @ x - D_true * lam
+      return hx, -D_true * lam
 
-    def backsolve(res_x: Expr, res_z: Expr) -> tuple[Expr, Expr]:
-      return self._sub_outlined(res_x, res_z, state_vals)
-
-    flag, dx, dlam = refine_solve(
+    return solve_augmented_system(
       n=self.n,
-      m_a=self.m_a,
+      m_e=self.m_e,
+      m_i=self.m_i,
       r_x=r_x,
-      r_z=r_z,
-      D_x=D_x,
-      D_true=D_true,
-      has_zero_de=has_zero_de,
+      r_e=r_e,
+      r_i=r_i,
       mv_fn=mv,
-      backsolve_fn=backsolve,
+      backsolve_fn=lambda res_x, res_z: self._sub_fn(res_x, res_z, factor_state),
       max_iter=self._it_ref_max_iter,
       tol_rel=self._it_ref_tol,
-      name="nlp_riccati_kkt",
     )
-    dlam_e, dlam_i = split_lam(dlam, self.m_e, self.m_i)
-    return flag, dx, dlam_e, dlam_i
 
 
 __all__ = ["RiccatiAugmentedKKT"]

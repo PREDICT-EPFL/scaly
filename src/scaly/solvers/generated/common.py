@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
-import contextvars
-from collections.abc import Generator
 from typing import Any
 
 import numpy as np
@@ -70,30 +67,6 @@ def masked_min(x: Expr, mask: Expr) -> Expr:
   return Expr.const(np.inf) if x.size == 0 else where(mask, x, np.inf).min()
 
 
-_names: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("_generated_solver_names", default=None)
-
-
-def unique_name(stem: str) -> str:
-  """Return a Function name unique within the active ``fresh_names`` scope."""
-  counter = _names.get()
-  if counter is None:
-    counter = [0]
-    _names.set(counter)
-  idx = counter[0]
-  counter[0] = idx + 1
-  return f"{stem}_{idx}"
-
-
-@contextlib.contextmanager
-def fresh_names() -> Generator[None]:
-  """Reset ``unique_name`` numbering from zero so generated Functions have deterministic names for the JIT cache."""
-  token = _names.set([0])
-  try:
-    yield
-  finally:
-    _names.reset(token)
-
-
 def make_solver_stats(
   *,
   status: int | ScalySolveStatus,
@@ -143,13 +116,11 @@ __all__ = [
   "INF",
   "const_bool",
   "const_int",
-  "fresh_names",
   "index",
   "make_solver_stats",
   "masked_min",
   "on_rows",
   "std_max",
   "std_min",
-  "unique_name",
   "zeros_for_spec",
 ]

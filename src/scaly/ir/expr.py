@@ -1460,7 +1460,7 @@ def _tree_map(fn: Callable[..., Any], trees: tuple[Any, ...]) -> Any:
     cls = type(first)
     if any(type(t) is not cls for t in trees[1:]):
       got = ", ".join(type(t).__name__ for t in trees)
-      raise TypeError(f"tree_map expects matching named tuple classes, got ({got})")
+      raise TypeError(f"tree_map expects values of one class, got ({got})")
     if overridden := reads_differently(cls):
       raise TypeError(f"{cls.__name__} overrides {overridden}; a named tuple given to tree_map keeps the tuple's own")
     return cls(*(_tree_map(fn, items) for items in zip(*(tuple.__iter__(t) for t in trees), strict=True)))
@@ -1487,21 +1487,27 @@ def tree_map(fn: Callable[..., Any], tree: Any, /, *rest: Any) -> Any:
 
 
 def _finite_leaves(item: Any, out: list[Expr]) -> None:
+  if item is None:
+    raise TypeError("all_finite does not accept None")
   if isinstance(item, tuple):
     for part in tuple.__iter__(item):
       _finite_leaves(part, out)
-  elif isinstance(item, Expr):
-    leaf = values(item) if item.type.pattern is not None else item
-    if leaf.size > 0:
-      out.append(leaf)
-  else:
-    leaf = as_expr(item)
-    if leaf.size > 0:
-      out.append(leaf)
+    return
+  leaf = item if isinstance(item, Expr) else as_expr(item)
+  if leaf.type.dtype.is_integer or leaf.type.dtype == dtypes.bool_:
+    return
+  if leaf.type.pattern is not None:
+    leaf = values(leaf)
+  if leaf.size > 0:
+    out.append(leaf)
 
 
 def all_finite(*trees: Any) -> Expr:
-  """Return a scalar bool ``Expr`` that is true iff every stored entry of every given expression, tuple, or ``NamedTuple`` is finite."""
+  """Return a scalar bool ``Expr`` that is true iff every stored floating-point entry is finite.
+
+  Accepts ``Expr``, tuples, and ``NamedTuple`` records (including nested ones). Empty expressions
+  and integer or boolean leaves are always finite; ``None`` raises ``TypeError``.
+  """
   leaves: list[Expr] = []
   for tree in trees:
     _finite_leaves(tree, leaves)
@@ -1514,19 +1520,12 @@ def all_finite(*trees: Any) -> Expr:
 
 
 def _where_tree(condition: Expr, x: Any, y: Any) -> Any:
-  if is_named_tuple(x) or is_named_tuple(y):
-    if type(x) is not type(y):
-      raise TypeError(f"where chooses between two named tuples of one class, got {type(x).__name__} and {type(y).__name__}")
-    if overridden := reads_differently(type(x)):
-      raise TypeError(f"{type(x).__name__} overrides {overridden}; a named tuple given to where keeps the tuple's own")
-    return type(x)(*(_where_tree(condition, a, b) for a, b in zip(tuple.__iter__(x), tuple.__iter__(y), strict=True)))
-  if isinstance(x, tuple) or isinstance(y, tuple):
-    if not (isinstance(x, tuple) and isinstance(y, tuple)) or len(x) != len(y):
-      raise TypeError("where chooses between matching tuples of equal length inside a named tuple")
-    return tuple(_where_tree(condition, a, b) for a, b in zip(x, y, strict=True))
-  if not isinstance(x, Expr) or not isinstance(y, Expr):
-    raise TypeError("where on named tuples expects Expr fields; wrap numerical constants in scaly.const")
-  return where(condition, x, y)
+  def _select_leaf(a: Any, b: Any) -> Expr:
+    if not isinstance(a, Expr) or not isinstance(b, Expr):
+      raise TypeError("where on named tuples expects Expr fields; wrap numerical constants in scaly.const")
+    return where(condition, a, b)
+
+  return _tree_map(_select_leaf, (x, y))
 
 
 @overload
@@ -2067,10 +2066,12 @@ def _triangle(x: ExprLike, k: int, *, upper: bool) -> Expr:
     return pack(vals, new_pat, shape=x.shape)
   if m == 0 or n == 0:
     return x
-  r = Expr.const(np.arange(m, dtype=np.int64).reshape((m, 1)), dtype=dtypes.int64)
-  c = Expr.const(np.arange(n, dtype=np.int64).reshape((1, n)), dtype=dtypes.int64)
-  mask = (c - r >= k) if upper else (c - r <= k)
-  return where(mask, x, Expr.const(0, dtype=x.type.dtype, lowering=x.lowering))
+  mask_np = np.triu(np.ones((m, n), dtype=bool), k) if upper else np.tril(np.ones((m, n), dtype=bool), k)
+  if mask_np.all():
+    return x
+  if not mask_np.any():
+    return zeros_like(x)
+  return where(Expr.const(mask_np, dtype=dtypes.bool_), x, Expr.const(0, dtype=x.type.dtype, lowering=x.lowering))
 
 
 def triu(x: ExprLike, k: int = 0) -> Expr:
@@ -2363,6 +2364,7 @@ def _full_like(value: int | float, x: Expr) -> Expr:
 
 
 def zeros_like(x: Expr) -> Expr:
+  """A zero constant with the shape, dtype, lowering hint, and sparsity pattern of ``x``."""
   return _full_like(0, x)
 
 

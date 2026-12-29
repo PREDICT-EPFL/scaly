@@ -130,6 +130,8 @@ from a `Function`.
 
 ::: scaly.ir.expr.zeros
 
+::: scaly.ir.expr.zeros_like
+
 ::: scaly.ir.expr.eye
 
 ::: scaly.ir.expr.clip

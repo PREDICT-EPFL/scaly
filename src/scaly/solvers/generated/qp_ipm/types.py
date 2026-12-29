@@ -211,6 +211,15 @@ class QPData(NamedTuple):
     return KKTPrepared(self.cost.kkt, self.eq.kkt, self.ineq.kkt)
 
 
+class Sides(NamedTuple):
+  """The four bound sides ``(h_l, h_u, x_l, x_u)`` grouped for uniform ``tree_map`` operations."""
+
+  h_l: Expr
+  h_u: Expr
+  x_l: Expr
+  x_u: Expr
+
+
 class PrimalDual(NamedTuple):
   """Primal variables and dual multipliers (PIQP's ``BasicVariables``)."""
 
@@ -220,6 +229,13 @@ class PrimalDual(NamedTuple):
   z_u: Expr
   z_bl: Expr
   z_bu: Expr
+
+  @property
+  def z_sides(self) -> Sides:
+    return Sides(self.z_l, self.z_u, self.z_bl, self.z_bu)
+
+  def with_z(self, z: Sides) -> PrimalDual:
+    return self._replace(z_l=z.h_l, z_u=z.h_u, z_bl=z.x_l, z_bu=z.x_u)
 
   @classmethod
   def zeros(cls, n: int, p: int, n_h_l: int, n_h_u: int, n_x_l: int, n_x_u: int) -> PrimalDual:
@@ -243,6 +259,20 @@ class Variables(NamedTuple):
   @property
   def primal_dual(self) -> PrimalDual:
     return PrimalDual(self.x, self.y, self.z_l, self.z_u, self.z_bl, self.z_bu)
+
+  @property
+  def z_sides(self) -> Sides:
+    return Sides(self.z_l, self.z_u, self.z_bl, self.z_bu)
+
+  @property
+  def s_sides(self) -> Sides:
+    return Sides(self.s_l, self.s_u, self.s_bl, self.s_bu)
+
+  def with_z(self, z: Sides) -> Variables:
+    return self._replace(z_l=z.h_l, z_u=z.h_u, z_bl=z.x_l, z_bu=z.x_u)
+
+  def with_s(self, s: Sides) -> Variables:
+    return self._replace(s_l=s.h_l, s_u=s.h_u, s_bl=s.x_l, s_bu=s.x_u)
 
   @classmethod
   def zeros(cls, n: int, p: int, n_h_l: int, n_h_u: int, n_x_l: int, n_x_u: int) -> Variables:

@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 from ....ad.sparsity import _depends_on
-from ....function.api import custom_derivative
+from ....function.api import nondifferentiable
 from ....function.model import Function
 from ....function.spec import _Leaf, _Tuple
 from ....ir.expr import Expr, ExprOp, concat, index_set, substitute, zeros
@@ -499,9 +499,8 @@ def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, An
     )
   )
   diag_vals = (_scaly_status(s_res.info.status), s_res.info.status, s_res.info.iter, s_res.info.primal_obj, s_res.info.primal_res)
-  solve_fn = custom_derivative(
-    build_fn(f"{name}_solve", solve_in_spec, s_syms, _Tuple((sig_out, diag_spec)), (sig_out.unflatten(sol_leaves), diag_vals)),
-    refuse=True,
+  solve_fn = nondifferentiable(
+    build_fn(f"{name}_solve", solve_in_spec, s_syms, _Tuple((sig_out, diag_spec)), (sig_out.unflatten(sol_leaves), diag_vals))
   )
 
   # 4. Combined 5-in/4-out SolverFunction (calling setup_fn and solve_fn symbolically), refusing derivatives.
@@ -509,7 +508,7 @@ def build_qp_ipm(problem: Problem[Any, Any], *, name: str, options: dict[str, An
   comb_params = sig_in.parts[4].unflatten(comb_syms[len(comb_syms) - len(p_syms) :])
   comb_data = data0 if not p_syms else setup_fn(comb_params)
   comb_sol, _ = solve_fn(comb_data, Expr.const(settings.runtime_vector()))
-  combined_fn = custom_derivative(build_fn(name, sig_in, comb_syms, sig_out, comb_sol), refuse=True)
+  combined_fn = nondifferentiable(build_fn(name, sig_in, comb_syms, sig_out, comb_sol))
 
   return GeneratedQPSolver(
     problem=problem,
