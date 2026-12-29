@@ -229,7 +229,8 @@ def test_a_chain_prints_in_time_linear_in_its_depth() -> None:
       times.append(time.process_time() - started)
     return min(times)
 
-  # Both sides print 320,000 nodes, so a busy machine slows both and linear printing keeps them about equal.
+  # Both sides print 320,000 nodes. CPU time leaves out the wait for a busy core. The ratio is 1 to 2 for linear
+  # printing, garbage collection included, and over 10 when each node copies the whole text of its operand.
   assert seconds(320_000, renders=1) < 4 * seconds(5_000, renders=64)
 
 
