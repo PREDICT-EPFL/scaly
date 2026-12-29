@@ -134,14 +134,9 @@ def _unused_final_carry(x):
   return total.reshape((1,))
 
 
-@pytest.mark.parametrize(
-  "build",
-  [_singular_scan],
-  ids=["scan"],
-)
-def test_reverse_rows_ignore_infinite_partials_of_other_rows(plans, build):
+def test_reverse_rows_ignore_infinite_partials_of_other_rows(plans):
   x = sc.sym("x", 12)
-  jac = sc.to_dense(sc.sparse_jacobian(build(x), x))
+  jac = sc.to_dense(sc.sparse_jacobian(_singular_scan(x), x))
   assert plans == [(2, 0)]
   with np.errstate(divide="ignore"):
     expected = np.stack([0.5 / np.sqrt(np.arange(12.0)), np.ones(12)])
@@ -157,10 +152,9 @@ def test_a_reverse_row_ignores_a_carry_the_loop_ends_without_using(plans):
   np.testing.assert_allclose(_evaluate([x], [jac], [np.arange(12.0)])[0], expected, rtol=1e-15)
 
 
-@pytest.mark.parametrize("batch", [(3,)], ids=["batch1"])
 @pytest.mark.parametrize("left", [False, True])
-def test_reverse_matmul_skips_infinite_coefficients_of_unselected_rows(batch, left):
-  x, a = sc.sym("x", (2, 2)), sc.sym("a", (*batch, 2, 2))
+def test_reverse_matmul_skips_infinite_coefficients_of_unselected_rows(left):
+  x, a = sc.sym("x", (2, 2)), sc.sym("a", (3, 2, 2))
   y = x @ a if left else a @ x
   rows = []
   for entry in range(y.size):

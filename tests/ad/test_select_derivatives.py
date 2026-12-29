@@ -173,6 +173,7 @@ MASKED_PATHS = {
     np.array([0.0, 4.0]),
     np.array([0.0, 0.25]),
   ),
+  "matmul": (lambda x: sc.where(x > 0.0, x.sqrt() @ sc.const(np.ones((2, 2))), 0.0).sum(), np.zeros(2), np.zeros(2)),
 }
 
 
@@ -186,6 +187,19 @@ def test_reverse_mode_keeps_the_mask_through_reductions_slices_broadcasts_reshap
     grad, tangent = (np.asarray(v) for v in derivatives(point))
     np.testing.assert_allclose(grad, expected, rtol=1e-6, err_msg=name)
     np.testing.assert_allclose(tangent, expected.sum(), rtol=1e-6, err_msg=name)
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_reverse_mode_carries_the_mask_into_and_out_of_a_conditional_branch(inside: bool) -> None:
+  @sc.function
+  def gradient(x: sc.Vector2d) -> sc.Vector2d:
+    if inside:
+      cost = sc.cond(x[1] > 1.0, (lambda r: 2.0 * r, lambda r: sc.where(r > 0.0, r, 0.0)), x.sqrt()).sum()
+    else:
+      cost = sc.where(x > 0.0, sc.cond(x[1] > 1.0, (lambda v: v, lambda v: v.sqrt()), x), 0.0).sum()
+    return sc.gradient(cost, x)
+
+  np.testing.assert_allclose(gradient(np.array([0.0, 4.0])), [0.0, 0.25])
 
 
 @pytest.mark.parametrize("mapped", [False, True])
