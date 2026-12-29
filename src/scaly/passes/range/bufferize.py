@@ -1009,7 +1009,7 @@ class _Bufferize:
       elif cond is None:
         self.top.statements.append(p.if_(ProgramNode(ProgramOp.LT, (p.const_int(0), count), dtype=dtypes.bool_), prologue))
       else:
-        first.append(p.if_(ProgramNode(ProgramOp.EQ, (it, p.const_int(0)), dtype=dtypes.bool_), prologue))
+        first.append(p.if_(ProgramNode(ProgramOp.LT, (it, p.const_int(1)), dtype=dtypes.bool_), prologue))
     ins = [_view(slots[j], at(j, it)) for j in range(nc)]
     body = []
     if step is not None:

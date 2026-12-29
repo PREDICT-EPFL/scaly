@@ -39,7 +39,7 @@ _INTEGER = {
   ProgramOp.MOD: lambda a, b: a % b,
   ProgramOp.MINIMUM: min,
   ProgramOp.MAXIMUM: max,
-  ProgramOp.EQ: lambda a, b: a == b,
+  ProgramOp.LT: lambda a, b: a < b,
 }
 
 
@@ -85,7 +85,7 @@ def executed(program: ProgramNode) -> Counter[ProgramOp]:
       elif stmt.op == ProgramOp.IF:
         expression(stmt.args[0], 1)
         test, *arms = stmt.args
-        if test.op == ProgramOp.EQ and all(a.op == ProgramOp.CONST_INT or a.op == ProgramOp.VAR and a.attrs["name"] in env for a in test.args):
+        if test.op == ProgramOp.LT and all(a.op == ProgramOp.CONST_INT or a.op == ProgramOp.VAR and a.attrs["name"] in env for a in test.args):
           arms = arms[:1] if value(test, env) else arms[1:]
         statements(tuple(arms), env)
       elif stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in procs:
