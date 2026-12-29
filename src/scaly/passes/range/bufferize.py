@@ -940,7 +940,7 @@ class _Bufferize:
       for j in range(nc)
       if j not in in_place and j not in trajectories and all(_known_entries(g, j) for g in (graph, cond) if g is not None)
     }
-    enters = bool(replaced) and enters_loop(node)
+    enters = bool(replaced or graph.hoisted) and enters_loop(node)
     cond_reads = set() if cond is None else set(toposort(cond.stores))
 
     def slot(j: int, arg: RangeNode) -> ProgramNode:
@@ -1001,8 +1001,15 @@ class _Bufferize:
       own, real = self.names.allocate(_base(outs[j])), _base(outs[j])
       renames[own] = real
       outs[j] = ProgramNode(outs[j].op, outs[j].args, {**outs[j].attrs, "buffer": own}, dtype=outs[j].dtype)
-    if graph.hoisted:
-      self.top.statements.extend(self.inline(graph, fixed, outs, sharing=sharing, hoist=True))
+    # The prologue runs once the loop is known to take a step, which a condition decides only inside its first one.
+    first = []
+    if prologue := self.inline(graph, fixed, outs, sharing=sharing, hoist=True) if graph.hoisted else []:
+      if enters:
+        self.top.statements.extend(prologue)
+      elif cond is None:
+        self.top.statements.append(p.if_(ProgramNode(ProgramOp.LT, (p.const_int(0), count), dtype=dtypes.bool_), prologue))
+      else:
+        first.append(p.if_(ProgramNode(ProgramOp.EQ, (it, p.const_int(0)), dtype=dtypes.bool_), prologue))
     ins = [_view(slots[j], at(j, it)) for j in range(nc)]
     body = []
     if step is not None:
@@ -1014,10 +1021,10 @@ class _Bufferize:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
       body += self.inline(cond, ins, flags, lanes=lanes)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
-    body += self.inline(graph, ins, outs, sharing=sharing, lanes=lanes)
+    body += [*first, *self.inline(graph, ins, outs, sharing=sharing, lanes=lanes)]
     body += [p.store(_view(slots[j], p.const_int(e)), p.load(_view(outs[j], p.const_int(e)))) for j, size in entries.items() for e in range(size)]
     local = self.top.statements[local_start:]
-    outer_uses = {name for stmt in local if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}
+    outer_uses = {name for stmt in (*local, *first) if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}
     scratch = [buf for buf in local if buf.op == ProgramOp.BUFFER and buf.attrs["address_space"] == "private" and buf.attrs["name"] not in outer_uses]
     if scratch:
       body = self.share([*scratch, *body], scoped=True, lanes=lanes, renames=renames)
