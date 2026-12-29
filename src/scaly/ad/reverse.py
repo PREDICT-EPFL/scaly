@@ -129,7 +129,7 @@ def reverse_agrees(outputs: Sequence[Expr]) -> bool:
   """Whether reverse mode computes the same derivative of ``outputs`` as forward mode, apart from overflow and rounding.
 
   A product also skips a constant's zeros under a condition, so it can be finite where forward mode gives NaN.
-  Three things can make them differ. A custom rule applies to one mode or states each separately. An
+  Three things rule reverse mode out. A custom rule applies to one mode or states each separately. An
   operation that changes the float dtype rounds tangents and cotangents at different places. A loop
   that may not store its trajectory has no reverse sweep.
   """
