@@ -343,7 +343,8 @@ def test_a_test_that_stops_early_does_not_compute_its_products_first(tmp_path) -
   A, B = np.random.default_rng(741).normal(size=(24, 25)), np.random.default_rng(742).normal(size=(25, 24))
   largest = np.abs(A @ B).max()
   for limit, expected in ((largest * 1.01, 1.0), (largest * 0.99, 0.0)):
-    _run_raw(program, tmp_path, [A, B, np.array([limit])], [actual := np.empty(1)])
+    (folder := tmp_path / str(expected)).mkdir()  # Windows cannot replace a loaded library.
+    _run_raw(program, folder, [A, B, np.array([limit])], [actual := np.empty(1)])
     assert actual == expected
 
 
