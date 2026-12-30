@@ -302,7 +302,7 @@ def test_sqp_solves_a_strongly_coupled_shared_variable(bounds: str) -> None:
 
   solver = sc.solver(problem, "sqp")
   for coupling in (1.0, 100.0):
-    x, *_ = solver(coupling)
+    x, *_ = solver(np.array(coupling))
     assert solver.stats().status == sc.ScalySolveStatus.OK, coupling
     assert x[3] == pytest.approx(1.0, abs=1e-4)
 
