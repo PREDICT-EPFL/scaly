@@ -234,14 +234,15 @@ same filter line search and \(\ell_1\) merit function with an optional
 watchdog, and a stopping test on the same three measures. It differs in two
 ways. laOPT has an elastic mode that relaxes the linearized constraints so
 that every subproblem is feasible. Scaly SQP has none and continues from
-whatever point PIQP returns. laOPT also uses a Gauss-Newton Hessian by
-default, with an optional diagonal shift from Gershgorin's theorem, while
-Scaly SQP uses the exact Lagrangian Hessian and repairs it as described next.
+whatever point PIQP returns. By default laOPT also passes PIQP the Hessian of
+the objective alone, without checking that it is positive semidefinite, with an
+optional uniform diagonal shift from Gershgorin's theorem. Scaly SQP uses the
+exact Lagrangian Hessian and repairs it as described next.
 
 ### Hessian regularization
 
 PIQP needs a positive semidefinite \(B_k\), and the Lagrangian Hessian of a
-nonconvex problem is not. The wrapper repairs it on a pattern fixed at code
+nonconvex problem may not be. The wrapper repairs it on a pattern fixed at code
 generation: the upper triangle of the Hessian, the full diagonal and, if there
 are equalities, the pattern of \(A^\top A\), where \(A=\nabla h(x_k)\).
 
@@ -249,27 +250,62 @@ are equalities, the pattern of \(A^\top A\), where \(A=\nabla h(x_k)\).
    \(\delta\) is the `regularization` option and \(\nu=0\) at first. The
    \(\delta I\) term is always added.
 2. Factorize \(B=LDL^\top\) with a sparse factorization whose symbolic
-   analysis is also done at code generation[^ldl]. Whenever a pivot \(d_k\)
-   falls below \(\delta\), raise it to \(\max(|d_k|,\delta)\) and add the same
-   amount to \(B_{kk}\). Only the diagonal changes, so the factorization is
-   exactly that of \(B+E\) for a diagonal \(E\), in the spirit of modified
-   Cholesky methods[^nw].
-3. With equalities, if \(E\neq 0\), start again from step 1 with
-   \(\nu=1,10,100,\dots\), up to ten attempts in all. Adding \(\nu A^\top A\)
-   leaves the curvature along the linearized constraints unchanged and makes
-   \(B\) positive definite once \(\nu\) is large enough, as long as the
-   curvature along the constraints is positive, the same argument as for the
-   augmented Lagrangian[^nw]. A diagonal shift would instead distort the step
-   within the constraints.
-4. If \(E\) is still nonzero after that, the exact Hessian has negative
-   curvature along the constraints too. The wrapper evaluates the Hessian
-   again with \(\lambda=0\), which is the objective Hessian, sets \(\nu=0\) and
-   repeats step 2 once, accepting whatever \(E\) it produces.
+   analysis is also done at code generation[^ldl]. If no pivot is negative beyond
+   round-off, \(B\) goes to PIQP as it is. The factorization stops at the first
+   pivot that is.
+3. With equalities, start again from step 1 with \(\nu=1,10,100,\dots\), up to
+   ten attempts in all. Adding \(\nu A^\top A\) leaves the curvature along the
+   linearized constraints unchanged and makes \(B\) positive definite once
+   \(\nu\) is large enough, as long as the curvature along the constraints is
+   positive, the same argument as for the augmented Lagrangian[^nw]. A diagonal
+   shift would instead distort the step within the constraints. The gradient
+   gets the matching term \(\nu A^\top h(x_k)\), so that the subproblem has the
+   same solution and the same multipliers for every \(\nu\).
+4. If no attempt succeeds, the exact Hessian has negative curvature along the
+   constraints too. The wrapper evaluates the Hessian again with \(\lambda=0\),
+   which is the objective Hessian, sets \(\nu=0\) and repeats step 2.
+5. If \(B\) is still indefinite, raise its diagonal. First raise the entries of
+   the variables that need it, as described below. Then factorize once more, and
+   whenever a pivot \(d_k\) falls below \(\delta\), raise it to
+   \(\max(|d_k|,\delta)\) and add the same amount to its diagonal entry, in the
+   spirit of modified Cholesky methods[^nw].
 
-Without equalities only steps 1 and 2 run. With `hessian="objective"`,
-\(\lambda=0\) from the start. Raising a small pivot to its magnitude, rather
-than clamping it to \(\delta\), matters in practice: dividing by near-zero
-pivots drives later pivots negative and the shift grows without bound.
+Without equalities, step 5 follows step 2 directly. With `hessian="objective"`,
+\(\lambda=0\) from the start, and step 5 follows the last attempt of step 3.
+
+Raising a small pivot to its magnitude, rather than clamping it to \(\delta\),
+matters in practice: dividing by near-zero pivots drives later pivots negative
+and the shift grows without bound.
+
+Small positive pivots are a problem too. A variable without curvature of its own
+has a pivot as small as \(\delta\), which adds a multiple of \(1/\delta\) to the
+shift of the variables coupled to it that are eliminated later, whose steps then
+become tiny. Step 5 therefore first raises the entries of a set \(R\) of
+variables:
+
+- those whose own curvature \(|H_{ii}|\) is at most \(\delta\)
+- those the subproblem is expected to leave at a bound, where a larger entry does
+  not change the step: they are within `qp_tol` of the bound and the gradient of
+  the Lagrangian pushes them against it, or both of their bounds are that close
+
+For \(i\in R\), the entry \(H_{ii}\) of the Hessian is raised to
+\(\max(|H_{ii}|, \sum_{j\ne i}s_j|H_{ij}|)\), with
+
+\[
+s_j=\begin{cases}1 & j\in R\\ \dfrac{2}{|H_{jj}|}\displaystyle\sum_{k\in R}|H_{jk}| & \text{otherwise.}\end{cases}
+\]
+
+With these entries, eliminating all of \(R\) takes away at most half of the
+curvature \(|H_{jj}|\) of any other variable \(j\). They grow with the couplings
+and with \(1/|H_{jj}|\), which has a cost at the extremes. PIQP reaches a bound
+only to within `qp_tol`, and a very large entry amplifies that error in the
+stationarity test. If \(H_{jj}\) is barely above \(\delta\), a free variable
+in \(R\) coupled to it takes tiny steps.
+
+The factorization eliminates the variables in an approximate minimum degree
+order, which keeps \(L\) sparse whatever order they are declared in. The pivots
+raised in step 5 depend on that order, so the iterates of a problem with an
+indefinite Hessian can still change when its variables are reordered.
 
 The `trace` option prints the largest diagonal addition as `shift`. For
 

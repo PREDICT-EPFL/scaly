@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
+from typing import Annotated
 
 import numpy as np
 import pytest
 
 from scaly.function.model import as_concrete
 import scaly as sc
+from examples.closed_loop.race_car import race_car_mpc
 from tests.solvers.problem_helpers import render_solver_source as render_c_source
 from scaly.ir.types import SparsityPattern
 from scaly_piqp import PIQP_VERSION
@@ -267,6 +269,186 @@ def test_sqp_sparse_and_dense_qp_interfaces_agree() -> None:
 
 
 @pytest.mark.solver("sqp")
+@pytest.mark.parametrize("qp", ["sparse", "dense"])
+@pytest.mark.parametrize("hub", range(7))
+def test_sqp_solves_a_shared_variable_at_every_position(hub: int, qp: str) -> None:
+  """One variable multiplies six others that have no curvature of their own. Eliminating those first
+  leaves pivots the size of the regularization, which a correction taken from the pivots amplifies."""
+  leaves = [i for i in range(7) if i != hub]
+
+  @sc.problem(f"sqp_hub_{hub}")
+  def problem(x: Annotated[sc.VectorXd, 7]) -> sc.ProblemSpec[sc.Expr]:
+    h = x[hub]
+    cost = 0.5 * (h - 1) ** 2 + (2 + h) * sum(x[i] for i in leaves)
+    return sc.ProblemSpec(minimize=cost, lb=sc.const(np.zeros(7)), ub=sc.const(np.full(7, 2.0)))
+
+  solver = sc.solver(problem, "sqp", options={"qp": qp})
+  x, *_ = solver(())
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  assert x[hub] == pytest.approx(1.0, abs=1e-4)
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("bounds", ["variables", "rows"])
+def test_sqp_solves_a_strongly_coupled_shared_variable(bounds: str) -> None:
+  """The other variables have no curvature of their own, whether their bounds are variable bounds or inequality rows."""
+
+  @sc.problem(f"sqp_strong_hub_{bounds}")
+  def problem(x: Annotated[sc.VectorXd, 7], coupling: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    cost = 0.5 * (x[3] - 1) ** 2 + coupling * (2 + x[3]) * (x[:3].sum() + x[4:].sum())
+    if bounds == "rows":
+      return sc.ProblemSpec(minimize=cost, ineq=(sc.bounded(1.0 * x, lo=0.0, hi=2.0),))
+    return sc.ProblemSpec(minimize=cost, lb=sc.const(np.zeros(7)), ub=sc.const(np.full(7, 2.0)))
+
+  solver = sc.solver(problem, "sqp")
+  for coupling in (1.0, 100.0):
+    x, *_ = solver(np.array(coupling))
+    assert solver.stats().status == sc.ScalySolveStatus.OK, coupling
+    assert x[3] == pytest.approx(1.0, abs=1e-4)
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize(("upper", "slope"), [(2.0, 2.0), (0.0, 0.0)], ids=["pushed", "fixed"])
+def test_sqp_holds_variables_at_their_bounds(upper: float, slope: float) -> None:
+  """Three variables with little curvature cannot move, so the one coupled to them reaches its solution in one step."""
+
+  @sc.problem(f"sqp_held_{int(upper)}")
+  def problem(x: sc.Vector4d) -> sc.ProblemSpec[sc.Expr]:
+    cost = 0.5 * (x[0] - 1) ** 2 + 0.005 * sc.sumsqr(x[1:]) + (slope + x[0]) * x[1:].sum()
+    return sc.ProblemSpec(minimize=cost, lb=sc.const([-2.0, 0.0, 0.0, 0.0]), ub=sc.const([2.0, upper, upper, upper]))
+
+  solver = sc.solver(problem, "sqp")
+  x, *_ = solver(())
+  assert solver.stats().status == sc.ScalySolveStatus.OK and solver.stats().iter == 1
+  np.testing.assert_allclose(x, [1.0, 0.0, 0.0, 0.0], atol=1e-4)
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("hessian", ["exact", "objective"])
+def test_sqp_leaves_a_stationary_point_along_an_equality(hessian: str) -> None:
+  """The cost is concave along the equality and neither variable has curvature of its own."""
+
+  @sc.problem("sqp_concave_along_equality")
+  def problem(x: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=x[0] * x[1] + 0.1 * x[0], eq=(x[0] + x[1] - 1.0,), lb=sc.const(-2.0), ub=sc.const(2.0))
+
+  solver = sc.solver(problem, "sqp", options={"hessian": hessian})
+  x, *_ = solver((), x0=np.array([0.3, 0.2]))
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  np.testing.assert_allclose(x, [-1.0, 2.0], atol=1e-6)
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_keeps_the_damping_with_the_objective_hessian() -> None:
+  """The cost is concave along the equality. Correcting it without the damping ends in a failed line search."""
+
+  @sc.problem("sqp_objective_damping")
+  def problem(x: sc.Vector3d) -> sc.ProblemSpec[sc.Expr]:
+    cost = 0.5 * (x[2] ** 2 - x[0] ** 2 - x[1] ** 2) + x[1] * x[2] + 0.1 * x[0]
+    return sc.ProblemSpec(minimize=cost, eq=(x.sum() - 1.0,), lb=sc.const(-2.0), ub=sc.const(2.0))
+
+  solver = sc.solver(problem, "sqp", options={"hessian": "objective"})
+  x, *_ = solver((), x0=np.array([0.3, 0.2, 0.0]))
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  assert x.sum() == pytest.approx(1.0, abs=1e-6)
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_raises_the_pivot_of_the_variable_it_belongs_to() -> None:
+  """x[0] is coupled to the others, so a low-fill order eliminates it after at least two of them.
+  Its pivot fails there, and one step must match the QP with that pivot raised in NumPy."""
+  H = np.array([[-1.0, 0.3, 0.3, 0.3], [0.3, 1.0, 0.0, 0.0], [0.3, 0.0, 2.0, 0.0], [0.3, 0.0, 0.0, 3.0]])
+  g = np.array([1.0, -1.0, 0.5, 0.2])
+
+  @sc.problem("sqp_arrow")
+  def problem(x: sc.Vector4d) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=0.5 * sc.dot(x, sc.const(H) @ x) + sc.dot(sc.const(g), x), lb=sc.const(-10.0), ub=sc.const(10.0))
+
+  steps = []
+  for before in ([1, 2, 3], [1, 2], [1, 3], [2, 3]):
+    pivot = H[0, 0] - H[0, before] @ (H[0, before] / np.diag(H)[before])
+    raised = H.copy()
+    raised[0, 0] += abs(pivot) - pivot
+    steps.append(-np.linalg.solve(raised, g))
+  x, *_ = sc.solver(problem, "sqp", options={"max_iter": 1})(())
+  assert min(np.abs(x - step).max() for step in steps) < 1e-4
+
+
+def test_sqp_factorizes_the_race_car_once_in_a_low_fill_order() -> None:
+  source = render_c_source(sc.solver(race_car_mpc, "sqp").function)
+  factor = re.findall(r"static double ldl_x\[(\d+)\]", source)
+  assert len(factor) == 1 and int(factor[0]) < 2000
+  assert source.count("ldl_x[p] * yi") == 1
+
+
+type RandomQP = sc.Tup[Annotated[sc.MatrixXd, (8, 8), "H"], Annotated[sc.VectorXd, 8, "g"]]
+
+
+@sc.problem("sqp_random_qp")
+def random_qp(x: Annotated[sc.VectorXd, 8], data: RandomQP) -> sc.ProblemSpec[sc.Expr]:
+  H, g = data
+  return sc.ProblemSpec(minimize=0.5 * sc.dot(x, H @ x) + sc.dot(g, x), lb=sc.const(-1.0), ub=sc.const(1.0))
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_leaves_a_stiff_semidefinite_hessian_alone(capfd: pytest.CaptureFixture[str]) -> None:
+  """The Hessian 1e10 * a a^T has seven zero pivots, which round-off turns negative."""
+  solver = sc.solver(random_qp, "sqp", options={"trace": True, "max_iter": 1})
+  for seed in range(10):
+    a = np.random.default_rng(seed).normal(size=8)
+    solver((1e10 * np.outer(a, a), np.ones(8)))
+  shifts = [float(value) for value in re.findall(r" shift=(\S+)", capfd.readouterr().err)]
+  assert shifts == [0.0] * 10
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("qp", ["sparse", "dense"])
+def test_sqp_damps_the_equalities_without_changing_the_step(qp: str, capfd: pytest.CaptureFixture[str]) -> None:
+  """The curvature x[0] * x[1] is negative only across x[0] - x[1] = 1. The problem is a QP, so the
+  first step reaches its solution and its multiplier from an infeasible point, however large the damping."""
+
+  @sc.problem("sqp_normal_curvature")
+  def problem(x: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=x[0] * x[1], eq=(x[0] - x[1] - 1.0,), lb=sc.const(-2.0), ub=sc.const(2.0))
+
+  solver = sc.solver(problem, "sqp", options={"trace": True, "qp": qp})
+  x, _, lam, *_ = solver((), x0=np.array([1.0, 0.5]))
+  assert solver.stats().status == sc.ScalySolveStatus.OK and solver.stats().iter == 1
+  np.testing.assert_allclose(x, [0.5, -0.5], atol=1e-6)
+  np.testing.assert_allclose(lam, 0.5, atol=1e-4)
+  assert re.findall(r" shift=(\S+)", capfd.readouterr().err) == ["0.000e+00"]
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_falls_back_to_the_objective_hessian(capfd: pytest.CaptureFixture[str]) -> None:
+  """With the multiplier -1, the Lagrangian of x[0] on the unit circle is concave along the circle."""
+  x = sc.sym("x", 2)
+  solver = build_nlp(
+    x=x, f=x[0], h_eq=sc.stack([sc.sumsqr(x) - 1.0]), solver="sqp", name="sqp_objective_fallback", options={"max_iter": 1, "trace": True}
+  )
+  solve_nlp(solver, np.array([-0.8, 0.6]), np.array([-1.0]), np.zeros(0), np.zeros(2))
+  assert solver.stats().n_eval_h == 2
+  assert re.findall(r" shift=(\S+)", capfd.readouterr().err) == ["0.000e+00"]
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1)])
+def test_sqp_sees_negative_curvature_behind_a_steep_equality(order: tuple[int, ...]) -> None:
+  """Damping scales the diagonal to 1e14, where a relative pivot tolerance hides the curvature -2 along (1, -1, 0)."""
+  curvature, slope = np.array([-1.0, -1.0, 0.2])[list(order)], np.array([-0.1, 0.0, 0.0])[list(order)]
+
+  @sc.problem("sqp_steep_equality_" + "".join(map(str, order)))
+  def problem(x: sc.Vector3d) -> sc.ProblemSpec[sc.Expr]:
+    cost = 0.5 * sc.dot(sc.const(curvature) * x, x) + sc.dot(sc.const(slope), x)
+    return sc.ProblemSpec(minimize=cost, eq=(1000.0 * x.sum(),), lb=sc.const(-1.0), ub=sc.const(1.0))
+
+  solver = sc.solver(problem, "sqp")
+  x, *_ = solver(())
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  np.testing.assert_allclose(x, np.array([1.0, -1.0, 0.0])[list(order)], atol=1e-6)
+
+
+@pytest.mark.solver("sqp")
 def test_sqp_raises_a_negative_pivot_to_its_magnitude(capfd: pytest.CaptureFixture[str]) -> None:
   """H = [[1, 2], [2, 1]] factors with the pivots 1 and 1 - 4 = -3. Raising -3 to its magnitude
   shifts the diagonal by 6; clamping it to the regularization would shift by about 3."""
@@ -282,7 +464,24 @@ def test_sqp_raises_a_negative_pivot_to_its_magnitude(capfd: pytest.CaptureFixtu
   )
   solve_nlp(solver, np.array([0.3, -0.2]), np.zeros(0), np.zeros(0), np.zeros(2))
   shifts = [float(value) for value in re.findall(r" shift=(\S+)", capfd.readouterr().err)]
-  assert shifts and shifts == pytest.approx([6.0] * len(shifts), rel=1e-3)
+  assert shifts and shifts[0] == pytest.approx(6.0, rel=1e-3)
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_leaves_a_block_beside_an_indefinite_one_alone() -> None:
+  """The definite block of x[0] and x[1] is not diagonally dominant. Raising it along with the
+  indefinite block of x[2] and x[3] shortens its steps until the solver runs out of iterations."""
+
+  @sc.problem("sqp_separate_blocks")
+  def problem(x: sc.Vector4d) -> sc.ProblemSpec[sc.Expr]:
+    definite = 50 * x[0] ** 2 + 9 * x[0] * x[1] + 0.5 * x[1] ** 2
+    indefinite = 0.5 * (x[2] ** 2 + x[3] ** 2) + 2 * x[2] * x[3] + x[2] + x[3]
+    return sc.ProblemSpec(minimize=definite + indefinite, lb=sc.const([-10.0, -10.0, 0.0, 0.0]), ub=sc.const([10.0, 10.0, 1.0, 1.0]))
+
+  solver = sc.solver(problem, "sqp")
+  x, *_ = solver((), x0=np.array([0.0, 1.0, 0.0, 0.0]))
+  assert solver.stats().status == sc.ScalySolveStatus.OK and solver.stats().iter <= 5
+  np.testing.assert_allclose(x, 0.0, atol=1e-4)
 
 
 @pytest.mark.solver("sqp")
