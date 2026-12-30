@@ -299,10 +299,13 @@ def test_reverse_mode_respects_a_loops_trajectory_limit(plans, limit, expected):
 
 
 @pytest.mark.parametrize("n", [4, 5])
-def test_an_integer_input_is_refused_whatever_the_mode(n):
+def test_integer_and_boolean_values_are_refused_whatever_the_mode(n):
   x = sc.sym("x", n, dtype="int64")
   with pytest.raises(TypeError, match="have no tangent"):
     sc.sparse_jacobian(sc.cast(x, sc.dtypes.float64).sum().reshape((1,)), x)
+  y = sc.sym("y", n)
+  with pytest.raises(TypeError, match="have no tangent"):
+    sc.jacobian(y[0] > 0.0, y)
 
 
 def test_a_long_row_overflows_where_its_gradient_does():

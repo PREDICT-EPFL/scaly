@@ -2204,8 +2204,8 @@ tests/ad/test_sparse_plan.py::test_a_reverse_product_skips_the_zeros_of_a_consta
 tests/ad/test_sparse_plan.py::test_a_reverse_product_skips_the_zeros_of_a_constant[True-True-True]
 tests/ad/test_sparse_plan.py::test_a_reverse_row_ignores_a_carry_the_loop_ends_without_using
 tests/ad/test_sparse_plan.py::test_a_reverse_row_of_stacked_outputs_ignores_infinite_partials_of_the_others
-tests/ad/test_sparse_plan.py::test_an_integer_input_is_refused_whatever_the_mode[4]
-tests/ad/test_sparse_plan.py::test_an_integer_input_is_refused_whatever_the_mode[5]
+tests/ad/test_sparse_plan.py::test_integer_and_boolean_values_are_refused_whatever_the_mode[4]
+tests/ad/test_sparse_plan.py::test_integer_and_boolean_values_are_refused_whatever_the_mode[5]
 tests/ad/test_sparse_plan.py::test_long_rows_use_reverse_sweeps_when_they_need_fewer_passes[diagonal and dense row]
 tests/ad/test_sparse_plan.py::test_long_rows_use_reverse_sweeps_when_they_need_fewer_passes[mixed stage]
 tests/ad/test_sparse_plan.py::test_long_rows_use_reverse_sweeps_when_they_need_fewer_passes[short rollout]

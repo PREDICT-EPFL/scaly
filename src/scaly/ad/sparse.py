@@ -1,4 +1,4 @@
-"""Compact sparse Jacobians and Hessians: AD-driven construction over a structural pattern.
+"""Jacobians, and compact sparse Hessians: AD-driven construction over a structural pattern.
 
 The pattern itself — which entries can be nonzero — comes from ``sparsity.py``, which knows
 nothing about AD. This module turns a pattern into values: the choice of mode for each row, graph
@@ -116,7 +116,8 @@ def jacobian(expr: Expr, wrt: Expr) -> Expr:
   intermediate factors.
   """
   wrt = _wrt_input(wrt)
-  if expr.type.storage_size < _passes(0, wrt.type.storage_size) and wrt.type.dtype.is_floating and reverse_agrees((expr,)):
+  floating = expr.type.dtype.is_floating and wrt.type.dtype.is_floating
+  if floating and expr.type.storage_size < _passes(0, wrt.type.storage_size) and reverse_agrees((expr,)):
     return simplify_cse_fixpoint(to_dense(sparse_jacobian(expr, wrt)))
   return forward_jacobian(expr, wrt)
 
