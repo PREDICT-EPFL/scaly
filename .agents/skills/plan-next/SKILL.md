@@ -89,8 +89,10 @@ Send one message, then stop and wait for the maintainer:
 
 Once approved, apply the tracker changes through `update-issues` and write the message that
 starts each issue: `implement` and the issue, plus only what the issue does not say, such as "keep
-the pull request in draft until #N merges". The maintainer chooses the model and the machine and
-starts each thread.
+the pull request in draft until #N merges". For a coordinated batch, include “Watch your own
+pull request and send the first review handoff only to the coordinator”, naming the thread. Otherwise
+the implementer hands off directly to the maintainer. The maintainer chooses the model and the
+machine and starts each thread.
 
 Forbidden: editing code, merging, launching threads, changing an issue's examples beyond what the
 check against the code showed, and closing an issue without that check.
