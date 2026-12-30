@@ -33,7 +33,7 @@ Jacobian. A vector-Jacobian product, `vjp`, propagates output weights back to th
 
 ## Whole derivatives
 
-::: scaly.ad.derivatives.jacobian
+::: scaly.ad.sparse.jacobian
     options:
       show_source: false
 
