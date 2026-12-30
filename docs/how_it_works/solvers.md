@@ -284,6 +284,11 @@ the shift of the variables coupled to them, whose steps then become tiny. The
 subproblem is expected to leave such a variable at its bound, where a larger
 diagonal entry does not change the step.
 
+The factor \(100\) is a compromise. PIQP reaches a bound only to within `qp_tol`,
+and a larger factor would amplify that error in the stationarity test. With this
+one, a variable whose couplings are much stronger than its own curvature can
+still take short steps.
+
 The factorization eliminates the variables in an approximate minimum degree
 order, which keeps \(L\) sparse whatever order they are declared in. The pivots
 raised in step 5 depend on that order, so the iterates of a problem with an
