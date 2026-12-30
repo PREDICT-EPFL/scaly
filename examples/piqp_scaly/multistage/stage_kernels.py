@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Any
 
+import numpy as np
+
 import scaly as sc
 
 from ..utils import zeros
@@ -92,6 +94,32 @@ class StageKernel:
 
     return make
 
+  @property
+  def panel_size(self) -> int:
+    """The entries of one stage's factor `panel`: the lower triangle of ``L_i``, then ``C_i`` and ``F_i``."""
+    return self.d * (self.d + 1) // 2 + (self.o + self.a * self.has_E) * self.d
+
+  def column(self, j: int) -> int:
+    """Where column ``j`` of a stage's factor starts in its panel: its pivot's reciprocal, the rest of ``L_i``'s column, then ``C_i``'s and ``F_i``'s."""
+    rows = self.d + self.o + self.a * self.has_E
+    return j * rows - j * (j - 1) // 2
+
+  @property
+  def arrow_index(self) -> np.ndarray:
+    """Where entry ``(r, j)`` of ``F_i``, ``a x d``, lies in a stage's panel."""
+    d, o = self.d, self.o
+    return np.array([[self.column(j) + d - j + o + r for j in range(d)] for r in range(self.a)], dtype=np.int64)
+
+  @property
+  def coupling_size(self) -> int:
+    """The entries of ``S = C C^T`` the factorization carries to the next stage: its lower triangle, row by row."""
+    return self.o * (self.o + 1) // 2
+
+  @property
+  def coupling_index(self) -> np.ndarray:
+    """Where entry ``(i, j)`` of ``S``, ``o x o``, lies in its packed lower triangle."""
+    return np.array([[_lower(max(i, j), min(i, j)) for j in range(self.o)] for i in range(self.o)], dtype=np.int64)
+
   @cached_property
   def factor(self) -> sc.Function:
     """The factorization step: one stage's ``L_i``, ``C_i`` and ``F_i``.
@@ -103,12 +131,13 @@ class StageKernel:
     - ``F_i = (E_i - F_{i-1} C_{i-1}^T) L_i^{-T}``, ``blasfeo_dgemm_nt`` then ``blasfeo_dtrsm_rltn``
     - ``D_N -= F_i F_i^T``, ``blasfeo_dsyrk_ln``
 
-    The carry is ``ok``, then with ``B`` ``S = C_{i-1} C_{i-1}^T`` and, with ``E`` too,
-    ``T = F_{i-1} C_{i-1}^T``, both padded to ``m``, then with ``E`` the corner ``D_N``. The
-    blocks are ``D_i``, then ``B_i`` and ``E_i`` where they exist. It returns the carry for the
-    next stage and ``L_i``, then ``C_i`` and ``F_i``.
+    The three are one panel per stage (`column`), column by column, each column computed where it
+    is stored. The carry is ``ok``, then with ``B`` the lower triangle of ``S = C_{i-1}
+    C_{i-1}^T`` (`coupling_size`) and, with ``E`` too, ``T = F_{i-1} C_{i-1}^T``, ``a x o``, then
+    with ``E`` the corner ``D_N``. The blocks are ``D_i``, then ``B_i`` and ``E_i`` where they exist. It
+    returns the carry for the next stage and the panel.
     """
-    d, o, m, has_B, has_E = self.d, self.o, self.m, self.has_B, self.has_E
+    d, o, a, has_B, has_E = self.d, self.o, self.a, self.has_B, self.has_E
 
     @self._step(f"factor_stage_{self.name}")
     def step(carry: tuple[sc.Expr, ...], blocks: tuple[sc.Expr, ...]) -> tuple[tuple[sc.Expr, ...], tuple[sc.Expr, ...]]:
@@ -121,28 +150,26 @@ class StageKernel:
       B = next(x) if has_B else None
       E = next(x) if has_E else None
 
-      # L_i = chol(D_i - C_{i-1} * C_{i-1}^T)
-      L, status = sc.linalg.cholesky(D if S is None else D - S[:d, :d])
-      out_carry: list[sc.Expr] = [ok & sc.equal(status, 0)]
-      out: list[sc.Expr] = [L]
-
-      C = None
-      if B is not None:
-        # C_i = B_i * L_i^{-T}
-        C = sc.linalg.solve_triangular(L, B.T, lower=True).T
-        out.append(C)
-        out_carry.append(sc.pad(C @ C.T, ((0, m - o), (0, m - o))))
-
+      # D_i - C_{i-1} C_{i-1}^T, lower triangle; then the rows of B_i and E_i - F_{i-1} C_{i-1}^T below it
+      A = [[D[i, j] - S[_lower(i, j)] if S is not None and i < o else D[i, j] for j in range(i + 1)] for i in range(d)]
+      rows = [[B[r, j] for j in range(d)] for r in range(o)] if B is not None else []
       if E is not None:
-        # F_i = (E_i - F_{i-1} * C_{i-1}^T) * L_i^{-T}
-        F = sc.linalg.solve_triangular(L, (E if T is None else E - T[:, :d]).T, lower=True).T
-        out.append(F)
-        if C is not None:
-          out_carry.append(sc.pad(F @ C.T, ((0, 0), (0, m - o))))
+        rows += [[E[r, j] - T[r, j] if T is not None and j < o else E[r, j] for j in range(d)] for r in range(a)]
+      panel, L, X, usable = _panel_cholesky(A, rows)
+      out_carry: list[sc.Expr] = [_all(ok, usable)]
+      C, F = X[:o], X[o:]
+      if B is not None:
+        # S_i = C_i C_i^T, its lower triangle
+        out_carry.append(sc.stack([s for row in _products(C, C, lower=True) for s in row]))
+      if E is not None:
+        if B is not None:
+          # T_i = F_i C_i^T
+          out_carry.append(_matrix(_products(F, C)))
         assert corner is not None
         # L_N -= F_i * F_i^T, of which the factorization reads the lower triangle
-        out_carry.append(corner - F @ F.T)
-      return tuple(out_carry), tuple(out)
+        FF = _symmetric(_products(F, F, lower=True))
+        out_carry.append(_matrix([[corner[i, j] - FF[i][j] for j in range(a)] for i in range(a)]))
+      return tuple(out_carry), (sc.stack(panel),)
 
     return step
 
@@ -150,20 +177,25 @@ class StageKernel:
   def forward(self) -> sc.Function:
     """The forward substitution step: ``y_i = L_i^{-1} (b_i - u)``, ``u = C_{i-1} y_{i-1}`` padded to ``m``.
 
-    The blocks are ``L_i``, ``b_i``, then ``C_i`` with ``B``. It returns ``C_i y_i`` padded to
-    ``m``, zero without ``B``, and ``y_i``.
+    The blocks are the stage's panel and ``b_i``. It returns ``C_i y_i`` padded to ``m``, zero
+    without ``B``, and ``y_i``.
     """
     d, o, m, has_B = self.d, self.o, self.m, self.has_B
 
     @self._step(f"solve_forward_stage_{self.name}")
     def step(u: sc.Expr, blocks: tuple[sc.Expr, ...]) -> tuple[sc.Expr, sc.Expr]:
-      L, b_i = blocks[0], blocks[1]
-      # y_i = L_i^{-1} * (b_i - C_{i-1} * y_{i-1})
-      y = sc.linalg.solve_triangular(L, b_i - u[:d], lower=True)
+      panel, b_i = blocks
+      # y_i = L_i^{-1} * (b_i - C_{i-1} * y_{i-1}), row by row
+      y: list[sc.Expr] = []
+      for j in range(d):
+        s = b_i[j] - u[j]
+        for k in range(j):
+          s = s - panel[self.column(k) + j - k] * y[k]
+        y.append(s * panel[self.column(j)])
       if not has_B:
-        return zeros(m), y
-      C = blocks[2]
-      return sc.pad(C @ y, ((0, m - o),)), y
+        return zeros(m), sc.stack(y)
+      Cy = [_dot(None, [(panel[self.column(k) + d - k + r], y[k]) for k in range(d)]) for r in range(o)]
+      return sc.stack(Cy + [sc.const(0.0)] * (m - o)), sc.stack(y)
 
     return step
 
@@ -171,23 +203,96 @@ class StageKernel:
   def backward(self) -> sc.Function:
     """The backward substitution step: ``x_i = L_i^{-T} (z_i - C_i^T w[:o])``, ``w = x_{i+1}`` padded to ``m``.
 
-    The blocks are ``L_i``, ``z_i``, ``y_i`` less the arrow's ``F_i^T x_N``, then ``C_i`` with
-    ``B``. It returns ``x_i`` padded to ``m``, for the stage before, and ``x_i``.
+    The blocks are the stage's panel and ``z_i``, ``y_i`` less the arrow's ``F_i^T x_N``. It
+    returns ``x_i`` padded to ``m``, for the stage before, and ``x_i``.
     """
-    d, o, m, has_B = self.d, self.o, self.m, self.has_B
+    d, o, m = self.d, self.o, self.m
 
     @self._step(f"solve_backward_stage_{self.name}")
     def step(w: sc.Expr, blocks: tuple[sc.Expr, ...]) -> tuple[sc.Expr, sc.Expr]:
-      L, z = blocks[0], blocks[1]
-      if has_B:
-        C = blocks[2]
-        # x_i = y_i - C_i^T * x_{i+1}
-        z = z - C.T @ w[:o]
-      # x_i = L_i^{-T} * x_i
-      x = sc.linalg.solve_triangular(L, z, lower=True, trans=True)
-      return sc.pad(x, ((0, m - d),)), x
+      panel, z = blocks
+      # x_i = L_i^{-T} * (y_i - C_i^T * x_{i+1}), row by row from the last
+      x: list[sc.Expr] = [sc.const(0.0)] * d
+      for j in reversed(range(d)):
+        s = z[j]
+        for r in range(o):
+          s = s - panel[self.column(j) + d - j + r] * w[r]
+        for k in range(j + 1, d):
+          s = s - panel[self.column(j) + k - j] * x[k]
+        x[j] = s * panel[self.column(j)]
+      return sc.stack([*x, *[sc.const(0.0)] * (m - d)]), sc.stack(x)
 
     return step
+
+
+def _lower(i: int, j: int) -> int:
+  """Where entry ``(i, j)``, ``j <= i``, of a lower triangle stored row by row lies."""
+  return i * (i + 1) // 2 + j
+
+
+def _dot(start: sc.Expr | None, terms: list[tuple[sc.Expr, sc.Expr]]) -> sc.Expr:
+  """``start - sum(a * b)``, each term subtracted in turn, or ``sum(a * b)`` without ``start``."""
+  if start is None:
+    s = terms[0][0] * terms[0][1]
+    for a, b in terms[1:]:
+      s = s + a * b
+    return s
+  for a, b in terms:
+    start = start - a * b
+  return start
+
+
+def _panel_cholesky(A: list[list[sc.Expr]], rows: list[list[sc.Expr]]) -> tuple[list[sc.Expr], list[list[sc.Expr]], list[list[sc.Expr]], list[sc.Expr]]:
+  """The Cholesky factor ``L`` of the matrix whose lower triangle is ``A``, and ``X = R L^{-T}`` for the rows ``R``.
+
+  Left-looking, one column at a time: each entry is its value less a dot product with the columns
+  before, and one reciprocal square root per pivot scales its column. Returns the panel, column by
+  column the reciprocal of the pivot, the rest of ``L``'s column, then ``X``'s; ``L`` and ``X`` by
+  rows; and, per pivot, whether it is usable: greater than machine epsilon times its diagonal
+  entry, as `scaly.linalg.cholesky` tests.
+  """
+  d = len(A)
+  L: list[list[sc.Expr]] = [[] for _ in range(d)]
+  X: list[list[sc.Expr]] = [[] for _ in rows]
+  panel: list[sc.Expr] = []
+  usable: list[sc.Expr] = []
+  for j in range(d):
+    pivot = _dot(A[j][j], [(L[j][k], L[j][k]) for k in range(j)])
+    usable.append(pivot > _EPS * A[j][j].abs())
+    q = 1.0 / pivot.sqrt()
+    panel.append(q)
+    for i in range(j + 1, d):
+      L[i].append(_dot(A[i][j], [(L[i][k], L[j][k]) for k in range(j)]) * q)
+      panel.append(L[i][j])
+    for r, R in enumerate(rows):
+      X[r].append(_dot(R[j], [(X[r][k], L[j][k]) for k in range(j)]) * q)
+      panel.append(X[r][j])
+    L[j].append(q)
+  return panel, L, X, usable
+
+
+_EPS = float(np.finfo(np.float64).eps)
+
+
+def _products(X: list[list[sc.Expr]], Y: list[list[sc.Expr]], *, lower: bool = False) -> list[list[sc.Expr]]:
+  """``X Y^T`` entry by entry, only its lower triangle with ``lower``."""
+  return [[_dot(None, list(zip(x, Y[j], strict=True))) for j in range(i + 1 if lower else len(Y))] for i, x in enumerate(X)]
+
+
+def _symmetric(lower: list[list[sc.Expr]]) -> list[list[sc.Expr]]:
+  """The symmetric matrix whose lower triangle is ``lower``."""
+  n = len(lower)
+  return [[lower[i][j] if j <= i else lower[j][i] for j in range(n)] for i in range(n)]
+
+
+def _matrix(X: list[list[sc.Expr]]) -> sc.Expr:
+  return sc.stack([sc.stack(row) for row in X])
+
+
+def _all(ok: sc.Expr, flags: list[sc.Expr]) -> sc.Expr:
+  for f in flags:
+    ok = ok & f
+  return ok
 
 
 @dataclass(frozen=True)
