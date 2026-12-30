@@ -836,7 +836,9 @@ Clang vectorizes on its own also use libmvec. GCC has no such option.
 
 Vector math can produce different rounded results from scalar math. Likewise,
 `reciprocal=True` allows invariant division `x / y` to become multiplication
-by a precomputed `1 / y`, which changes rounding and can change overflow.
+by a precomputed `1 / y`, which changes rounding and can change overflow. A
+division that a loop may skip, such as one in the body of a `while_loop`, stays
+a division.
 Both are separate numerical choices. Neither enables general fast-math flags.
 See [arithmetic semantics](../how_it_works/lowering.md#arithmetic-semantics)
 for simplifications that apply independently of these options.
