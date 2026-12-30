@@ -27,8 +27,8 @@ def plans(monkeypatch):
   chosen = []
   plan = ad_sparse._plan
 
-  def record(blocks, result):
-    decided = plan(blocks, result)
+  def record(blocks, result, mode):
+    decided = plan(blocks, result, mode)
     chosen.append((len(decided.seeds), decided.directions - len(decided.seeds)))
     return decided
 
@@ -111,6 +111,50 @@ def test_a_dense_jacobian_with_few_rows_is_computed_in_reverse(plans, build, n, 
   assert plans == ([] if expected is None else [expected])
   actual, forward = _evaluate([x], [jac, forward_jacobian(y, x)], [np.linspace(-0.8, 0.9, n)])
   np.testing.assert_allclose(actual, forward, rtol=1e-12, atol=1e-13)
+
+
+@pytest.mark.parametrize(
+  ("build", "n", "forward", "reverse"),
+  [
+    (_network(5), 12, (0, 12), (5, 0)),
+    (lambda x: sc.concat([x.sin(), sc.const([1.0]), sc.sumsqr(x).reshape((1,))]), 16, (0, 16), (2, 0)),
+    (_mapped(3), 36, (0, 12), (3, 0)),
+    (lambda x: sc.concat([sc.vmap(_local, 10)(x.reshape((10, 2))).ravel(), (x * x).sum().reshape((1,))]), 20, (0, 20), (3, 0)),
+  ],
+  ids=["dense", "diagonal, constant and dense row", "stages", "stages and budget"],
+)
+def test_a_jacobian_can_be_forced_into_one_mode(plans, build, n, forward, reverse):
+  x = sc.sym("x", n)
+  y = build(x)
+  jacs = [sc.to_dense(sc.sparse_jacobian(y, x, mode="forward")), sc.to_dense(sc.sparse_jacobian(y, x, mode="reverse"))]
+  assert plans == [forward, reverse]
+  jacs.append(sc.jacobian(y, x, mode="reverse"))
+  assert plans[2:] == [reverse]
+  jacs.append(sc.jacobian(y, x, mode="forward"))
+  assert len(plans) == 3
+  *forced, reference = _evaluate([x], [*jacs, forward_jacobian(y, x)], [np.linspace(-0.8, 0.9, n)])
+  for jac in forced:
+    np.testing.assert_allclose(jac, reference, rtol=1e-12, atol=1e-13)
+
+
+@pytest.mark.parametrize("derivative", [sc.jacobian, sc.sparse_jacobian])
+def test_a_function_jacobian_takes_a_mode(plans, derivative):
+  @sc.function
+  def model(x: Annotated[sc.VectorXd, 3]):
+    return sc.concat([x.sin(), sc.sumsqr(x).reshape((1,))])
+
+  point = np.array([0.1, 0.2, 0.3])
+  expected = np.vstack([np.diag(np.cos(point)), 2 * point])
+  for mode in ("reverse", "forward"):
+    jac = derivative(model, mode=mode)(point)
+    np.testing.assert_allclose(jac if derivative is sc.jacobian else jac.toarray(), expected, rtol=1e-14)
+  assert plans[0] == (2, 0)
+  assert plans[1:] == ([] if derivative is sc.jacobian else [(0, 3)])
+  x = sc.sym("x", 3)
+  with pytest.raises(ValueError, match="mode must be one of"):
+    derivative(model, wrt="x", of="model", mode="backward")
+  with pytest.raises(ValueError, match="mode must be one of"):
+    derivative(x.sin(), x, mode="backward")
 
 
 def test_a_dense_jacobian_computes_each_reverse_row_once():
@@ -306,6 +350,8 @@ def test_integer_and_boolean_values_are_refused_whatever_the_mode(n):
   y = sc.sym("y", n)
   with pytest.raises(TypeError, match="have no tangent"):
     sc.jacobian(y[0] > 0.0, y)
+  with pytest.raises(TypeError, match="have no tangent"):
+    sc.jacobian(y[0] > 0.0, y, mode="reverse")
 
 
 def test_a_long_row_overflows_where_its_gradient_does():
@@ -314,6 +360,35 @@ def test_a_long_row_overflows_where_its_gradient_does():
   jac, grad = _evaluate([x], [sc.to_dense(sc.sparse_jacobian(total.reshape((1,)), x)), sc.gradient(total, x)], [np.ones(65)])
   np.testing.assert_array_equal(jac[0], grad)
   assert np.isinf(grad).all()
+  row = total.reshape((1,))
+  forced = [sc.jacobian(row, x, mode="forward"), sc.to_dense(sc.sparse_jacobian(row, x, mode="forward"))]
+  np.testing.assert_allclose(_evaluate([x], forced, [np.ones(65)]), np.full((2, 1, 65), 1e200), rtol=1e-14)
+
+
+def test_a_forced_reverse_jacobian_follows_the_gradient_where_the_modes_differ():
+  @sc.function
+  def total(x: Annotated[sc.VectorXd, 3]):
+    return sc.sumsqr(x)
+
+  @sc.function(bare=True)
+  def save(x):
+    return sc.sumsqr(x), x
+
+  @sc.function(bare=True)
+  def pull(x, dy):
+    return 5 * x * dy
+
+  x = sc.sym("x", 3)
+  custom = sc.custom_derivative(total, fwd=save, bwd=pull)
+  point = np.array([1.0, 2.0, 3.0])
+  for derivative in (sc.jacobian, sc.sparse_jacobian):
+    jacs = [sc.to_dense(derivative(custom(x).reshape((1,)), x, mode=mode)) for mode in ("forward", "reverse")]
+    np.testing.assert_allclose(np.concatenate(_evaluate([x], jacs, [point])), [2 * point, 5 * point])
+
+  final, _ = sc.scan(lambda c, u: (c + u).sin(), sc.const(0.0), (x,), length=3, max_trajectory=2)
+  for derivative in (sc.jacobian, sc.sparse_jacobian):
+    with pytest.raises(ValueError, match="max_trajectory"):
+      derivative(final.reshape((1,)), x, mode="reverse")
 
 
 @pytest.mark.parametrize("left", [False, True])

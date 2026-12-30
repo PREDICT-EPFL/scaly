@@ -90,12 +90,30 @@ For large problems with many known zeros, use `sc.sparse_jacobian` or
 SciPy sparse arrays. See [Sparse derivatives](sparsity.md) for their patterns and
 layouts. Sparse Hessians accept `triangle="full"`, `"lower"`, or `"upper"`.
 
+### Choosing the mode
+
+Scaly can compute a Jacobian row in forward mode or in reverse mode, and by default
+[estimates](../how_it_works/autodiff.md#reverse-sweeps-for-long-rows) which is cheaper.
+If you know better for a particular function, because you measured it or because one
+mode is more accurate there, pass `mode` to `sc.jacobian` or `sc.sparse_jacobian`:
+
+```python
+jac = sc.jacobian(measurements, mode="reverse")
+print(jac(x_value))  # [[4. 3.]
+                     #  [1. 2.]]
+```
+
+`mode="forward"` and `mode="reverse"` compute every row in that mode. The default,
+`mode="auto"`, can use both in one Jacobian. This is often fastest when only a few rows
+are long. A forced reverse mode differentiates as `sc.gradient` does. It uses the
+reverse rule of a [custom derivative](#custom-derivative-rules), and raises an error for a loop
+longer than its trajectory limit.
+
 !!! note "Very large or very small intermediate factors"
 
-    Scaly computes long rows of a Jacobian in reverse mode, as `sc.gradient` does,
-    when it [estimates](../how_it_works/autodiff.md#reverse-sweeps-for-long-rows) that this
-    is cheaper than forward mode. `sc.sparse_jacobian` always makes this choice, and
-    `sc.jacobian` makes it with fewer than a quarter as many outputs as inputs.
+    By default, Scaly computes long rows of a Jacobian in reverse mode, as `sc.gradient`
+    does, when it estimates that this is cheaper. `sc.sparse_jacobian` always makes this
+    choice, and `sc.jacobian` makes it with fewer than a quarter as many outputs as inputs.
 
     Reverse mode multiplies the partial derivatives from the output back to the
     input. A product of factors near `1e200` can overflow in that order and give
@@ -103,7 +121,8 @@ layouts. Sparse Hessians accept `triangle="full"`, `"lower"`, or `"upper"`.
     stays finite. For example, the derivative of `((x * 1e-200) * 1e200) * 1e200` is
     `1e200`, but reverse mode first forms `1e200 * 1e200`. In the same way, a product
     of factors near `1e-200` can underflow to zero, and a division by a value near
-    `1e-310` can overflow. Scale the problem to avoid such intermediate values.
+    `1e-310` can overflow. Scale the problem to avoid such intermediate values, or
+    pass `mode="forward"`.
 
 ## Products with a Jacobian
 

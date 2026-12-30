@@ -2191,6 +2191,13 @@ tests/ad/test_sparse_plan.py::test_a_dense_jacobian_with_few_rows_is_computed_in
 tests/ad/test_sparse_plan.py::test_a_dense_jacobian_with_few_rows_is_computed_in_reverse[<lambda>-5-expected4]
 tests/ad/test_sparse_plan.py::test_a_dense_jacobian_with_few_rows_is_computed_in_reverse[_rollout-8-None]
 tests/ad/test_sparse_plan.py::test_a_dense_jacobian_with_few_rows_is_computed_in_reverse[_rollout-9-expected0]
+tests/ad/test_sparse_plan.py::test_a_forced_reverse_jacobian_follows_the_gradient_where_the_modes_differ
+tests/ad/test_sparse_plan.py::test_a_function_jacobian_takes_a_mode[jacobian]
+tests/ad/test_sparse_plan.py::test_a_function_jacobian_takes_a_mode[sparse_jacobian]
+tests/ad/test_sparse_plan.py::test_a_jacobian_can_be_forced_into_one_mode[dense]
+tests/ad/test_sparse_plan.py::test_a_jacobian_can_be_forced_into_one_mode[diagonal, constant and dense row]
+tests/ad/test_sparse_plan.py::test_a_jacobian_can_be_forced_into_one_mode[stages and budget]
+tests/ad/test_sparse_plan.py::test_a_jacobian_can_be_forced_into_one_mode[stages]
 tests/ad/test_sparse_plan.py::test_a_long_row_overflows_where_its_gradient_does
 tests/ad/test_sparse_plan.py::test_a_masked_product_is_inactive_where_only_a_zero_connects_an_input
 tests/ad/test_sparse_plan.py::test_a_masked_product_keeps_its_width_in_a_second_derivative

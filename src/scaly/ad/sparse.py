@@ -58,6 +58,17 @@ def _validate_triangle(triangle: object) -> Triangle:
   return triangle
 
 
+Mode = Literal["auto", "forward", "reverse"]
+_MODES: tuple[Mode, ...] = ("auto", "forward", "reverse")
+
+
+def _validate_mode(mode: object) -> Mode:
+  """Validate and type-narrow the differentiation mode of a Jacobian."""
+  if not isinstance(mode, str) or mode not in _MODES:
+    raise ValueError(f"mode must be one of {_MODES}, got {mode!r}")
+  return mode
+
+
 @dataclass(frozen=True, slots=True)
 class _Compact:
   """Compact derivative values in the coordinate order of ``sparsity``, before they become a sparse leaf.
@@ -106,19 +117,21 @@ class _Compact:
     return pack(values, pattern, shape=pattern.shape)
 
 
-def jacobian(expr: Expr, wrt: Expr) -> Expr:
+def jacobian(expr: Expr, wrt: Expr, *, mode: Mode = "auto") -> Expr:
   """Dense Jacobian ``d expr / d wrt``, shape ``(expr.size, wrt.size)``.
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
   Column ``j`` is the derivative with respect to ``wrt[j]``. Forward mode computes the columns in one batched pass.
   With so few outputs that a reverse sweep for each would take fewer passes over the graph, the entries are those of
   ``sparse_jacobian``, which chooses a mode for each row. Like ``gradient``, they can then overflow on very large
-  intermediate factors.
+  intermediate factors. ``mode="forward"`` or ``mode="reverse"`` computes every row in that mode instead.
   """
   wrt = _wrt_input(wrt)
-  floating = expr.type.dtype.is_floating and wrt.type.dtype.is_floating
-  if floating and expr.type.storage_size < _passes(0, wrt.type.storage_size) and reverse_agrees((expr,)):
-    return simplify_cse_fixpoint(to_dense(sparse_jacobian(expr, wrt)))
+  mode = _validate_mode(mode)
+  if mode == "auto" and (expr.type.storage_size >= _passes(0, wrt.type.storage_size) or not reverse_agrees((expr,))):
+    mode = "forward"
+  if mode != "forward" and expr.type.dtype.is_floating and wrt.type.dtype.is_floating:
+    return simplify_cse_fixpoint(to_dense(sparse_jacobian(expr, wrt, mode=mode)))
   return forward_jacobian(expr, wrt)
 
 
@@ -142,7 +155,7 @@ def sparse_jacobian_colored(expr: Expr, wrt: Expr) -> Expr:
   return _colored(expr, wrt).leaf()
 
 
-def _colored(expr: Expr, wrt: Expr) -> _Compact:
+def _colored(expr: Expr, wrt: Expr, mode: Mode = "auto") -> _Compact:
   """Compact Jacobian over the whole pattern, each row in the mode ``_plan`` gives it."""
   wrt = _wrt_input(wrt)
   expr = cse(expr)
@@ -150,7 +163,7 @@ def _colored(expr: Expr, wrt: Expr) -> _Compact:
   rows, cols = np.asarray(sparsity.rows, dtype=np.int64), np.asarray(sparsity.cols, dtype=np.int64)
   row_slots, col_slots = _stored_slots(expr.type, rows), _stored_slots(wrt.type, cols)
   width = wrt.type.storage_size
-  plan = _plan((_pattern((expr.type.storage_size, width), row_slots, col_slots),), expr)
+  plan = _plan((_pattern((expr.type.storage_size, width), row_slots, col_slots),), expr, mode)
   (colors,) = plan.colors
   if not len(plan.seeds):
     return _sparse_jacobian_colored(expr, wrt, sparsity, colors)
@@ -211,13 +224,13 @@ def _color_count(colors: tuple[int, ...]) -> int:
   return max(colors, default=-1) + 1
 
 
-def _plan(blocks: Sequence[SparsityPattern], result: Expr) -> _Plan:
+def _plan(blocks: Sequence[SparsityPattern], result: Expr, mode: Mode) -> _Plan:
   """Choose the mode of each row of ``result``'s Jacobian, whose columns are split into ``blocks`` that forward mode seeds apart.
 
   The cost is the number of passes over the graph. Long rows are what forces many column colors, so the candidates
   are the longest rows in reverse and the rest forward. Counts that bound both colorings from below pick one
   candidate, and its actual colorings must need fewer passes than forward mode alone. ``reverse_agrees`` alone
-  decides whether reverse mode may be used at all.
+  decides whether reverse mode may be used at all. A ``mode`` other than ``"auto"`` skips both questions.
   """
   size = blocks[0].shape[0]
   coordinates = [(np.asarray(block.rows, dtype=np.int64), np.asarray(block.cols, dtype=np.int64)) for block in blocks]
@@ -238,6 +251,9 @@ def _plan(blocks: Sequence[SparsityPattern], result: Expr) -> _Plan:
     return _Plan(seeds, tuple(colors))
 
   lengths = np.stack([np.bincount(own, minlength=size) for own, _ in coordinates])
+  forward = np.zeros(size, dtype=bool)
+  if mode != "auto":
+    return split(lengths.sum(axis=0) > 0 if mode == "reverse" else forward)
   order = np.argsort(-lengths.sum(axis=0), kind="stable")
   rank = np.empty(size, dtype=np.int64)
   rank[order] = np.arange(size)
@@ -251,7 +267,6 @@ def _plan(blocks: Sequence[SparsityPattern], result: Expr) -> _Plan:
   np.maximum.at(shared, rank[rows[by_column]] + 1, np.arange(1, rows.size + 1) - np.repeat(starts, counts))
   bound = _passes(np.maximum.accumulate(shared), longest.sum(axis=0))
   best = int(np.argmin(bound))
-  forward = np.zeros(size, dtype=bool)
   if not best or not reverse_agrees((result,)):
     return split(forward)
   mixed = split(rank < best)
@@ -323,7 +338,7 @@ def _star_recovery_indices(sparsity: SparsityPattern, colors: tuple[int, ...]) -
   return np.asarray(flat, dtype=np.int64)
 
 
-def sparse_jacobian(expr: Expr, wrt: Expr) -> Expr:
+def sparse_jacobian(expr: Expr, wrt: Expr, *, mode: Mode = "auto") -> Expr:
   """Sparse Jacobian: a sparse tensor of shape ``(expr.size, wrt.size)`` storing only its structural nonzeros.
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
@@ -334,22 +349,24 @@ def sparse_jacobian(expr: Expr, wrt: Expr) -> Expr:
 
   Either way, long rows are computed in reverse mode when that takes fewer passes over the graph and
   gives the same derivative. Like ``gradient``, these rows can overflow on very large intermediate
-  factors where ``jvp`` stays finite.
+  factors where ``jvp`` stays finite. ``mode="forward"`` or ``mode="reverse"`` computes every row in
+  that mode instead.
   """
-  return _sparse_jacobian(expr, wrt).leaf()
+  return _sparse_jacobian(expr, wrt, mode=mode).leaf()
 
 
-def _sparse_jacobian(expr: Expr, wrt: Expr) -> _Compact:
+def _sparse_jacobian(expr: Expr, wrt: Expr, *, mode: Mode = "auto") -> _Compact:
   wrt = _wrt_input(wrt)
+  mode = _validate_mode(mode)
   if not wrt.type.dtype.is_floating:
     raise TypeError("integer and boolean values have no tangent")
-  structured = _sparse_jacobian_structured(expr, wrt)
+  structured = _sparse_jacobian_structured(expr, wrt, mode)
   if structured is not None:
     return structured
-  return _colored(expr, wrt)
+  return _colored(expr, wrt, mode)
 
 
-def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
+def _sparse_jacobian_structured(expr: Expr, wrt: Expr, mode: Mode) -> _Compact | None:
   """Try to compute the compact sparse Jacobian by splitting along axis 0 and routing every
   rank-1 mapped loop through ``_sparse_jacobian_vmap``.
 
@@ -368,9 +385,9 @@ def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
   coloring_width = 0
   for piece, row_offset in pieces:
     if is_map(piece):
-      sj = _sparse_jacobian_vmap(piece, wrt)
+      sj = _sparse_jacobian_vmap(piece, wrt, mode)
     else:
-      sj = _colored(piece, wrt)
+      sj = _colored(piece, wrt, mode)
     if sj.coloring_width is not None:
       coloring_width += sj.coloring_width
     nnz_piece = sj.sparsity.nnz
@@ -415,7 +432,7 @@ def _split_axis0_pieces(expr: Expr) -> list[tuple[Expr, int]] | None:
   return pieces
 
 
-def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr) -> _Compact:
+def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr, mode: Mode) -> _Compact:
   """Compute compact sparse Jacobian of a rank-1 mapped loop w.r.t. ``wrt`` using per-formal
   local coloring, with the const-seed JVPs and reverse sweeps wrapped in maps.
 
@@ -445,16 +462,16 @@ def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr) -> _Compact:
     if source.id == wrt.id:
       if actual.op == ExprOp.GATHER:
         if actual.args[1].value is None:
-          return _colored(vmap_expr, wrt)
+          return _colored(vmap_expr, wrt, mode)
         indices = _index_values(actual).reshape(-1)
         if np.any(indices < 0):
-          return _colored(vmap_expr, wrt)
+          return _colored(vmap_expr, wrt, mode)
         direct_formals[f_idx] = indices
       else:
         direct_formals[f_idx] = np.arange(actual.size)
     elif _depends_on(actual, wrt, dep_memo):
       # Indirect dependency would require a chain-rule through actual_outer; fall back.
-      return _colored(vmap_expr, wrt)
+      return _colored(vmap_expr, wrt, mode)
 
   rows_arr = np.asarray(global_sparsity.rows, dtype=np.int64)
   cols_arr = np.asarray(global_sparsity.cols, dtype=np.int64)
@@ -487,7 +504,7 @@ def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr) -> _Compact:
     if valid.size:
       mapped_pieces.append((mapped, iterations[valid] * width + position[valid], slots[valid]))
 
-  plan = _plan([_mask_sparsity(mask) for mask in masks.values()], vmap_expr)
+  plan = _plan([_mask_sparsity(mask) for mask in masks.values()], vmap_expr, mode)
   if len(plan.seeds):
     fn, arg_indices = _call_sweeps_function(callee, output_idx, tuple(masks), plan.seeds, pullback=vjp)
     specs = [map_window(vmap_expr, i) for i in arg_indices]

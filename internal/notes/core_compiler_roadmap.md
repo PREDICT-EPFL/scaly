@@ -1400,7 +1400,9 @@ Reverse mode computes the long rows of a Jacobian ([#96]). Two owners decide thi
 reads from the graph whether reverse mode gives the same derivative, with no list of supported
 operations. `_plan` then compares colored forward directions with reverse sweeps, and counts four
 directions as one sweep on every target, because differentiation may not read the target. The dense
-Jacobian uses the same plan when it has fewer rows than a quarter of its columns. Each sweep seeds its
+Jacobian uses the same plan when it has fewer rows than a quarter of its columns. `mode="forward"` or
+`mode="reverse"` on either Jacobian skips both questions, for a user who knows better. Hessians have no
+such argument, because reverse over reverse has no known use. Each sweep seeds its
 rows with a condition, and reverse mode carries conditions through reductions, movement, products,
 conditionals and loops for ordinary gradients too. *Replaced on 2026-12-30: row coloring stays
 deferred.*
