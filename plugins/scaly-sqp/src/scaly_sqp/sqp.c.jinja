@@ -54,6 +54,7 @@ static void {{ raw_symbol }}({{ signature }}) {
 {{ int_table('const int', 'P_diag', p_diag) }}
   static double P_x[{{ nnz_p }}];
 {# The upper triangle of P in the factorization's fill-reducing order, and its symbolic LDL^T. #}
+{{ int_table('const int', 'ldl_perm', ldl_perm) }}
 {{ int_table('const int', 'ldl_a_p', ldl_a_ptr) }}
 {{ int_table('const int', 'ldl_a_i', ldl_a_rows) }}
 {{ int_table('const int', 'ldl_a_src', ldl_a_src) }}
@@ -64,8 +65,8 @@ static void {{ raw_symbol }}({{ signature }}) {
 {{ int_table('const int', 'normal_a', normal_a) }}
 {{ int_table('const int', 'normal_b', normal_b) }}
 {% endif %}
-  static int ldl_i[{{ [nnz_l, 1]|max }}], ldl_nz[{{ n }}], ldl_flag[{{ n }}], ldl_pattern[{{ n }}];
-  static double ldl_x[{{ [nnz_l, 1]|max }}], ldl_y[{{ n }}], ldl_d[{{ n }}], row_sum[{{ n }}], row_weight[{{ n }}];
+  static int ldl_i[{{ [nnz_l, 1]|max }}], ldl_nz[{{ n }}], ldl_flag[{{ n }}], ldl_pattern[{{ n }}], held[{{ n }}];
+  static double ldl_x[{{ [nnz_l, 1]|max }}], ldl_y[{{ n }}], ldl_d[{{ n }}], row_sum[{{ n }}];
 {% if qp_mode == 'sparse' %}
   static piqp_csc P_csc = { {{ n }}, {{ n }}, {{ nnz_p }}, P_p, P_i, P_x };
 {% else %}
@@ -163,23 +164,20 @@ static void {{ raw_symbol }}({{ signature }}) {
     int hess_ok = 1;
     for (int i = 0; i < {{ nnz_h }}; ++i) hess_ok = hess_ok && isfinite(hess_buf[i]);
     if (!hess_ok) { status = SCALY_SOLVE_NUMERICS; break; }
-{# Assemble P = H + normal_shift * A.T @ A + min_reg * I and factorize it only to
-learn whether it is positive definite. That answer and every change made to P
-depend on the matrix alone, so the factorization is free to use the order with
-the least fill. While P is indefinite:
+{# Assemble P = H + normal_shift * A.T @ A + min_reg * I and test it for positive
+definiteness by factorizing it in a low-fill order. While it is indefinite:
  1. With equalities, damp curvature normal to the linearized constraint
     manifold: A.T @ A is constant over that manifold, so it convexifies the QP
     without shrinking the feasible SQP direction, which a diagonal shift does.
  2. If negative reduced curvature survives that, drop the constraint
     multipliers and use the objective Hessian.
- 3. Raise negative diagonal entries to their magnitude (fraction 0), then move
-    every entry a growing fraction of the way to its row's sum of magnitudes.
-    At 1 the matrix is diagonally dominant, so that needs no factorization.
-    A variable held at a bound does not move in the QP, so its entry can grow
-    for free. The weights charge its couplings to it, which keeps the steps of
-    the free variables long. They stay moderate because PIQP places it only to
-    within qp_tol, an error that its entry multiplies in the stationarity. #}
-    double shift, fraction = -1.0;
+ 3. Raise the diagonal and accept the result: first the entries of variables
+    pushed against a bound, then every pivot below min_reg to its magnitude.
+    Without the first part, such variables without curvature of their own leave
+    tiny pivots, which make the shift of the variables coupled to them huge.
+    PIQP places a variable at its bound only to within qp_tol, and its entry
+    multiplies that error in the stationarity, so the factor 100 is moderate. #}
+    double shift; int repair = 0;
 {% if nh %}
     double normal_shift = 0.0; int damping = 1;
 {% endif %}
@@ -189,16 +187,13 @@ the least fill. While P is indefinite:
 {% if nh %}
       if (normal_shift > 0.0) for (int k = 0; k < {{ n_normal }}; ++k) P_x[normal_slot[k]] += normal_shift * jac_buf[normal_a[k]] * jac_buf[normal_b[k]];
 {% endif %}
-      if (fraction >= 0.0) {
-        for (int i = 0; i < {{ n }}; ++i) row_sum[i] = 0.0;
-        if (fraction > 0.0) {
-          for (int i = 0; i < {{ n }}; ++i) { double pull = dual_buf[i] - lam_box[i]; row_weight[i] = (pull > 0.0 && x[i] - xlb[i] <= fmax(sqp_tol, qp_tol)) || (pull < 0.0 && xub[i] - x[i] <= fmax(sqp_tol, qp_tol)) ? 1e-2 : 1.0; }
-          for (int j = 0; j < {{ n }}; ++j) for (int p = (int)P_p[j]; p < P_p[j + 1]; ++p) { int i = (int)P_i[p]; if (i != j) { row_sum[i] += fabs(P_x[p]) * row_weight[j] / row_weight[i]; row_sum[j] += fabs(P_x[p]) * row_weight[i] / row_weight[j]; } }
-        }
-        for (int i = 0; i < {{ n }}; ++i) { double entry = P_x[P_diag[i]], raised = fmax(fabs(entry), entry + fraction * (row_sum[i] - entry)); P_x[P_diag[i]] = raised; shift = fmax(shift, raised - entry); }
+      if (repair) {
+        const double at_bound = fmax(sqp_tol, qp_tol);
+        for (int i = 0; i < {{ n }}; ++i) { double pull = dual_buf[i] - lam_box[i]; row_sum[i] = 0.0; held[i] = (pull > 0.0 && x[i] - xlb[i] <= at_bound) || (pull < 0.0 && xub[i] - x[i] <= at_bound); }
+        for (int j = 0; j < {{ n }}; ++j) for (int p = (int)P_p[j]; p < P_p[j + 1]; ++p) { int i = (int)P_i[p]; if (i != j) { row_sum[i] += (held[j] ? 1.0 : 100.0) * fabs(P_x[p]); row_sum[j] += (held[i] ? 1.0 : 100.0) * fabs(P_x[p]); } }
+        for (int i = 0; i < {{ n }}; ++i) if (held[i]) { double entry = P_x[P_diag[i]]; P_x[P_diag[i]] = fmax(fabs(entry), row_sum[i]); shift = fmax(shift, P_x[P_diag[i]] - entry); }
       }
       for (int i = 0; i < {{ n }}; ++i) P_x[P_diag[i]] += min_reg;
-      if (fraction == 1.0) break;
       int definite = 1;
       for (int i = 0; i < {{ n }}; ++i) { ldl_flag[i] = -1; ldl_y[i] = 0.0; }
       for (int k = 0; k < {{ n }} && definite; ++k) {
@@ -218,7 +213,11 @@ the least fill. While P is indefinite:
           double lki = yi / ldl_d[i]; ldl_d[k] -= lki * yi;
           ldl_i[ldl_p[i] + ldl_nz[i]] = k; ldl_x[ldl_p[i] + ldl_nz[i]] = lki; ldl_nz[i]++;
         }
-        definite = ldl_d[k] > -noise; ldl_d[k] = fmax(ldl_d[k], noise);
+{# Raise a small pivot to its magnitude, never clamp it to min_reg: dividing
+   by a near-zero pivot drives subsequent pivots negative and the shift
+   runs away (9.4e19 -> 2.0e46 -> 4.8e89 on canonical race). #}
+        if (repair) { double raised = fmax(fabs(ldl_d[k]), min_reg); P_x[P_diag[ldl_perm[k]]] += raised - ldl_d[k]; shift = fmax(shift, raised - ldl_d[k]); ldl_d[k] = raised; }
+        else { definite = ldl_d[k] > -noise; ldl_d[k] = fmax(ldl_d[k], noise); }
       }
       if (definite) break;
 {% if nh %}
@@ -235,10 +234,15 @@ the least fill. While P is indefinite:
         }
       }
 {% endif %}
-      fraction = fraction < 0.0 ? 0.0 : (fraction == 0.0 ? 0.015625 : 4.0 * fraction);
+      repair = 1;
     }
     if (!hess_ok) { status = SCALY_SOLVE_NUMERICS; break; }
     for (int i = 0; i < {{ n }}; ++i) cq[i] = grad_buf[i];
+{% if nh %}
+{# Damp around the linearized constraints, not around the current point, so that
+   damping changes neither the step nor the constraint multipliers. #}
+    if (normal_shift > 0.0) for (int k = 0; k < {{ a_rows|length }}; ++k) cq[jac_cols[A_src[k]]] += normal_shift * jac_buf[A_src[k]] * g[A_i[k]];
+{% endif %}
 {% if qp_mode == 'dense' %}
     for (size_t i = 0; i < {{ n * n }}ULL; ++i) Pcol[i] = 0.0;
     for (int k = 0; k < {{ nnz_p }}; ++k) { Pcol[P_i[k] + (size_t)P_j[k] * {{ n }}] = P_x[k]; Pcol[P_j[k] + (size_t)P_i[k] * {{ n }}] = P_x[k]; }

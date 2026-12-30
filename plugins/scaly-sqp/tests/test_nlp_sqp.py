@@ -305,22 +305,6 @@ def random_qp(x: Annotated[sc.VectorXd, 8], data: RandomQP) -> sc.ProblemSpec[sc
 
 
 @pytest.mark.solver("sqp")
-def test_sqp_takes_the_same_steps_in_every_variable_order() -> None:
-  solver = sc.solver(random_qp, "sqp")
-  for seed in range(20):
-    rng = np.random.default_rng(seed)
-    root, g, start = rng.normal(size=(8, 8)), rng.normal(size=8), rng.uniform(-0.5, 0.5, 8)
-    H = root @ root.T - 0.5 * np.eye(8)
-    x, *_ = solver((H, g), x0=start)
-    stats = solver.stats()
-    assert stats.status == sc.ScalySolveStatus.OK, seed
-    order = rng.permutation(8)
-    permuted, *_ = solver((H[np.ix_(order, order)], g[order]), x0=start[order])
-    assert solver.stats().iter == stats.iter, seed
-    np.testing.assert_allclose(permuted, x[order], atol=1e-6, err_msg=str(seed))
-
-
-@pytest.mark.solver("sqp")
 def test_sqp_leaves_a_stiff_semidefinite_hessian_alone(capfd: pytest.CaptureFixture[str]) -> None:
   """The Hessian 1e10 * a a^T has seven zero pivots, which round-off turns negative."""
   solver = sc.solver(random_qp, "sqp", options={"trace": True, "max_iter": 1})
@@ -332,16 +316,21 @@ def test_sqp_leaves_a_stiff_semidefinite_hessian_alone(capfd: pytest.CaptureFixt
 
 
 @pytest.mark.solver("sqp")
-def test_sqp_damps_curvature_normal_to_the_equalities_first(capfd: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("qp", ["sparse", "dense"])
+def test_sqp_damps_the_equalities_without_changing_the_step(qp: str, capfd: pytest.CaptureFixture[str]) -> None:
+  """The curvature x[0] * x[1] is negative only across x[0] - x[1] = 1. The problem is a QP, so the
+  first step reaches its solution and its multiplier from an infeasible point, however large the damping."""
+
   @sc.problem("sqp_normal_curvature")
   def problem(x: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
-    return sc.ProblemSpec(minimize=x[0] * x[1], eq=(x[0] - x[1],), lb=sc.const(-2.0), ub=sc.const(2.0))
+    return sc.ProblemSpec(minimize=x[0] * x[1], eq=(x[0] - x[1] - 1.0,), lb=sc.const(-2.0), ub=sc.const(2.0))
 
-  solver = sc.solver(problem, "sqp", options={"trace": True})
-  solver((), x0=np.array([1.0, 0.5]))
-  assert solver.stats().status == sc.ScalySolveStatus.OK
-  shifts = [float(value) for value in re.findall(r" shift=(\S+)", capfd.readouterr().err)]
-  assert shifts and not any(shifts)
+  solver = sc.solver(problem, "sqp", options={"trace": True, "qp": qp})
+  x, _, lam, *_ = solver((), x0=np.array([1.0, 0.5]))
+  assert solver.stats().status == sc.ScalySolveStatus.OK and solver.stats().iter == 1
+  np.testing.assert_allclose(x, [0.5, -0.5], atol=1e-6)
+  np.testing.assert_allclose(lam, 0.5, atol=1e-4)
+  assert re.findall(r" shift=(\S+)", capfd.readouterr().err) == ["0.000e+00"]
 
 
 @pytest.mark.solver("sqp")
@@ -374,28 +363,45 @@ def test_sqp_sees_negative_curvature_behind_a_steep_equality(order: tuple[int, .
 
 
 @pytest.mark.solver("sqp")
-def test_sqp_raises_only_the_negative_curvature_when_that_is_enough(capfd: pytest.CaptureFixture[str]) -> None:
-  """x[0] has the curvature -1, which becomes 1. The definite block [[1e6, 900], [900, 1]] is far from
-  diagonally dominant, so moving it even 1/64 of the way would raise its last entry by 14."""
-  x = sc.sym("x", 3)
+def test_sqp_raises_a_negative_pivot_to_its_magnitude(capfd: pytest.CaptureFixture[str]) -> None:
+  """H = [[1, 2], [2, 1]] factors with the pivots 1 and 1 - 4 = -3. Raising -3 to its magnitude
+  shifts the diagonal by 6; clamping it to the regularization would shift by about 3."""
+  x = sc.sym("x", 2)
   solver = build_nlp(
     x=x,
-    f=-0.5 * x[0] ** 2 + 5e5 * x[1] ** 2 + 900.0 * x[1] * x[2] + 0.5 * x[2] ** 2,
-    x_lb=np.full(3, -1.0),
-    x_ub=np.full(3, 1.0),
+    f=0.5 * x[0] ** 2 + 0.5 * x[1] ** 2 + 2.0 * x[0] * x[1],
+    x_lb=np.full(2, -1.0),
+    x_ub=np.full(2, 1.0),
     solver="sqp",
-    name="sqp_negative_curvature_shift",
-    options={"tol": 1e-8, "trace": True},
+    name="sqp_negative_pivot_shift",
+    options={"tol": 1e-8, "max_iter": 40, "trace": True},
   )
-  solve_nlp(solver, np.array([0.3, -0.2, 0.1]), np.zeros(0), np.zeros(0), np.zeros(3))
+  solve_nlp(solver, np.array([0.3, -0.2]), np.zeros(0), np.zeros(0), np.zeros(2))
   shifts = [float(value) for value in re.findall(r" shift=(\S+)", capfd.readouterr().err)]
-  assert shifts and shifts == pytest.approx([2.0] * len(shifts), rel=1e-3)
+  assert shifts and shifts[0] == pytest.approx(6.0, rel=1e-3)
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_leaves_a_block_beside_an_indefinite_one_alone() -> None:
+  """The definite block of x[0] and x[1] is not diagonally dominant. Raising it along with the
+  indefinite block of x[2] and x[3] shortens its steps until the solver runs out of iterations."""
+
+  @sc.problem("sqp_separate_blocks")
+  def problem(x: sc.Vector4d) -> sc.ProblemSpec[sc.Expr]:
+    definite = 50 * x[0] ** 2 + 9 * x[0] * x[1] + 0.5 * x[1] ** 2
+    indefinite = 0.5 * (x[2] ** 2 + x[3] ** 2) + 2 * x[2] * x[3] + x[2] + x[3]
+    return sc.ProblemSpec(minimize=definite + indefinite, lb=sc.const([-10.0, -10.0, 0.0, 0.0]), ub=sc.const([10.0, 10.0, 1.0, 1.0]))
+
+  solver = sc.solver(problem, "sqp")
+  x, *_ = solver((), x0=np.array([0.0, 1.0, 0.0, 0.0]))
+  assert solver.stats().status == sc.ScalySolveStatus.OK and solver.stats().iter <= 5
+  np.testing.assert_allclose(x, 0.0, atol=1e-4)
 
 
 @pytest.mark.solver("sqp")
 def test_sqp_solves_an_indefinite_coupled_hessian() -> None:
   # H = [[1, 2], [2, 1]] has eigenvalues -1 and 3, so PIQP cannot take it
-  # unregularized; the correction makes it diagonally dominant
+  # unregularized; the modified factorization shifts it positive definite
   x = sc.sym("x", 2)
   solver = build_nlp(
     x=x,

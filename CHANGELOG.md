@@ -36,8 +36,9 @@ that only one side of an `sc.where` reads is skipped when one condition decides 
 array. AVX-512 is now off with GCC before 13.4 and from 14.0 to 14.2, which compile
 some of its shuffles wrongly.
 
-Scaly SQP corrects an indefinite Hessian the same way whatever the order of the variables.
-Problems that stalled when a shared variable was declared after the ones it multiplies now converge.
+Scaly SQP converges on problems that stalled when a variable was declared after the ones it
+multiplies, and factorizes its Hessian in a low-fill order. Correcting an indefinite Hessian no
+longer shifts the multipliers of equality constraints, which saves iterations.
 
 Type hints are checked with ty 1.5. The operands of `Expr` operators and `sc.*` functions are
 typed `ExprLike`, an `Expr` or a NumPy or Python value, and indices are typed `Index`.

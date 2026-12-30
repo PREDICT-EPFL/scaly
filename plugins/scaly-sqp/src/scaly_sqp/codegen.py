@@ -143,6 +143,7 @@ def render_wrapper(fun: ConcreteFunction, ctx: SolverWrapperCtx) -> list[str]:
     g_ptr=g_ptr,
     g_rows=g_rows,
     g_src=g_src,
+    ldl_perm=list(analysis.perm),
     ldl_a_ptr=ldl_a_ptr,
     ldl_a_rows=ldl_a_rows,
     ldl_a_src=ldl_a_src,

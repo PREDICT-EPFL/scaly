@@ -234,9 +234,10 @@ same filter line search and \(\ell_1\) merit function with an optional
 watchdog, and a stopping test on the same three measures. It differs in two
 ways. laOPT has an elastic mode that relaxes the linearized constraints so
 that every subproblem is feasible. Scaly SQP has none and continues from
-whatever point PIQP returns. laOPT also uses a Gauss-Newton Hessian by
-default, with an optional diagonal shift from Gershgorin's theorem, while
-Scaly SQP uses the exact Lagrangian Hessian and repairs it as described next.
+whatever point PIQP returns. By default laOPT also passes PIQP the Hessian of
+the objective alone, without checking that it is positive semidefinite, with an
+optional uniform diagonal shift from Gershgorin's theorem. Scaly SQP uses the
+exact Lagrangian Hessian and repairs it as described next.
 
 ### Hessian regularization
 
@@ -257,32 +258,36 @@ are equalities, the pattern of \(A^\top A\), where \(A=\nabla h(x_k)\).
    linearized constraints unchanged and makes \(B\) positive definite once
    \(\nu\) is large enough, as long as the curvature along the constraints is
    positive, the same argument as for the augmented Lagrangian[^nw]. A diagonal
-   shift would instead distort the step within the constraints.
+   shift would instead distort the step within the constraints. The gradient
+   gets the matching term \(\nu A^\top h(x_k)\), so that the subproblem has the
+   same solution and the same multipliers for every \(\nu\).
 4. If no attempt succeeds, the exact Hessian has negative curvature along the
    constraints too. The wrapper evaluates the Hessian again with \(\lambda=0\),
    which is the objective Hessian, sets \(\nu=0\) and repeats step 2.
-5. If \(B\) is still indefinite, raise its diagonal. First replace each negative
-   entry by its magnitude, which is enough when the negative curvature belongs
-   to single variables. Otherwise move each entry \(B_{ii}\) that is below
-   \(r_i=\sum_{j\ne i}|B_{ij}|\,w_j/w_i\) a fraction \(\tfrac1{64}\),
-   \(\tfrac1{16}\), \(\tfrac14\) and finally \(1\) of the way to \(r_i\), until
-   \(B\) is positive definite. The last fraction always is, by Gershgorin's
-   theorem.
-
-The weight \(w_i\) is \(1\), or \(0.01\) for a variable that sits at a bound and
-is pushed against it. Such a variable does not move in the subproblem, so
-raising its own entry costs nothing, and the weights charge its couplings to
-that entry instead of shortening the steps of the free variables.
+5. If \(B\) is still indefinite, raise its diagonal. First raise the entry
+   \(B_{ii}\) of each variable that is at a bound and pushed against it to at
+   least \(\sum_{j\ne i}c_j|B_{ij}|\), where \(c_j\) is \(1\) if variable \(j\) is
+   also held at a bound and \(100\) otherwise. Then factorize once more, and
+   whenever a pivot \(d_k\) falls below \(\delta\), raise it to
+   \(\max(|d_k|,\delta)\) and add the same amount to its diagonal entry, in the
+   spirit of modified Cholesky methods[^nw].
 
 Without equalities, step 5 follows step 2 directly. With `hessian="objective"`,
 \(\lambda=0\) from the start.
 
-The factorization only answers whether \(B\) is positive definite, and every
-correction is computed from the entries of \(B\). Neither depends on the order in
-which the variables are declared, so the factorization eliminates them in an
-approximate minimum degree order, which keeps \(L\) sparse. A modified Cholesky
-method[^nw], which raises small pivots during the factorization, needs fewer
-factorizations but computes a correction that depends on the elimination order.
+Raising a small pivot to its magnitude, rather than clamping it to \(\delta\),
+matters in practice: dividing by near-zero pivots drives later pivots negative
+and the shift grows without bound. Variables held at a bound need the first part
+of step 5 for a similar reason. If they have no curvature of their own, their
+pivots are as small as \(\delta\), and each adds a multiple of \(1/\delta\) to
+the shift of the variables coupled to them, whose steps then become tiny. The
+subproblem is expected to leave such a variable at its bound, where a larger
+diagonal entry does not change the step.
+
+The factorization eliminates the variables in an approximate minimum degree
+order, which keeps \(L\) sparse whatever order they are declared in. The pivots
+raised in step 5 depend on that order, so the iterates of a problem with an
+indefinite Hessian can still change when its variables are reordered.
 
 The `trace` option prints the largest diagonal addition as `shift`. For
 
@@ -290,7 +295,7 @@ The `trace` option prints the largest diagonal addition as `shift`. For
 \min_x\ \tfrac14x_0^4-\tfrac12x_0^2+(x_1-p)^2
 \]
 
-started at \(x=(0.1, 0)\), the curvature \(3x_0^2-1\) is \(-0.97\). Its entry is
+started at \(x=(0.1, 0)\), the curvature \(3x_0^2-1\) is \(-0.97\). The pivot is
 raised to \(0.97\), a shift of \(1.94\). The shift disappears once \(x_0\) is
 past \(1/\sqrt3\), after which the iteration converges quickly. The trace,
 filtered to the lines that report each QP step:
@@ -300,7 +305,7 @@ filtered to the lines that report each QP step:
 [scaly-sqp saddle_sqp] iter=2 qp_status=1 qp_iter=0 primal=0.000e+00 step_inf=2.209e-01 shift=1.755e+00
 [scaly-sqp saddle_sqp] iter=3 qp_status=1 qp_iter=0 primal=0.000e+00 step_inf=7.494e-01 shift=9.268e-01
 [scaly-sqp saddle_sqp] iter=4 qp_status=1 qp_iter=0 primal=0.000e+00 step_inf=1.405e-01 shift=0.000e+00
-[scaly-sqp saddle_sqp] iter=5 qp_status=1 qp_iter=0 primal=0.000e+00 step_inf=3.039e-02 shift=0.000e+00
+[scaly-sqp saddle_sqp] iter=5 qp_status=1 qp_iter=0 primal=0.000e+00 step_inf=3.040e-02 shift=0.000e+00
 [scaly-sqp saddle_sqp] iter=6 qp_status=1 qp_iter=0 primal=0.000e+00 step_inf=1.410e-03 shift=0.000e+00
 ```
 

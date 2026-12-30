@@ -79,7 +79,8 @@ plugins/scaly-sqp/tests/test_nlp_sqp.py::test_same_sqp_wrapper_accepts_casadi_co
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_bakes_csc_patterns_from_the_descriptor_sparsity
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_bound_complementarity_uses_the_slack_selected_by_multiplier_sign
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_continues_with_best_iterate_after_qp_max_iter
-plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_damps_curvature_normal_to_the_equalities_first
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_damps_the_equalities_without_changing_the_step[dense]
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_damps_the_equalities_without_changing_the_step[sparse]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_diagnostics_stats_fields
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_does_not_accept_unconverged_unconstrained_iterate
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_enforces_coupled_constraints_and_reports_box_multiplier
@@ -94,11 +95,12 @@ plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_hessian_modes_solve_constraine
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_hessian_modes_solve_constrained_quadratic[objective]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_inequality_complementarity_uses_signed_two_sided_multiplier
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_kkt_terminates_at_initial_bound_optima_with_signed_multipliers
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_leaves_a_block_beside_an_indefinite_one_alone
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_leaves_a_stiff_semidefinite_hessian_alone
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_maps_lower_and_full_hessian_patterns_to_first_canonical_sources[full-symmetric-scrambled]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_maps_lower_and_full_hessian_patterns_to_first_canonical_sources[lower-scrambled]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_max_iter_status
-plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_raises_only_the_negative_curvature_when_that_is_enough
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_raises_a_negative_pivot_to_its_magnitude
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_invalid_options[options0-line_search_beta]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_invalid_options[options1-regularization]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_invalid_options[options2-max_iter]
@@ -128,7 +130,6 @@ plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_sparse_and_dense_qp_interfaces
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_sparse_assembly_reaches_the_same_solution_as_ipopt
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_stats_split_is_additive
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_steps_through_a_qp_with_weak_curvature
-plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_takes_the_same_steps_in_every_variable_order
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_trace_is_off_by_default
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_trace_prefix_sanitizes_hostile_names
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_trace_prints_per_iteration_lines_to_stderr
