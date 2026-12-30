@@ -126,7 +126,7 @@ def test_a_dense_jacobian_of_a_linear_row_is_a_constant():
   weights = np.random.default_rng(0).normal(size=(6, 8))
   jac = sc.jacobian(sc.const(np.arange(6.0)) @ (sc.const(weights) @ z), z)
   assert jac.op == ExprOp.CONST
-  np.testing.assert_allclose(jac.value, [np.arange(6.0) @ weights], rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(jac.value), (np.arange(6.0) @ weights)[None], rtol=1e-14)
 
 
 def test_a_dense_jacobian_of_an_independent_output_keeps_the_output_dtype():

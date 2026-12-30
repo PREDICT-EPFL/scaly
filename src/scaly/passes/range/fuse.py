@@ -225,7 +225,9 @@ class _Loop:
             raise _Outside
           memo[n] = index(rows.local, simplify(self.inside(combine(terms, constant - rows.base))))
       elif n.args and any(memo.get(a, a) is not a for a in n.args):
-        memo[n] = RangeNode(n.op, tuple(memo.get(a, a) for a in n.args), n.attrs, dtype=n.dtype)
+        args = tuple(memo.get(a, a) for a in n.args)
+        # Simplifying one read of a range must not change its bound, or the reduction would bind another range.
+        memo[n] = RangeNode(n.op, tuple(map(simplify, args)) if n.op == RangeOp.RANGE else args, n.attrs, dtype=n.dtype)
     return memo.get(value, value)
 
   def finish(self) -> dict[int, RangeNode]:

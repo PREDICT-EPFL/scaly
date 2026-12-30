@@ -3588,6 +3588,8 @@ tests/function/test_loop_forward.py::test_while_primal_steps[6--1.0]
 tests/function/test_loop_forward.py::test_while_primal_steps[6-100.0]
 tests/function/test_loop_forward.py::test_while_primal_steps[6-2.5]
 tests/function/test_loop_forward.py::test_zero_valued_active_tangent_keeps_its_activity
+tests/function/test_loop_reverse.py::test_a_repeated_gather_of_a_chosen_trajectory_has_a_gradient[3]
+tests/function/test_loop_reverse.py::test_a_repeated_gather_of_a_chosen_trajectory_has_a_gradient[4]
 tests/function/test_loop_reverse.py::test_a_select_among_the_coefficients_gives_the_reverse_loop_no_condition
 tests/function/test_loop_reverse.py::test_adjoint_cache_distinguishes_broadcast_partitions
 tests/function/test_loop_reverse.py::test_adjoint_cache_distinguishes_step_number_formal[False]

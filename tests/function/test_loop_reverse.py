@@ -686,3 +686,25 @@ def test_selected_carries_reverse_matches_unrolled_at_singular_partials(hint, sp
   program = render_c_module(fn).program
   carried = any(node.op == ProgramOp.RANGE and node.attrs.get("carried") for node in walk_program(program))
   assert carried == (hint == "block")
+
+
+@pytest.mark.parametrize("rows", [3, 4])
+def test_a_repeated_gather_of_a_chosen_trajectory_has_a_gradient(rows):
+  """Its adjoint sums the repeated entries over a range that depends on the step of the first loop, into which the sum moves."""
+
+  @sc.function
+  def hold(c: sc.Vector2d):
+    return sc.tup(2.0 * c, c.sin())
+
+  @sc.function
+  def follow(c: sc.Vector2d, u: sc.Vector2d):
+    return 0.5 * c + u
+
+  y, z, choose = sc.sym("y", 2), sc.sym("z", 2), sc.sym("choose", (), dtype="bool")
+  _, (trajectory,) = sc.scan(hold, y, (), length=4)
+  picked = sc.where(choose, trajectory, trajectory).gather(np.array([1, 1]), axis=1)
+  final, _ = sc.scan(follow, z, (picked[:rows],), length=rows)
+  fn = ConcreteFunction._from_exprs("repeated", [y, z, choose], [sc.gradient(final.sum(), y)], ["y", "z", "choose"], ["grad"])
+  steps = 2.0 ** np.arange(rows)
+  expected = (2.0 * 0.5 ** np.arange(rows)[::-1] * steps * np.cos(0.3 * steps)).sum()
+  np.testing.assert_allclose(fn(np.array([0.1, 0.3]), np.zeros(2), True), [0.0, expected], rtol=1e-13)

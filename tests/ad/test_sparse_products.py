@@ -543,7 +543,7 @@ def test_products_of_constants_with_conditions_fold_only_where_that_is_exact() -
 
 def test_a_rectifier_network_keeps_plain_products_and_a_fused_hessian() -> None:
   def counts(expr: Expr, inputs: list[Expr]):
-    fn = ConcreteFunction._from_exprs("rectifier", inputs, [expr], [x.name for x in inputs], ["out"])
+    fn = ConcreteFunction._from_exprs("rectifier", inputs, [expr], [str(x.name) for x in inputs], ["out"])
     return executed(render_c_module(fn, vector_width=1).program)
 
   w, x = sc.sym("w", (6, 6)), sc.sym("x", (6, 4))
