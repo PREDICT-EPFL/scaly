@@ -1,6 +1,6 @@
 """Whole-derivative constructions assembled from the two modes.
 
-``jacobian`` batches forward mode over the identity, ``gradient`` is one reverse sweep, and
+``forward_jacobian`` batches forward mode over the identity, ``gradient`` is one reverse sweep, and
 ``hessian`` composes the two.
 """
 
@@ -18,8 +18,8 @@ from .reverse import _ones_like, vjp
 from .sparsity import _wrt_input
 
 
-def jacobian(expr: Expr, wrt: Expr) -> Expr:
-  """Dense Jacobian ``d expr / d wrt``, shape ``(expr.size, wrt.size)``.
+def forward_jacobian(expr: Expr, wrt: Expr) -> Expr:
+  """Dense Jacobian ``d expr / d wrt`` in forward mode, shape ``(expr.size, wrt.size)``.
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
   Column ``j`` is the derivative with respect to ``wrt[j]``. Computed by pushing the whole
@@ -54,7 +54,7 @@ def hessian(expr: Expr, wrt: Expr) -> Expr:
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
   """
-  return jacobian(to_dense(gradient(expr, wrt)).reshape((wrt.size,)), wrt)
+  return forward_jacobian(to_dense(gradient(expr, wrt)).reshape((wrt.size,)), wrt)
 
 
 def finite_difference(fun: Any, x: np.ndarray, eps: float = 1e-6) -> np.ndarray:

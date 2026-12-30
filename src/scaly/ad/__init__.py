@@ -1,9 +1,9 @@
 """Derivative construction: forward and reverse mode, whole derivatives, and sparse variants."""
 
-from .derivatives import finite_difference, gradient, hessian, jacobian
+from .derivatives import finite_difference, gradient, hessian
 from .forward import jvp, jvp_many
 from .reverse import vjp
-from .sparse import sparse_hessian, sparse_jacobian, sparse_jacobian_colored, sparse_jacobian_reference
+from .sparse import jacobian, sparse_hessian, sparse_jacobian, sparse_jacobian_colored, sparse_jacobian_reference
 from .sparsity import color_groups, column_coloring, jacobian_sparsity, star_coloring
 
 __all__ = [

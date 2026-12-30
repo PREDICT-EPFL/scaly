@@ -244,7 +244,8 @@ def test_declared_layout_window_jacobian_keeps_local_coloring(monkeypatch, batch
   actual, dense = _evaluate("layout_window_jac", [raw], [sc.to_dense(compact.leaf()), sc.jacobian(result, raw)], [data])
   np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-13)
   np.testing.assert_allclose(actual, dense, rtol=1e-13, atol=1e-13)
-  assert compact.coloring_width == (width if length and width else 0)
+  # One reverse sweep computes the single row of a stage.
+  assert compact.coloring_width == (1 if length and width else 0)
 
 
 def test_gathered_mapped_columns_accumulate_within_and_across_formals(monkeypatch):

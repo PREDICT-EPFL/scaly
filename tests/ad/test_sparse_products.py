@@ -1,19 +1,24 @@
 """Sparse-sparse tangents and sampled adjoints agree with SciPy and finite differences."""
 
+import tracemalloc
 from typing import Annotated
 import numpy as np
 import pytest
 from scipy import sparse
 
 import scaly as sc
+from scaly.ad.reverse import sweep_vjp, vjp
 from scaly.ad.forward import jvp_many
-from scaly.ad.derivatives import finite_difference
-from scaly.ad.reverse import vjp
+from scaly.ad.derivatives import finite_difference, forward_jacobian
+from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
-from scaly.ir.expr import ExprOp, matmul, substitute, topo
+from scaly.ir.expr import Expr, ExprOp, matmul, substitute, topo
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
+from scaly.codegen import render_c_module
+from scaly.passes.expr import simplify_cse_fixpoint
 from scaly.passes.range import lower_function
+from tests.passes.range.counting import executed
 
 
 @pytest.mark.parametrize(("left", "coordinate_mask"), [(True, False), (False, False), (False, True)])
@@ -469,3 +474,85 @@ def test_conditioned_sampled_product_derivatives_skip_conditioned_terms():
     return jvp_many(sc.values(p).sqrt().sum(), v, sc.const(np.eye(4)))
 
   np.testing.assert_allclose(np.ravel(masked(np.arange(1.0, 5.0))), [0.5 / np.sqrt(7), 1.5 / np.sqrt(7), 0.5 / np.sqrt(3), 0.0], atol=1e-12)
+
+
+def test_a_batched_sparse_gradient_uses_memory_for_its_stored_entries() -> None:
+  n = 1024
+  diagonal = CanonicalPattern((n, n), tuple(range(n)), tuple(range(n)))
+  v = sc.sym("v", (2, n))
+  product = sc.pack(v, diagonal, shape=(2, n, n)) @ sc.sym("b", (n, 3))
+  tracemalloc.start()
+  try:
+    grad = sc.gradient(product.sum(), v)
+    peak = tracemalloc.get_traced_memory()[1]
+  finally:
+    tracemalloc.stop()
+  assert grad.shape == (2, n)
+  # Listing every coordinate of the matrix peaks at 50 MB.
+  assert peak < 2_000_000
+
+
+def test_a_masked_gradient_of_a_batched_sparse_product_has_a_gradient() -> None:
+  """The first gradient is a sampled product of dense operands, which the second one differentiates under a condition."""
+  x, b = sc.sym("x", (2, 2)), sc.sym("b", 3)
+  a = sc.pack(x, CanonicalPattern((2, 3), (0, 1), (2, 0)), shape=(2, 2, 3))
+  first = sc.gradient((a @ b).sum(), x)
+  second = sc.gradient((sc.where(first > 0, first, 0) * x).sum(), b)
+  fn = ConcreteFunction._from_exprs("second", [x, b], [second], ["x", "b"], ["grad"])
+  weights = np.array([[1.0, 2.0], [3.0, 5.0]])
+  np.testing.assert_allclose(fn(weights, np.array([-1.0, 4.0, 7.0])), [0.0, 0.0, 4.0])
+
+
+def test_a_dense_product_and_its_derivatives_skip_terms_whose_conditions_are_false() -> None:
+  rng = np.random.default_rng(0)
+  a, b = sc.sym("a", (3, 4)), sc.sym("b", (2, 4, 2))
+  keep_a, keep_b = sc.sym("keep_a", (3, 4), dtype="bool"), sc.sym("keep_b", (2, 4, 2), dtype="bool")
+  w = rng.normal(size=(2, 3, 2))
+  product = matmul(a, b, conditions=(keep_a, keep_b))
+  loss = (product * sc.const(w)).sum()
+  outputs = [product, sc.gradient(loss, a), sc.gradient(loss, b), forward_jacobian(product, a), forward_jacobian(product, b)]
+  names = ["a", "b", "keep_a", "keep_b"]
+  fn = ConcreteFunction._from_exprs("conditioned", [a, b, keep_a, keep_b], outputs, names, ["product", "ga", "gb", "ja", "jb"])
+
+  x, y, mask_x, mask_y = rng.normal(size=(3, 4)), rng.normal(size=(2, 4, 2)), rng.random((3, 4)) < 0.6, rng.random((2, 4, 2)) < 0.6
+  keep = (mask_x[None, :, :, None] & mask_y[:, None]).astype(float)
+  jx = np.einsum("bikj,bkj,ip,kq->bijpq", keep, y, np.eye(3), np.eye(4))
+  jy = np.einsum("bikj,ik,bp,kq,jr->bijpqr", keep, x, np.eye(2), np.eye(4), np.eye(2))
+  expected = [np.einsum("bikj,ik,bkj->bij", keep, x, y), np.einsum("bij,bijpq->pq", w, jx), np.einsum("bij,bijpqr->pqr", w, jy)]
+  for got, want in zip(fn(x, y, mask_x, mask_y), [*expected, jx.reshape(12, 12), jy.reshape(12, 16)], strict=True):
+    np.testing.assert_allclose(got, want, rtol=1e-13, atol=1e-14)
+
+
+def test_products_of_constants_with_conditions_fold_only_where_that_is_exact() -> None:
+  ones, keep = sc.const(np.ones((2, 1, 2))), sc.const(np.array([[[True, False]], [[True, True]]]))
+  other = np.array([[1.0, 2.0], [3.0, 5.0]])
+  folded = simplify_cse_fixpoint(matmul(ones, sc.const(other), conditions=(keep, None)))
+  assert folded.op == ExprOp.CONST
+  np.testing.assert_array_equal(folded.value, [[[1.0, 2.0]], [[4.0, 7.0]]])
+
+  a = sc.sym("a", (2, 2))
+  mask = sc.const(np.array([[True, False], [True, False]]))
+  chosen = sc.where(mask, a @ sc.const(np.array([[1.0, np.inf], [2.0, np.inf]])), 0.0).sum()
+  (grad,) = sweep_vjp((chosen,), (a,), (sc.const(1.0),))
+  fn = ConcreteFunction._from_exprs("infinite_column", [a], [grad], ["a"], ["grad"])
+  np.testing.assert_array_equal(fn(np.ones((2, 2))), [[1.0, 2.0], [1.0, 2.0]])
+
+  pattern = CanonicalPattern((1, 2), (0,), (1,))
+  sampled = simplify_cse_fixpoint(matmul(ones, sc.const(np.ones((2, 2, 2))), sampled=pattern, conditions=(keep, None)))
+  assert sampled.type.pattern is pattern
+
+
+def test_the_sweeps_of_a_rectifier_network_keep_plain_products_and_a_fused_hessian() -> None:
+  def counts(expr: Expr, inputs: list[Expr]):
+    fn = ConcreteFunction._from_exprs("rectifier", inputs, [expr], [str(x.name) for x in inputs], ["out"])
+    return executed(render_c_module(fn, vector_width=1).program)
+
+  w, x = sc.sym("w", (6, 6)), sc.sym("x", (6, 4))
+  constant = sc.const(np.arange(1.0, 37.0).reshape(6, 6))
+  (grad,) = sweep_vjp((sc.sumsqr(sc.maximum(constant @ x, 0.0)),), (x,), (sc.const(1.0),))
+  # A finite constant keeps the zeros of the cotangent, so its product tests no condition per term.
+  assert counts(grad, [x])[ProgramOp.SELECT] < 2 * 6 * 6 * 4
+  (grad,) = sweep_vjp((sc.sumsqr(sc.maximum(w @ sc.maximum(w @ x, 0.0), 0.0)),), (x,), (sc.const(1.0),))
+  hess = forward_jacobian(grad, x)
+  # Staging every conditioned product instead of fusing it stores 6068 values.
+  assert counts(hess, [w, x])[ProgramOp.STORE] < 5000

@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Mapping
 
-from ..ad.derivatives import gradient, hessian, jacobian
+from ..ad.derivatives import gradient, hessian
 from ..ad.forward import jvp
 from ..ad.reverse import vjp
-from ..ad.sparse import Triangle, _sparse_hessian, _sparse_jacobian, _validate_triangle
+from ..ad.sparse import Mode, Triangle, _sparse_hessian, _sparse_jacobian, _validate_mode, _validate_triangle, jacobian
 from ..ir.expr import Expr
 from .annotated import DerivativeLayout
 from .concrete import DerivSpec
@@ -16,12 +16,16 @@ from .concrete import DerivSpec
 
 @dataclass(frozen=True, slots=True)
 class Jac(DerivSpec):
-  """Dense Jacobian ``d of / d wrt``."""
+  """Dense Jacobian ``d of / d wrt``, computed in ``mode``."""
 
   kind = "jac"
+  mode: Mode = field(default="auto", kw_only=True)
+
+  def __post_init__(self) -> None:
+    _validate_mode(self.mode)
 
   def build(self, inputs: Mapping[str, Expr], outputs: Mapping[str, Expr]) -> tuple[Expr, int | None]:
-    return jacobian(self._out(outputs, self.of), self._in(inputs, self.wrt)), None
+    return jacobian(self._out(outputs, self.of), self._in(inputs, self.wrt), mode=self.mode), None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,13 +60,17 @@ class Adj(DerivSpec):
 
 @dataclass(frozen=True, slots=True)
 class SpJac(DerivSpec):
-  """Sparse Jacobian, stored in ``layout``."""
+  """Sparse Jacobian, computed in ``mode`` and stored in ``layout``."""
 
   kind = "spjac"
   layout: DerivativeLayout = field(default="csc", kw_only=True)
+  mode: Mode = field(default="auto", kw_only=True)
+
+  def __post_init__(self) -> None:
+    _validate_mode(self.mode)
 
   def build(self, inputs: Mapping[str, Expr], outputs: Mapping[str, Expr]) -> tuple[Expr, int | None]:
-    sj = _sparse_jacobian(self._out(outputs, self.of), self._in(inputs, self.wrt))
+    sj = _sparse_jacobian(self._out(outputs, self.of), self._in(inputs, self.wrt), mode=self.mode)
     return sj.leaf(), sj.coloring_width
 
 

@@ -188,6 +188,19 @@ def test_reverse_mode_keeps_the_mask_through_reductions_slices_broadcasts_reshap
     np.testing.assert_allclose(tangent, expected.sum(), rtol=1e-6, err_msg=name)
 
 
+@pytest.mark.parametrize("inside", [False, True])
+def test_reverse_mode_carries_the_mask_into_and_out_of_a_conditional_branch(inside: bool) -> None:
+  @sc.function
+  def gradient(x: sc.Vector2d) -> sc.Vector2d:
+    if inside:
+      cost = sc.cond(x[1] > 1.0, (lambda r: 2.0 * r, lambda r: sc.where(r > 0.0, r, 0.0)), x.sqrt()).sum()
+    else:
+      cost = sc.where(x > 0.0, sc.cond(x[1] > 1.0, (lambda v: v, lambda v: v.sqrt()), x), 0.0).sum()
+    return sc.gradient(cost, x)
+
+  np.testing.assert_allclose(gradient(np.array([0.0, 4.0])), [0.0, 0.25])
+
+
 @pytest.mark.parametrize("mapped", [False, True])
 def test_reverse_mode_carries_the_mask_into_a_function_call(mapped: bool) -> None:
   size = 4 if mapped else 2

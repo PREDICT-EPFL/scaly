@@ -9,6 +9,11 @@ left as loops.
 with `sc.CStruct` adds a grouped entry to the exported C header while keeping
 the flat entries available.
 
+`sc.sparse_jacobian` computes long rows in reverse mode when it estimates that this is cheaper, and
+so does `sc.jacobian` with fewer than a sixteenth as many outputs as inputs. Pass `mode="forward"` or
+`mode="reverse"` to choose the mode of every row yourself. In reverse mode a derivative can overflow
+where forward mode stays finite, as with `sc.gradient`.
+
 **Breaking change.** `@sc.function` and `@sc.problem` read their declarations from
 the Python signature. Replace `@sc.function(sc.arg("x", 3), outputs=sc.arg("y", ()))`
 with `@sc.function` and annotate the body as

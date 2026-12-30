@@ -90,6 +90,40 @@ For large problems with many known zeros, use `sc.sparse_jacobian` or
 SciPy sparse arrays. See [Sparse derivatives](sparsity.md) for their patterns and
 layouts. Sparse Hessians accept `triangle="full"`, `"lower"`, or `"upper"`.
 
+### Choosing the mode
+
+Scaly can compute a Jacobian row in forward mode or in reverse mode, and by default
+[estimates](../how_it_works/autodiff.md#reverse-sweeps-for-long-rows) which is cheaper.
+If you know better for a particular function, because you measured it or because one
+mode is more accurate there, pass `mode` to `sc.jacobian` or `sc.sparse_jacobian`:
+
+```python
+jac = sc.jacobian(measurements, mode="reverse")
+print(jac(x_value))  # [[4. 3.]
+                     #  [1. 2.]]
+```
+
+`mode="forward"` and `mode="reverse"` compute every row in that mode. The default,
+`mode="auto"`, can use both in one Jacobian. This is often fastest when only a few rows
+are long. A forced reverse mode differentiates as `sc.gradient` does. It uses the
+reverse rule of a [custom derivative](#custom-derivative-rules), and raises an error for a loop
+longer than its trajectory limit.
+
+!!! note "Very large or very small intermediate factors"
+
+    By default, Scaly computes long rows of a Jacobian in reverse mode, as `sc.gradient`
+    does, when it estimates that this is cheaper. `sc.sparse_jacobian` always makes this
+    choice, and `sc.jacobian` makes it with fewer than a sixteenth as many outputs as inputs.
+
+    Reverse mode multiplies the partial derivatives from the output back to the
+    input. A product of factors near `1e200` can overflow in that order and give
+    `inf` or NaN, even where `sc.forward`, which multiplies them from the input on,
+    stays finite. For example, the derivative of `((x * 1e-200) * 1e200) * 1e200` is
+    `1e200`, but reverse mode first forms `1e200 * 1e200`. In the same way, a product
+    of factors near `1e-200` can underflow to zero, and a division by a value near
+    `1e-310` can overflow. Scale the problem to avoid such intermediate values, or
+    pass `mode="forward"`.
+
 ## Products with a Jacobian
 
 If you only need `J @ direction`, use `sc.forward`. The direction, also called a
@@ -472,8 +506,10 @@ combine by union.
 | Boundary | Forward select activity | Reverse select activity |
 | --- | --- | --- |
 | Ordinary calls and `vmap` | Preserved | Preserved |
-| Carried `scan` and `while_loop` | Preserved through iterations and on results | Conditions guard each step. Activity is not passed between steps. |
-| Conditional branches | Dropped | Dropped |
+| Carried `scan` and `while_loop` | Preserved through iterations and on results | Preserved through iterations and on results |
+| Conditional branches | Dropped | Preserved |
+| Products of dense matrices | Preserved on the product, dropped from its operands | Preserved in rows of a Jacobian, dropped in `sc.gradient`, `sc.adjoint` and `sc.vjp` |
+| Products with a sparse matrix | Preserved on the product, dropped from its operands | Preserved |
 | Custom rules, external functions and solver calls | No activity protocol | No activity protocol |
 
 `argmin` and `argmax` return integer indices and have no derivative.
@@ -494,13 +530,20 @@ for the limits of dependency analysis.
 Comparisons, `sc.isfinite` and casts to integer or `bool` types have no
 derivative, and a gradient of an integer or `bool` value raises `TypeError`.
 
-Reverse matrix products can propagate a nonfinite partial through a zero
-coefficient. For example, `(x @ M).sqrt().sum()` with a zero column in `M` can
-give a NaN gradient even when the composed function has a finite derivative.
+Matrix products can propagate a nonfinite partial through a zero coefficient.
+For example, `(x @ M).sqrt().sum()` with a zero column in `M` can give a NaN
+gradient even when the composed function has a finite derivative. The rows that
+`sc.jacobian` and `sc.sparse_jacobian` compute in reverse mode skip the zeros of
+a constant `M`, so they can be finite where `sc.gradient` gives NaN.
 
-Dense matrix products also drop a select's condition in reverse mode. For
-`sc.where(x > 0, x.sqrt() @ sc.const(np.ones((2, 2))), 0.0).sum()` at
-`x = [0.0, 0.0]`, a forward product with seed `[1.0, 1.0]` is zero, but
-the gradient is `[NaN, NaN]`.
+A forward product also multiplies an entry of an operand that a select made
+inactive. In `sc.where(a > 0.5, a.sqrt(), 1.0) @ b`, an infinite entry of `b`
+turns the zero tangent of an inactive entry into NaN.
+
+`sc.gradient`, `sc.adjoint` and `sc.vjp` drop a select's condition at a product of
+dense matrices. For `sc.where(x > 0, x.sqrt() @ sc.const(np.ones((2, 2))), 0.0).sum()` at
+`x = [0.0, 0.0]`, a forward product with seed `[1.0, 1.0]` is zero, but the gradient
+is `[NaN, NaN]`. The rows that a Jacobian computes in reverse mode keep the condition,
+so `sc.jacobian(..., mode="reverse")` gives `[[0.0, 0.0]]`.
 
 See [How differentiation works](../how_it_works/autodiff.md) for the algorithms.

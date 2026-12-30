@@ -7,6 +7,7 @@ import pytest
 import scaly as sc
 from scaly.codegen import render_c_module
 from scaly.function.concrete import ConcreteFunction
+from scaly.ir.expr import ExprOp, topo
 from tests.passes.range.counting import executed
 
 
@@ -612,24 +613,48 @@ def test_runtime_index_reverse_preserves_primal_trajectory():
     np.testing.assert_allclose(a, b, atol=1e-12)
 
 
-def test_carried_reverse_drops_select_activity():
-  from scaly.ad.rules import _mask_of
-  from scaly.ir.expr import ExprOp, topo
+@pytest.mark.parametrize("guarded", ["seed", "step"])
+def test_carried_reverse_keeps_a_select_out_of_earlier_partials(guarded):
+  """An unselected entry has a zero cotangent, which the infinite partial of the square root must not turn into NaN."""
 
   @sc.function
-  def step(carry: sc.Vector2d):
-    return carry.sin()
+  def step(carry: sc.Vector2d, k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
+    return sc.where(sc.equal(k, 0), carry.sqrt(), sc.where(carry > 0.0, carry, 0.0) if guarded == "step" else carry)
 
   x = sc.sym("x", 2)
-  final, _ = sc.scan(step, x, length=2)
-  seed = sc.where(x > 0.0, sc.const(np.ones(2)), 0.0)
+  final, _ = sc.scan(step, x, length=2, index=True)
+  seed = sc.const(np.ones(2)) if guarded == "step" else sc.where(x > 0.0, sc.const(np.ones(2)), 0.0)
   (grad,) = sc.vjp((final,), (x,), (seed,))
-  assert _mask_of(grad) is None
-  backward = next(node for node in topo((grad,)) if node.op == ExprOp.LOOP and node.attrs["reverse"])
-  assert all(not name.startswith("mask:") for name in backward.attrs["callee"].input_names)
-  point = np.array([-0.2, 0.4])
-  expected = np.where(point > 0.0, np.cos(np.sin(point)) * np.cos(point), 0.0)
-  np.testing.assert_allclose(evaluate([x], [grad], [point]), expected, atol=1e-12)
+  np.testing.assert_allclose(evaluate([x], [grad], [np.array([0.0, 4.0])]), [0.0, 0.25])
+
+
+def test_reverse_conditions_reach_the_inputs_of_each_step():
+  """The first step does not select its input, whose square root outside the loop has an infinite partial."""
+  x = sc.sym("x", 4)
+  final, _ = sc.scan(lambda total, u: total + sc.where(u > 0.0, u, 0.0), sc.const(0.0), (x.sqrt(),), length=4)
+  np.testing.assert_allclose(evaluate([x], [sc.gradient(final, x)], [np.array([0.0, 1.0, 4.0, 9.0])]), [0.0, 0.5, 0.25, 1.0 / 6.0])
+
+
+def test_reverse_conditions_on_a_trajectory_reach_its_second_derivative():
+  """The adjoint loop reads the carry of each step, and the second derivative seeds that trajectory."""
+  x = sc.sym("x", 2)
+  final, _ = sc.scan(lambda c: sc.where(c > 0.0, c * c, 0.0), x.sqrt(), length=3)
+  second = sc.gradient(sc.gradient(final.sum(), x).sum(), x)
+  np.testing.assert_allclose(evaluate([x], [second], [np.array([0.0, 4.0])]), [0.0, 12.0 * 4.0**2])
+
+
+def test_a_select_among_the_coefficients_gives_the_reverse_loop_no_condition():
+  @sc.function
+  def gain(c: sc.Vector2d, p: sc.Vector2d):
+    return c * sc.where(p > 0.0, p, 0.0)
+
+  def carries(step):
+    x, p = sc.sym("x", 2), sc.sym("p", (5, 2))
+    final, _ = sc.scan(step, x, (p,), length=5)
+    (backward,) = (node for node in topo((sc.gradient(final.sum(), x),)) if node.op == ExprOp.LOOP and node.attrs["reverse"])
+    return backward.attrs["n_carry"]
+
+  assert carries(lambda c, p: gain(c.sin(), p)) == carries(lambda c, p: c.sin() * sc.where(p > 0.0, p, 0.0)) == 1
 
 
 @pytest.mark.parametrize("hint", ["block", "scalar"])
@@ -661,3 +686,25 @@ def test_selected_carries_reverse_matches_unrolled_at_singular_partials(hint, sp
   program = render_c_module(fn).program
   carried = any(node.op == ProgramOp.RANGE and node.attrs.get("carried") for node in walk_program(program))
   assert carried == (hint == "block")
+
+
+@pytest.mark.parametrize("rows", [3, 4])
+def test_a_repeated_gather_of_a_chosen_trajectory_has_a_gradient(rows):
+  """Its adjoint sums the repeated entries over a range that depends on the step of the first loop, into which the sum moves."""
+
+  @sc.function
+  def hold(c: sc.Vector2d):
+    return sc.tup(2.0 * c, c.sin())
+
+  @sc.function
+  def follow(c: sc.Vector2d, u: sc.Vector2d):
+    return 0.5 * c + u
+
+  y, z, choose = sc.sym("y", 2), sc.sym("z", 2), sc.sym("choose", (), dtype="bool")
+  _, (trajectory,) = sc.scan(hold, y, (), length=4)
+  picked = sc.where(choose, trajectory, trajectory).gather(np.array([1, 1]), axis=1)
+  final, _ = sc.scan(follow, z, (picked[:rows],), length=rows)
+  fn = ConcreteFunction._from_exprs("repeated", [y, z, choose], [sc.gradient(final.sum(), y)], ["y", "z", "choose"], ["grad"])
+  steps = 2.0 ** np.arange(rows)
+  expected = (2.0 * 0.5 ** np.arange(rows)[::-1] * steps * np.cos(0.3 * steps)).sum()
+  np.testing.assert_allclose(fn(np.array([0.1, 0.3]), np.zeros(2), True), [0.0, expected], rtol=1e-13)

@@ -425,8 +425,7 @@ def _blendable(condition: RangeNode) -> bool:
   return all(
     n.op in (ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT)
     or n.op == RangeOp.INDEX
-    and n.args[0].op == RangeOp.PARAM
-    and n.args[0].attrs["kind"] == "input"
+    and not is_table(n.args[0])
     or n.op in (ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE)
     and n.args[0].dtype.is_floating
     for n in predicates

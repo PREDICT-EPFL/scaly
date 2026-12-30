@@ -78,9 +78,9 @@ src/scaly/
     rules.py             the elementwise table: partials, NumPy folds, program ops and C spellings
     calls.py             call and map derivative rules, helper construction, mapped seed layout
     helpers.py           the key and the name of every forward and adjoint helper AD derives for a call
-    derivatives.py       jacobian, gradient, hessian, finite_difference
+    derivatives.py       gradient, hessian, the forward Jacobian, finite_difference
     sparsity.py          structural sparsity patterns and greedy coloring; no AD in it
-    sparse.py            sparse_jacobian, sparse_hessian: AD driven by a structural pattern
+    sparse.py            jacobian, sparse_jacobian, sparse_hessian: AD driven by a structural pattern
 
   codegen/
     abi.py               the pointer ABI: signature, status codes, mangling

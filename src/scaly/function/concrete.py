@@ -78,6 +78,7 @@ Role = Literal["forward", "adjoint"]
 type _JVP = tuple[ConcreteFunction[Any, Any], tuple[int, ...], tuple[int, ...]]
 type _JVPMany = tuple[ConcreteFunction[Any, Any], tuple[int, ...], tuple[int, ...], tuple[int, ...]]
 type _VmapAdjoint = tuple[ConcreteFunction[Any, Any], tuple[int, ...]]
+type _CondAdjoint = tuple[ConcreteFunction[Any, Any], bool]
 
 
 @dataclass(frozen=True, eq=False)
@@ -127,7 +128,7 @@ class _Memo:
   compiled: CompiledFunction | None = None
   derivatives: dict[tuple[str, DerivSpec], ConcreteFunction[Any, Any]] = field(default_factory=dict)
   maps: dict[int, ConcreteFunction[Any, Any]] = field(default_factory=dict)
-  helpers: dict[HelperKey, ConcreteFunction[Any, Any] | _JVP | _JVPMany | _VmapAdjoint] = field(default_factory=dict)
+  helpers: dict[HelperKey, ConcreteFunction[Any, Any] | _JVP | _JVPMany | _VmapAdjoint | _CondAdjoint] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, eq=False, repr=False)

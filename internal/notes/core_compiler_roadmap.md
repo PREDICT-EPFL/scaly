@@ -1363,7 +1363,8 @@ clears the row. Absent factors take a zero-trip range; explicit stored zeros sti
 A select mask on an operand reaches the product as an explicit Boolean condition per operand, with
 that operand's pattern, and lowering skips each multiply whose conditions fail. Differentiation
 builds the conditions; lowering never infers them from how an operand was produced, so a select a
-user wrote on a coefficient stays an ordinary value ([#442]).
+user wrote on a coefficient stays an ordinary value ([#442]). A product of dense matrices takes the
+same conditions without a sampled pattern, and keeps the kernel of a plain dense product.
 *Replaced in the compiler run, 2026-11-10: ordinary products followed by projection for sparse
 adjoints, because they build the full Boolean pattern and forward-over-reverse materializes it.*
 
@@ -1392,8 +1393,23 @@ structure the analysis finds would break consumers that expect the Jacobian's ma
 as the solver oracles and CasADi.*
 
 Deferred, beside this track: different patterns per batch entry, dense-block and supernode
-detection inside a pattern ([#91]), automatic compaction of dense-typed values. [#96] (row coloring)
-stays deferred; [#95] closed into [#220], the study of problem structure.
+detection inside a pattern ([#91]), automatic compaction of dense-typed values. [#95] closed into
+[#220], the study of problem structure.
+
+Reverse mode computes the long rows of a Jacobian ([#96]). Two owners decide this. `reverse_agrees`
+reads from the graph whether reverse mode gives the same derivative, with no list of supported
+operations. `_plan` then compares colored forward directions with reverse sweeps, and counts four
+directions as one sweep on every target, because differentiation may not read the target. The dense
+Jacobian uses the same plan when it has fewer rows than a sixteenth of its columns, because its
+single forward batch was up to 2.4 times faster on la015 above that. The limit is not a target
+parameter of [#492], since differentiation may not read the target, and `mode` is its override.
+`mode="forward"` or `mode="reverse"` on either Jacobian skips both questions, for a user who knows better. Hessians have no
+such argument, because reverse over reverse has no known use. Each sweep seeds its
+rows with a condition, and reverse mode carries conditions through reductions, movement, sparse
+products, conditionals and loops for ordinary gradients too. Products of dense matrices keep them only
+in sweeps (`sweep_vjp`): in ordinary gradients they made a rectifier layer 1.3 to 1.8 times slower
+than main on la015, and the maintainer chose speed over the rare NaN. *Replaced on 2026-12-30: row coloring stays
+deferred.*
 
 ## Loops, conditionals and printing
 

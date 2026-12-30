@@ -11,8 +11,8 @@ import numpy as np
 
 from ..ad.derivatives import gradient as _gradient_expr
 from ..ad.derivatives import hessian as _hessian_expr
-from ..ad.derivatives import jacobian as _jacobian_expr
-from ..ad.sparse import Triangle
+from ..ad.sparse import Mode, Triangle
+from ..ad.sparse import jacobian as _jacobian_expr
 from ..ad.sparse import sparse_hessian as _expr_sparse_hessian
 from ..ad.sparse import sparse_jacobian as _expr_sparse_jacobian
 from ..ir.expr import Expr, substitute
@@ -169,9 +169,7 @@ def _unseeded(
   of: str | None,
   wrt: str | None,
   kind: type[Jac] | type[Grad] | type[Hess] | type[SpJac] | type[SpHess],
-  *,
-  triangle: Triangle = "full",
-  layout: DerivativeLayout = "csc",
+  **options: Any,
 ) -> Function[Any, Any]:
   source = Function._from_instance(source) if isinstance(source, ConcreteFunction) else source
   inputs, outputs = _declared(source, of, wrt)
@@ -183,13 +181,7 @@ def _unseeded(
   def transform(concrete: ConcreteFunction) -> ConcreteFunction:
     output = _unique_name(concrete.output_names, of, "of")
     variable = _unique_name(concrete.input_names, wrt, "wrt")
-    spec = (
-      SpHess(output, variable, triangle=triangle, layout=layout)
-      if kind is SpHess
-      else SpJac(output, variable, layout=layout)
-      if kind is SpJac
-      else kind(output, variable)
-    )
+    spec = kind(output, variable, **options)
     instance_name = derived_name(source, concrete, name, f"{concrete.name}_{spec.output_name}")
     key = (instance_name, spec)
     if key in concrete._memo.derivatives:
@@ -198,8 +190,9 @@ def _unseeded(
     concrete._memo.derivatives[key] = _typed_result(result, concrete.input_spec)
     return concrete._memo.derivatives[key]
 
-  declaration = None if of is None or wrt is None else _Leaf(kind(of, wrt).output_name)
-  public_name = name or (f"{source.name}_{kind(of, wrt).output_name}" if of is not None and wrt is not None else f"{source.name}_{kind.kind}")
+  requested = None if of is None or wrt is None else kind(of, wrt, **options).output_name
+  declaration = None if requested is None else _Leaf(requested)
+  public_name = name or f"{source.name}_{requested or kind.kind}"
   return lift(source, inputs, declaration, transform, name=public_name)
 
 
@@ -228,7 +221,7 @@ class _Dense(Protocol):
 
 
 @overload
-def jacobian(source: Expr, wrt: Expr) -> Expr: ...
+def jacobian(source: Expr, wrt: Expr, *, mode: Mode = "auto") -> Expr: ...
 
 
 @overload
@@ -238,6 +231,7 @@ def jacobian[P, R](
   wrt: str | None = None,
   *,
   name: str | None = None,
+  mode: Mode = "auto",
 ) -> Function[P, DenseTensor]: ...
 
 
@@ -247,17 +241,23 @@ def jacobian(
   wrt: Expr | str | None = None,
   of: str | None = None,
   name: str | None = None,
+  mode: Mode = "auto",
 ) -> Expr | Function:
   """Build a dense Jacobian for an Expr or a named Function output.
 
   For an expression source, ``wrt`` must be an independent input.
+
+  With fewer than a sixteenth as many outputs as inputs, long rows are computed in reverse mode when that is
+  estimated to be cheaper. Like ``gradient``, they can then overflow on very large intermediate factors
+  where ``forward`` stays finite. ``mode="forward"`` or ``mode="reverse"`` computes every row in that mode
+  instead, for a function where you know that it is faster or more accurate.
   """
   if isinstance(source, Expr):
-    return _jacobian_expr(source, _expr_wrt("jacobian", args, wrt, of, name))
+    return _jacobian_expr(source, _expr_wrt("jacobian", args, wrt, of, name), mode=mode)
   if not isinstance(source, Function | ConcreteFunction):
     raise TypeError("jacobian source must be an Expr or Function")
   function_of, function_wrt = _function_names("jacobian", args, wrt, of)
-  return _unseeded(source, name, function_of, function_wrt, Jac)
+  return _unseeded(source, name, function_of, function_wrt, Jac, mode=mode)
 
 
 @overload
@@ -337,7 +337,7 @@ def hessian(
 
 
 @overload
-def sparse_jacobian(source: Expr, wrt: Expr) -> Expr: ...
+def sparse_jacobian(source: Expr, wrt: Expr, *, mode: Mode = "auto") -> Expr: ...
 
 
 @overload
@@ -348,6 +348,7 @@ def sparse_jacobian[P, R](
   *,
   name: str | None = None,
   layout: DerivativeLayout = "csc",
+  mode: Mode = "auto",
 ) -> Function[P, AnyTensor]: ...
 
 
@@ -358,6 +359,7 @@ def sparse_jacobian(
   of: str | None = None,
   name: str | None = None,
   layout: DerivativeLayout = "csc",
+  mode: Mode = "auto",
 ) -> Expr | Function:
   """Build a sparse Jacobian that stores only its structural nonzeros, for an Expr or a named Function output.
 
@@ -365,15 +367,20 @@ def sparse_jacobian(
   tensor of shape ``(source.size, wrt.size)``. For a Function, the output is a sparse leaf whose
   values are stored in ``layout``: ``"csc"`` (the default), ``"csr"``, or a ``SparsityPattern``
   listing the same coordinates in the order the caller wants.
+
+  Long rows are computed in reverse mode when that is estimated to be cheaper. Like ``gradient``, they can
+  overflow on very large intermediate factors where ``forward`` stays finite. ``mode="forward"`` or
+  ``mode="reverse"`` computes every row in that mode instead, for a function where you know that it is
+  faster or more accurate.
   """
   if isinstance(source, Expr):
     if layout != "csc":
       raise TypeError("sparse_jacobian Expr form does not accept layout")
-    return _expr_sparse_jacobian(source, _expr_wrt("sparse_jacobian", args, wrt, of, name))
+    return _expr_sparse_jacobian(source, _expr_wrt("sparse_jacobian", args, wrt, of, name), mode=mode)
   if not isinstance(source, Function | ConcreteFunction):
     raise TypeError("sparse_jacobian source must be an Expr or Function")
   function_of, function_wrt = _function_names("sparse_jacobian", args, wrt, of)
-  return _unseeded(source, name, function_of, function_wrt, SpJac, layout=layout)
+  return _unseeded(source, name, function_of, function_wrt, SpJac, layout=layout, mode=mode)
 
 
 @overload

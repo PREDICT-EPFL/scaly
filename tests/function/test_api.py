@@ -74,9 +74,11 @@ def test_factory_specs_are_frozen_and_hessian_names_are_doubled() -> None:
   for spec_type in specs:
     spec = spec_type("y", "x")
     assert is_dataclass(spec)
-    expected_fields = {sc.factory.SpJac: ("of", "wrt", "layout"), sc.factory.SpHess: ("of", "wrt", "triangle", "layout")}.get(
-      spec_type, ("of", "wrt")
-    )
+    expected_fields = {
+      sc.factory.Jac: ("of", "wrt", "mode"),
+      sc.factory.SpJac: ("of", "wrt", "layout", "mode"),
+      sc.factory.SpHess: ("of", "wrt", "triangle", "layout"),
+    }.get(spec_type, ("of", "wrt"))
     assert tuple(field.name for field in fields(spec)) == expected_fields
     with pytest.raises(FrozenInstanceError):
       setattr(spec, "of", "other")
@@ -143,8 +145,14 @@ def test_factory_unknown_names_report_value_errors() -> None:
   cases = [
     (lambda: f.factory("bad", ["missing"], ["y"]), "unknown factory inputs: ['missing']"),
     (lambda: f.factory("bad", ["x"], ["missing"]), "unknown factory output 'missing'"),
-    (lambda: f.factory("bad", ["x"], [sc.factory.Jac("missing", "x")]), "unknown factory output 'missing' in output Jac(of='missing', wrt='x')"),
-    (lambda: f.factory("bad", ["x"], [sc.factory.Jac("y", "missing")]), "unknown factory input 'missing' in output Jac(of='y', wrt='missing')"),
+    (
+      lambda: f.factory("bad", ["x"], [sc.factory.Jac("missing", "x")]),
+      "unknown factory output 'missing' in output Jac(of='missing', wrt='x', mode='auto')",
+    ),
+    (
+      lambda: f.factory("bad", ["x"], [sc.factory.Jac("y", "missing")]),
+      "unknown factory input 'missing' in output Jac(of='y', wrt='missing', mode='auto')",
+    ),
     (lambda: f.factory("bad", ["x"], ["gamma"], aux={"gamma": ["missing"]}), "unknown factory aux outputs for 'gamma': ['missing']"),
     (lambda: f.factory("bad", ["x"], ["y"], aux={"y": ["y"]}), "factory aux output 'y' shadows an existing output"),
   ]

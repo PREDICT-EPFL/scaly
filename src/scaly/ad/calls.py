@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Protocol, Sequence, cast
 
 import numpy as np
 
 from ..function.concrete import ConcreteFunction, _JVP, _JVPMany, _VmapAdjoint
 from ..function.sugar import _loop_node, _mapped_call, _cond_node
 from ..ir.expr import (
+  _full_like,
   _uniform,
   Expr,
   ExprOp,
@@ -38,7 +39,14 @@ if TYPE_CHECKING:
   from scipy.sparse import csr_array
 
 _Pushforward = Callable[[Sequence[Expr], dict[Expr, Expr], int, str], tuple[Expr | None, ...]]
-_Pullback = Callable[[Sequence[Expr], Sequence[Expr], Sequence[Expr]], tuple[Expr, ...]]
+
+
+class _Pullback(Protocol):
+  """``vjp`` or ``sweep_vjp``. Its name is in the key of every helper that both can build."""
+
+  __name__: str
+
+  def __call__(self, outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr]) -> tuple[Expr, ...]: ...
 
 
 def _stored_result(result: Expr, primal: Expr, batch: tuple[int, ...] = ()) -> Expr:
@@ -50,10 +58,25 @@ def _tangent_symbol(name: str, primal: Expr, batch: tuple[int, ...] = ()) -> Exp
   return Expr(ExprOp.INPUT, type=TensorType((*batch, *primal.shape), primal.type.dtype, primal.type.diff, primal.type.pattern), name=name)
 
 
+def _condition_symbol(name: str, seed: Expr) -> Expr:
+  return Expr(ExprOp.INPUT, type=TensorType(seed.type.storage_shape, dtypes.bool_), name=name)
+
+
 def _masked_seed(cot: Expr, condition: Expr) -> Expr:
   compact = values(cot)
   seed = where(condition, compact, zeros_like(compact))
   return seed if cot.type.pattern is None else pack(seed, cot.type.pattern, shape=cot.shape)
+
+
+def _condition(cot: Expr) -> Expr | None:
+  """The select conditions enclosing a cotangent, one per stored entry and without a derivative."""
+  condition = cotangent_mask(_sample_stored(cot, cot.type))
+  return None if condition is None else stop_gradient(condition | Expr.const(np.zeros(cot.type.storage_shape, dtype=bool), dtype=dtypes.bool_))
+
+
+def _live(derivative: Expr) -> Expr:
+  """Which stored entries of a tangent or cotangent some selected path reaches."""
+  return stop_gradient(cast_expr(values(activity(derivative)), dtypes.bool_))
 
 
 def body_tangents(
@@ -181,27 +204,54 @@ def _cond_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
   return _cond_node(tuple(helpers), cast(tuple[Expr, ...], args), 0)
 
 
+def _cond_adj_function(
+  branch: ConcreteFunction[Any, Any], output: int, formals: tuple[int, ...], masked: bool, pullback: _Pullback
+) -> tuple[ConcreteFunction[Any, Any], bool]:
+  """The adjoint of one branch, and whether its results have a condition it does not return.
+
+  A ``masked`` adjoint takes the cotangent's condition and returns one per result, after the results.
+  """
+  key = HelperKey.of(branch, "adjoint", (output,), formals, conditional=True, masked=masked, pullback=pullback.__name__)
+  if key not in branch._memo.helpers:
+    name = branch.output_names[output]
+    lam = _tangent_symbol(f"lam:{name}", branch.outputs[output])
+    inputs, input_names = (*branch.inputs, lam), (*branch.input_names, f"lam:{name}")
+    seed = lam
+    if masked:
+      condition = _condition_symbol(f"mask:{name}", lam)
+      seed = _masked_seed(lam, condition)
+      inputs, input_names = (*inputs, condition), (*input_names, f"mask:{name}")
+    results = tuple(simplify_cse_fixpoint(result) for result in body_cotangents(branch, output, formals, seed, pullback))
+    outputs, output_names = results, tuple(f"adj:{branch.input_names[i]}" for i in formals)
+    if masked:
+      outputs = (*outputs, *(_live(result) for result in results))
+      output_names = (*output_names, *(f"mask:{name}" for name in output_names))
+    fn = ConcreteFunction._from_exprs(
+      helper_name(branch, key), inputs, tuple(branch._inherit_lowering(out) for out in outputs), input_names, output_names, role="adjoint"
+    )
+    branch._memo.helpers[key] = (fn, not masked and any(_mask_of(result) is not None for result in results))
+  return cast(tuple[ConcreteFunction[Any, Any], bool], branch._memo.helpers[key])
+
+
 def _cond_vjp(expr: Expr, cot: Expr, active: tuple[int, ...], *, pullback: _Pullback) -> tuple[Expr | None, ...]:
-  output = expr.attrs["output"]
   formals = tuple(i - 1 for i in active)
   if not formals:
     return (None,) * len(expr.args)
-  helpers = []
-  for branch in expr.attrs["branches"]:
-    key = HelperKey.of(branch, "adjoint", (output,), formals, conditional=True)
-    if key not in branch._memo.helpers:
-      seed = _tangent_symbol(f"lam:{branch.output_names[output]}", branch.outputs[output])
-      results = body_cotangents(branch, output, formals, seed, pullback)
-      branch._memo.helpers[key] = ConcreteFunction._from_exprs(
-        helper_name(branch, key),
-        (*branch.inputs, seed),
-        tuple(branch._inherit_lowering(simplify_cse_fixpoint(result)) for result in results),
-        (*branch.input_names, f"lam:{branch.output_names[output]}"),
-        tuple(f"adj:{branch.input_names[i]}" for i in formals),
-        role="adjoint",
-      )
-    helpers.append(cast(ConcreteFunction, branch._memo.helpers[key]))
-  return tuple(_cond_node(tuple(helpers), (*expr.args, cot), active.index(i)) if i in active else None for i in range(len(expr.args)))
+  condition = _condition(cot)
+
+  def helpers(masked: bool) -> tuple[tuple[ConcreteFunction[Any, Any], bool], ...]:
+    return tuple(_cond_adj_function(branch, expr.attrs["output"], formals, masked, pullback) for branch in expr.attrs["branches"])
+
+  chosen = helpers(condition is not None)
+  if any(drops for _, drops in chosen):
+    condition = Expr.const(np.ones(cot.type.storage_shape, dtype=bool), dtype=dtypes.bool_)
+    chosen = helpers(True)
+  args = (*expr.args, cot) if condition is None else (*expr.args, cot, condition)
+  results: list[Expr | None] = [None] * len(expr.args)
+  for j, i in enumerate(active):
+    result = _cond_node(tuple(fn for fn, _ in chosen), args, j)
+    results[i] = result if condition is None else _masked_seed(result, _cond_node(tuple(fn for fn, _ in chosen), args, len(active) + j))
+  return tuple(results)
 
 
 def _is_zero_const(expr: Expr) -> bool:
@@ -401,7 +451,7 @@ def _call_jvp_many_const_function(
 
 
 def _pack_jvp_maps(callee: ConcreteFunction[Any, Any], maps: list[Expr], *, separate_results: bool = False) -> dict[Expr, Expr]:
-  """Share specialized tangent bodies in one mapped invocation, preserving each seed layout."""
+  """Share specialized derivative bodies, of tangents or reverse sweeps, in one mapped invocation, preserving each seed layout."""
   groups: list[tuple[int, dict[Expr, tuple[Expr, int, int]], list[Expr]]] = []
   for mapped in maps:
     fn = mapped.attrs["callee"]
@@ -416,7 +466,7 @@ def _pack_jvp_maps(callee: ConcreteFunction[Any, Any], maps: list[Expr], *, sepa
   replacements = {}
   cache = callee._memo.helpers
   for length, bindings, members in groups:
-    if len(members) == 1:
+    if len({member.attrs["callee"] for member in members}) == 1:
       continue
     functions = tuple(mapped.attrs["callee"] for mapped in members)
     inputs = tuple(bindings)
@@ -1010,7 +1060,7 @@ def _call_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
       Expr.const(np.zeros((nseed, *expr.type.storage_shape), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype), expr, (nseed,)
     )
   call_args = [call_argument(expr, i) for i in arg_indices] + [active_tangents[i] for i in seed_indices]
-  call_args.extend(stop_gradient(cast_expr(values(activity(active_tangents[i])), dtypes.bool_)) for i in masked)
+  call_args.extend(_live(active_tangents[i]) for i in masked)
   outputs = fn._call(call_args)
   ret = outputs[0] if len(outputs) == 1 else _masked_seed(outputs[0], outputs[1])
   if len(active) != nseed:
@@ -1052,7 +1102,7 @@ def _substitute(expr: Expr, replacements: dict[int, Expr]) -> Expr:
 def _vmap_adj_function(
   callee: ConcreteFunction[Any, Any], output_index: int, active_formals: tuple[int, ...], *, pullback: _Pullback, masked: bool = False
 ) -> _VmapAdjoint:
-  key = HelperKey.of(callee, "adjoint", (output_index,), active_formals, masked=masked)
+  key = HelperKey.of(callee, "adjoint", (output_index,), active_formals, masked=masked, pullback=pullback.__name__)
   cache = callee._memo.helpers
   if key not in cache:
     lam_name = f"lam:{callee.result_names[output_index]}"
@@ -1080,6 +1130,49 @@ def _vmap_adj_function(
     )
     cache[key] = (fn, arg_indices)
   return cast(_VmapAdjoint, cache[key])
+
+
+def sweeps(result: Expr, wrts: Sequence[Expr], seeds: np.ndarray, pullback: _Pullback) -> tuple[Expr, ...]:
+  """For each of ``wrts``, one row of stored adjoints per sweep, where sweep ``k`` seeds the stored entries of ``result`` that ``seeds[k]`` selects."""
+  adjoints = []
+  for selected in seeds:
+    # The condition keeps the entries of other sweeps out even where their partials are infinite.
+    seed = _masked_seed(_full_like(1, result), Expr.const(selected.reshape(result.type.storage_shape), dtype=dtypes.bool_))
+    adjoints.append(pullback((result,), wrts, (seed,)))
+  return tuple(stack([values(adjoint).ravel() for adjoint in per_sweep], axis=0) for per_sweep in zip(*adjoints, strict=True))
+
+
+def _call_sweeps_function(
+  callee: ConcreteFunction[Any, Any], output: int, formals: tuple[int, ...], seeds: np.ndarray, *, pullback: _Pullback
+) -> _VmapAdjoint:
+  """A helper returning ``sweeps`` of one result, one output per formal, and the indices of the inputs it reads."""
+  key = HelperKey.of(callee, "adjoint", (output,), formals, nseed=len(seeds), constants=((seeds.dtype.str, seeds.tobytes()),))
+  cache = callee._memo.helpers
+  if key not in cache:
+    adjoints = sweeps(callee.results[output], tuple(callee.inputs[k] for k in formals), seeds, pullback)
+    outputs = tuple(callee._inherit_lowering(simplify_cse_fixpoint(adjoint)) for adjoint in adjoints)
+    used = set(topo(outputs))
+    arg_indices = tuple(i for i, inp in enumerate(callee.inputs) if inp in used)
+    fn = ConcreteFunction._from_exprs(
+      helper_name(callee, key),
+      tuple(callee.inputs[i] for i in arg_indices),
+      outputs,
+      tuple(callee.input_names[i] for i in arg_indices),
+      tuple(f"adj:{callee.input_names[k]}" for k in formals),
+      role="adjoint",
+    )
+    cache[key] = (fn, arg_indices)
+  return cast(_VmapAdjoint, cache[key])
+
+
+def _trajectory_size(loop: Expr) -> int:
+  return loop.attrs["length"] * sum(inp.type.storage_size for inp in loop.attrs["callee"].inputs[: loop.attrs["n_carry"]])
+
+
+def trajectory_over_limit(expr: Expr) -> bool:
+  """Whether ``expr`` is a loop whose reverse sweep would store more than its ``max_trajectory``."""
+  limit = expr.attrs.get("max_trajectory")
+  return limit is not None and _trajectory_size(expr) > limit
 
 
 def _loop_vjp(
@@ -1115,16 +1208,24 @@ def _loop_vjp(
   sliced = tuple(i for i in outers if attrs["strides"][i] != 0)
   active = (*carries, *(skip + i for i in outers))
   selected = tuple(sorted(cots))
-  key = HelperKey.of(callee, "adjoint", selected, active, n_carry=nc, broadcasts=params, index=attrs["index"])
+  conditions = {i: condition for i, cot in cots.items() if (condition := _condition(cot)) is not None}
+  masked_steps = tuple(i for i in selected if i >= nc and i in conditions)
+  masked = (masked_steps or True) if conditions else False
+  key = HelperKey.of(
+    callee, "adjoint", selected, active, n_carry=nc, broadcasts=params, index=attrs["index"], masked=masked, pullback=pullback.__name__
+  )
   cache = callee._memo.helpers
   if key not in cache:
     names = set(callee.input_names)
 
-    def symbol(name: str, primal: Expr) -> Expr:
+    def fresh(name: str) -> str:
       while name in names:
         name += "_"
       names.add(name)
-      return _tangent_symbol(name, primal)
+      return name
+
+    def symbol(name: str, primal: Expr) -> Expr:
+      return _tangent_symbol(fresh(name), primal)
 
     lams = {i: symbol(f"loop:lam:{i}", callee.inputs[i]) for i in carries}
     sums = {i: symbol(f"loop:sum:{i}", callee.inputs[skip + i]) for i in params}
@@ -1133,36 +1234,66 @@ def _loop_vjp(
       for i in selected
       if i >= nc
     }
+    running = {**lams, **{skip + i: total for i, total in sums.items()}}
+    step_masks = {i: _condition_symbol(fresh(f"mask:{seeds[i].name}"), seeds[i]) for i in masked_steps}
+    seeded = {i: _masked_seed(seed, step_masks[i]) if i in step_masks else seed for i, seed in seeds.items()}
     body_outputs = (*carries, *(i for i in selected if nc <= i < len(callee.results)))
-    body_seeds = tuple(lams[i] if i < nc else seeds[i] for i in body_outputs)
     formals = tuple(callee.inputs[i] for i in active)
-    if callee.rules is None or callee.rules.bwd is None:
-      # Broadcasts start from their running cotangents, so one sweep over every result adds each contribution directly.
-      outs = (*(callee.inputs[skip + i] for i in params), *(callee.results[i] for i in body_outputs))
-      grads = dict(zip(active, pullback(outs, formals, (*sums.values(), *body_seeds)), strict=True))
-    else:
-      terms = [body_cotangents(callee, i, active, seed, pullback) for i, seed in zip(body_outputs, body_seeds, strict=True)]
-      grads = {i: _sum_exprs(term[j] for term in terms) if terms else zeros_like(callee.inputs[i]) for j, i in enumerate(active)}
-      for i in params:
-        grads[skip + i] = sums[i] + grads[skip + i]
-    for i in carries:
-      trajectory = len(callee.results) + 1 + i
-      if trajectory in seeds:
-        grads[i] = grads[i] + seeds[trajectory]
-    outputs = (*[grads[i] for i in carries], *[grads[skip + i] for i in (*params, *sliced)])
+    # A cotangent the caller did not send is inactive, so one with a condition gives every running cotangent one.
+    running_masks = {i: _condition_symbol(fresh(f"mask:{total.name}"), total) for i, total in running.items()} if conditions else {}
+    while True:
+      totals = {i: _masked_seed(total, running_masks[i]) if i in running_masks else total for i, total in running.items()}
+      body_seeds = tuple(totals[i] if i < nc else seeded[i] for i in body_outputs)
+      if callee.rules is None or callee.rules.bwd is None:
+        # Broadcasts start from their running cotangents, so one sweep over every result adds each contribution directly.
+        outs = (*(callee.inputs[skip + i] for i in params), *(callee.results[i] for i in body_outputs))
+        grads = dict(zip(active, pullback(outs, formals, (*(totals[skip + i] for i in params), *body_seeds)), strict=True))
+      else:
+        terms = [body_cotangents(callee, i, active, seed, pullback) for i, seed in zip(body_outputs, body_seeds, strict=True)]
+        grads = {i: _sum_exprs(term[j] for term in terms) if terms else zeros_like(callee.inputs[i]) for j, i in enumerate(active)}
+        for i in params:
+          grads[skip + i] = totals[skip + i] + grads[skip + i]
+      for i in carries:
+        trajectory = len(callee.results) + 1 + i
+        if trajectory in seeds:
+          grads[i] = _accumulate(grads[i], seeded[trajectory])
+      # Dropping a condition the body adds would let the next step multiply its zero by an infinite partial.
+      found = [i for i in running if i not in running_masks and _mask_of(grads[i]) is not None]
+      if not found:
+        break
+      running_masks.update({i: _condition_symbol(fresh(f"mask:{running[i].name}"), running[i]) for i in found})
+    masked_running = tuple(i for i in running if i in running_masks)
+    masked_slices = tuple(i for i in sliced if _mask_of(grads[skip + i]) is not None)
+    outputs = (
+      *(grads[i] for i in running),
+      *(_live(grads[i]) for i in masked_running),
+      *(grads[skip + i] for i in sliced),
+      *(_live(grads[skip + i]) for i in masked_slices),
+    )
     used = set(topo(outputs))
     history = tuple(carry for carry in callee.inputs[:nc] if carry in used)
-    inputs = (*lams.values(), *sums.values(), *callee.inputs[nc:skip], *history, *callee.inputs[skip:], *seeds.values())
-    cache[key] = ConcreteFunction._from_exprs(
+    inputs = (
+      *running.values(),
+      *(running_masks[i] for i in masked_running),
+      *callee.inputs[nc:skip],
+      *history,
+      *callee.inputs[skip:],
+      *seeds.values(),
+      *step_masks.values(),
+    )
+    fn = ConcreteFunction._from_exprs(
       helper_name(callee, key), inputs, outputs, [str(x.name) for x in inputs], [f"out{i}" for i in range(len(outputs))], role="adjoint"
     )
-  fn = cast(ConcreteFunction, cache[key])
-  limit = attrs.get("max_trajectory")
-  stored = length * sum(inp.type.storage_size for inp in callee.inputs[:nc])
-  if limit is not None and stored > limit:
-    raise ValueError(f"loop {callee.name!r} would store {stored} trajectory elements, exceeding max_trajectory={limit}; use sc.custom_derivative")
-  args = [cots.get(i, zeros_like(expr.args[i])) for i in carries]
-  args += [zeros_like(callee.inputs[skip + i]) for i in params]
+    cache[key] = (fn, masked_running, masked_slices)
+  fn, masked_running, masked_slices = cast(_JVP, cache[key])
+  if trajectory_over_limit(expr):
+    raise ValueError(
+      f"loop {callee.name!r} would store {_trajectory_size(expr)} trajectory elements, "
+      f"exceeding max_trajectory={attrs['max_trajectory']}; use sc.custom_derivative"
+    )
+  initial = {i: cots.get(i, zeros_like(expr.args[i])) for i in carries}
+  initial.update({skip + i: zeros_like(callee.inputs[skip + i]) for i in params})
+  args = [*initial.values(), *(conditions[i] if i < nc and i in conditions else _live(initial[i]) for i in masked_running)]
   starts, strides = [], []
   formals = set(fn.inputs)
   for i, carry in enumerate(callee.inputs[:nc]):
@@ -1174,21 +1305,20 @@ def _loop_vjp(
   args += list(expr.args[nc : nc + len(attrs["starts"])])
   starts += list(attrs["starts"])
   strides += list(attrs["strides"])
-  for i in selected:
-    if i >= nc:
-      seed = simplify_cse_fixpoint(values(cots[i]).ravel())
-      formal = callee.results[i] if i < len(callee.results) else callee.inputs[i - len(callee.results) - 1]
-      uniform = _uniform_value(seed.value) if seed.op == ExprOp.CONST and seed.value is not None else None
-      args.append(seed if uniform is None else _uniform(uniform, (formal.type.storage_size,), dtype=seed.type.dtype))
-      starts.append(0)
-      strides.append(formal.type.storage_size if uniform is None else 0)
+  for i, value in (*((i, values(cots[i])) for i in selected if i >= nc), *((i, conditions[i]) for i in masked_steps)):
+    seed = simplify_cse_fixpoint(value.ravel())
+    formal = callee.results[i] if i < len(callee.results) else callee.inputs[i - len(callee.results) - 1]
+    uniform = _uniform_value(seed.value) if seed.op == ExprOp.CONST and seed.value is not None else None
+    args.append(seed if uniform is None else _uniform(uniform, (formal.type.storage_size,), dtype=seed.type.dtype))
+    starts.append(0)
+    strides.append(formal.type.storage_size if uniform is None else 0)
   if cond is not None:
     args.append(_loop_node(callee, cond, expr.args, attrs, len(callee.results)))
   else:
     args += list(expr.args[nc + len(attrs["starts"]) :])
   backward = {
     **attrs,
-    "n_carry": len(carries) + len(params),
+    "n_carry": len(carries) + len(params) + len(masked_running),
     "starts": tuple(starts),
     "strides": tuple(strides),
     "reverse": not attrs["reverse"],
@@ -1196,21 +1326,26 @@ def _loop_vjp(
 
   backward.pop("max_trajectory", None)
 
-  def result(i: int) -> Expr:
-    return _loop_node(fn, None, tuple(args), backward, i)
+  def result(i: int, mask: int | None) -> Expr:
+    value = _loop_node(fn, None, tuple(args), backward, i)
+    return value if mask is None else _masked_seed(value, _loop_node(fn, None, tuple(args), backward, mask))
 
-  ret = [(expr.args[i], result(j)) for j, i in enumerate(carries)]
-  for j, i in enumerate(params):
-    formal = callee.inputs[skip + i]
-    grad = result(len(carries) + j)
-    ret.append(
-      (expr.args[nc + i], _scatter_zero(values(grad).ravel(), attrs["starts"][i] + np.arange(formal.type.storage_size), expr.args[nc + i].shape))
-    )
+  running = (*carries, *(skip + i for i in params))
+  ret = []
+  for j, i in enumerate(running):
+    grad = result(j, len(running) + masked_running.index(i) if i in masked_running else None)
+    if i < nc:
+      ret.append((expr.args[i], grad))
+      continue
+    i -= skip
+    entries = attrs["starts"][i] + np.arange(callee.inputs[skip + i].type.storage_size)
+    shape = expr.args[nc + i].shape
+    ret.append((expr.args[nc + i], move_mask(grad, lambda t: _scatter_zero(values(t).ravel(), entries, shape))))
   for j, i in enumerate(sliced):
-    formal = callee.inputs[skip + i]
-    grad = result(backward["n_carry"] + j)
-    indices = attrs["starts"][i] + np.arange(length)[:, None] * attrs["strides"][i] + np.arange(formal.type.storage_size)
-    ret.append((expr.args[nc + i], _scatter_zero(grad, indices.reshape(-1), expr.args[nc + i].shape)))
+    grad = result(backward["n_carry"] + j, backward["n_carry"] + len(sliced) + masked_slices.index(i) if i in masked_slices else None)
+    entries = attrs["starts"][i] + np.arange(length)[:, None] * attrs["strides"][i] + np.arange(callee.inputs[skip + i].type.storage_size)
+    shape = expr.args[nc + i].shape
+    ret.append((expr.args[nc + i], move_mask(grad, lambda t: _scatter_zero(t, entries.reshape(-1), shape))))
   return ret
 
 
@@ -1233,14 +1368,12 @@ def _vmap_vjp(
   if not active_formals:
     return []
 
-  mask = cotangent_mask(_sample_stored(cot, cot.type))
-  adj_fn, arg_indices = _vmap_adj_function(callee, output_idx, active_formals, pullback=pullback, masked=mask is not None)
+  condition = _condition(cot)
+  adj_fn, arg_indices = _vmap_adj_function(callee, output_idx, active_formals, pullback=pullback, masked=condition is not None)
   primal_specs = [(vmap_expr.args[i], starts[i], strides[i]) for i in arg_indices]
   seed_specs = [(cot, 0, slice_size)]
-  if mask is not None:
-    seed_specs.append(
-      (stop_gradient(cast_expr(mask | Expr.const(np.zeros(cot.type.storage_shape, dtype=bool), dtype=dtypes.bool_), cot.type.dtype)), 0, slice_size)
-    )
+  if condition is not None:
+    seed_specs.append((cast_expr(condition, cot.type.dtype), 0, slice_size))
   mapped = _mapped_call(adj_fn, length, [*primal_specs, *seed_specs])
   adj_size = sum(callee.inputs[k].type.storage_size for k in active_formals)
   result_size = adj_fn.outputs[0].size
@@ -1291,11 +1424,11 @@ def _call_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None, *, pullback
   lam = _tangent_symbol(f"lam:{callee.result_names[output_idx]}", callee_out)
   replacements = dict(zip((inp.id for inp in callee.inputs), args, strict=True))
   replacements[lam.id] = cot
-  condition = cotangent_mask(_sample_stored(cot, cot.type))
+  condition = _condition(cot)
   seed = lam
   if condition is not None:
-    mask = Expr(ExprOp.INPUT, type=TensorType(lam.type.storage_shape, dtypes.bool_), name=f"mask:{callee.result_names[output_idx]}")
-    replacements[mask.id] = condition | Expr.const(np.zeros(cot.type.storage_shape, dtype=bool), dtype=dtypes.bool_)
+    mask = _condition_symbol(f"mask:{callee.result_names[output_idx]}", lam)
+    replacements[mask.id] = condition
     seed = _masked_seed(lam, mask)
   indices = tuple(range(len(args))) if active is None else active
   grads = body_cotangents(callee, output_idx, indices, seed, pullback)

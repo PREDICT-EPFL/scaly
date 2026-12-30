@@ -86,7 +86,7 @@ def test_every_expr_op_is_classified_in_every_pass() -> None:
   classifications = {
     "verifier": set(spec_expr.by_op),
     "forward AD": _dispatch_ops(forward._pushforward, forward._pushforward_rule),
-    "reverse AD": _dispatch_ops(reverse.vjp, reverse._local_vjp),
+    "reverse AD": _dispatch_ops(reverse._reverse, reverse._local_vjp),
     "sparsity": _dispatch_ops(sparsity._jac_mask_uncached),
     # Inputs and constants are read in place, PACK and VALUES reindex, and normalization drops STOP_GRADIENT.
     "lowering": set(_RULES) | ELEMENTWISE | _CONTROL | {ExprOp.INPUT, ExprOp.CONST, ExprOp.PACK, ExprOp.VALUES, ExprOp.STOP_GRADIENT},

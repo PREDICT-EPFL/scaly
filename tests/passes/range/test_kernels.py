@@ -8,7 +8,9 @@ import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.ad.reverse import sweep_vjp
 from scaly.codegen import render_c_module
+from scaly.function.concrete import ConcreteFunction
 from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from tests.codegen.test_float32 import _run_raw
 from tests.codegen.test_vectors import _evaluate
@@ -369,3 +371,35 @@ def test_a_mask_beside_a_copied_operand_is_read_in_place(tmp_path) -> None:
   actual = np.empty((9, 3, 33))
   _run_raw(program, tmp_path, [X, W, mask], [actual])
   np.testing.assert_allclose(actual, np.where(mask[:, None], X, -X) @ W, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("lanes", [1, 4, "auto"])
+def test_a_product_that_skips_masked_terms_runs_in_the_kernel_of_a_plain_one(tmp_path, lanes) -> None:
+  """The row activity is a Boolean array, which must not keep the product out of lanes."""
+  a, x = sc.sym("a", (16, 16)), sc.sym("x", (3, 16, 32))
+  b, w, z = x[0], x[1], x[2]
+
+  def compile_gradient(name, product):
+    (grad,) = sweep_vjp(((product * w).sum(),), (a,), (sc.const(1.0),))
+    return render_c_module(ConcreteFunction._from_exprs(name, [x], [grad], ["x"], ["grad"]), vector_width=lanes)
+
+  def kernels(module):
+    """The lanes, registers and terms of the loops around each sum of 32 terms over groups of outputs."""
+    loops = _loops(module.program)
+    return [loops[i - 1 : i + 1] for i, loop in enumerate(loops) if loop == (RangeKind.REDUCE, 32, 1) and loops[i - 1][2] == 8]
+
+  plain, guarded = compile_gradient("plain", a @ b), compile_gradient("guarded", sc.where(z > 0.0, a @ b, 0.0))
+  assert kernels(guarded) == kernels(plain) and len(kernels(plain)) == 1
+  if lanes != 1:
+    in_lanes = [n for n in walk_program(guarded.program) if n.attrs.get("vector_helper")]
+    assert any(_loops(n) and (RangeKind.REDUCE, 32, 1) in _loops(n) for n in in_lanes)
+
+  rng = np.random.default_rng(0)
+  point = rng.normal(size=(3, 16, 32))
+  bv, wv, zv = point
+  zv[:, 3], zv[5] = -1.0, -1.0
+  bv[2, 3] = np.inf
+  function, _ = _compile_module(guarded, tmp_path, "gnu")
+  finite = np.where(np.isinf(bv), 0.0, bv)
+  got = _evaluate(function, point, 256)[:256].reshape(16, 16)
+  np.testing.assert_allclose(got, np.where(zv > 0.0, wv, 0.0) @ finite.T, rtol=1e-13)
