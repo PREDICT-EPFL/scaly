@@ -6,13 +6,14 @@ import numpy as np
 import pytest
 
 import scaly as sc
-from scaly.ad import derivatives as ad_derivatives
 from scaly.ad import sparse as ad_sparse
-from scaly.ad.calls import sweeps
 from scaly.ad.derivatives import finite_difference, forward_jacobian
+from scaly.codegen import render_c_module
 from scaly.function.concrete import ConcreteFunction
 from scaly.ir.expr import Expr, ExprOp, topo
+from scaly.ir.program import ProgramOp
 from scaly.ir.types import CanonicalPattern
+from tests.passes.range.counting import executed
 
 
 def _evaluate(inputs, outputs, point):
@@ -92,20 +93,48 @@ def test_long_rows_use_reverse_sweeps_when_they_need_fewer_passes(plans, build, 
 
 
 @pytest.mark.parametrize(
-  ("build", "n", "reverse"),
-  [(_rollout, 9, True), (_rollout, 8, False), (_network(2), 12, True), (_network(3), 12, False), (lambda x: sc.sumsqr(x), 5, True)],
+  ("build", "n", "expected"),
+  [
+    (_rollout, 9, (2, 0)),
+    (_rollout, 8, None),
+    (_network(2), 12, (2, 0)),
+    (_network(3), 12, None),
+    (lambda x: sc.sumsqr(x), 5, (1, 0)),
+    (_mapped(2), 36, (2, 0)),
+  ],
 )
-def test_a_dense_jacobian_with_few_rows_is_computed_in_reverse(monkeypatch, build, n, reverse):
-  swept = []
-  monkeypatch.setattr(ad_derivatives, "sweeps", lambda *args: swept.append(len(args[2])) or sweeps(*args))
+def test_a_dense_jacobian_with_few_rows_is_computed_in_reverse(plans, build, n, expected):
+  """The last case has six rows in all, but its stages share two sweeps instead of being unrolled."""
   x = sc.sym("x", n)
   y = build(x)
-  actual, forward = _evaluate([x], [sc.jacobian(y, x), forward_jacobian(y, x)], [np.linspace(-0.8, 0.9, n)])
-  assert swept == ([y.size] if reverse else [])
+  jac = sc.jacobian(y, x)
+  assert plans == ([] if expected is None else [expected])
+  actual, forward = _evaluate([x], [jac, forward_jacobian(y, x)], [np.linspace(-0.8, 0.9, n)])
   np.testing.assert_allclose(actual, forward, rtol=1e-12, atol=1e-13)
 
 
-def test_a_dense_jacobian_of_sparse_operands_places_its_reverse_rows():
+def test_a_dense_jacobian_computes_each_reverse_row_once():
+  w, x = sc.sym("w", (4, 32)), sc.sym("x", 32)
+  fn = ConcreteFunction._from_exprs("rows", [w, x], [sc.jacobian(w @ x, x)], ["w", "x"], ["jac"])
+  assert executed(render_c_module(fn).program)[ProgramOp.MUL] <= 4 * w.size
+  point = np.random.default_rng(0).normal(size=(4, 32))
+  np.testing.assert_array_equal(fn(point, np.zeros(32)), point)
+
+
+def test_a_dense_jacobian_of_a_linear_row_is_a_constant():
+  z = sc.sym("z", 8)
+  weights = np.random.default_rng(0).normal(size=(6, 8))
+  jac = sc.jacobian(sc.const(np.arange(6.0)) @ (sc.const(weights) @ z), z)
+  assert jac.op == ExprOp.CONST
+  np.testing.assert_allclose(jac.value, [np.arange(6.0) @ weights], rtol=1e-14)
+
+
+def test_a_dense_jacobian_of_an_independent_output_keeps_the_output_dtype():
+  x, y = sc.sym("x", 5, dtype="float32"), sc.sym("y", dtype="float64")
+  assert sc.jacobian(y, x).type.dtype == sc.dtypes.float64
+
+
+def test_a_dense_jacobian_of_sparse_operands_places_its_reverse_rows(plans):
   inputs = CanonicalPattern((12, 2), tuple(range(12)), tuple(i % 2 for i in range(12)))
   results = CanonicalPattern((2, 3), (0, 1), (2, 0))
   x = Expr(ExprOp.INPUT, type=sc.TensorType((12, 2), pattern=inputs), name="x")
@@ -113,6 +142,7 @@ def test_a_dense_jacobian_of_sparse_operands_places_its_reverse_rows():
   y = sc.pack(sc.stack([sc.sumsqr(entries), entries.sin().sum()]), results)
   v = sc.sym("v", 12)
   jac = ConcreteFunction._from_exprs("jac", [x], [sc.jacobian(y, x), forward_jacobian(y, x)], ["x"], ["a", "b"]).symbolic_call(sc.pack(v, inputs))
+  assert plans == [(2, 0)]
   actual, forward = _evaluate([v], jac, [np.linspace(-1.0, 1.0, 12)])
   assert np.count_nonzero(actual) == 24
   np.testing.assert_allclose(actual, forward, rtol=1e-14)

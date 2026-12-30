@@ -6,7 +6,8 @@ from typing import Any
 
 import numpy as np
 
-from ..ad.derivatives import gradient, hessian, jacobian
+from ..ad.derivatives import gradient, hessian
+from ..ad.sparse import jacobian
 from ..function.concrete import ConcreteFunction
 from ..function.model import Function, as_concrete
 from ..function.sugar import broadcast, vmap, window

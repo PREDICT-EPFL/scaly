@@ -63,7 +63,7 @@ yields \(J^Tw\). Every derivative request is built from these two passes:
 | ------------------------------------------- | ----------------------------------------------------- |
 | `sc.forward`, `sc.jvp`                      | One forward pass                                      |
 | `sc.adjoint`, `sc.vjp`, `sc.gradient`       | One reverse pass                                      |
-| `sc.jacobian`                               | One batched forward pass seeded with the identity, or a reverse sweep per row when there are few |
+| `sc.jacobian`                               | One batched forward pass seeded with the identity, or the sparse Jacobian with its zeros when there are few rows |
 | `sc.hessian`                                | Forward over reverse: the Jacobian of the gradient    |
 | `sc.sparse_jacobian`                        | A colored forward pass, and reverse sweeps for long rows |
 | `sc.sparse_hessian`                         | Forward over reverse, seeded by star coloring         |
@@ -208,13 +208,15 @@ loops, while reverse sweeps run one after another. The estimate therefore counts
 four forward directions as one pass and each sweep as one, on every processor. The
 longest rows go to reverse mode if the total is then smaller. A single dense row
 is computed in reverse from five entries on, and a dense block with as many rows
-as columns stays in forward mode. `sc.jacobian` makes the same comparison with all
-its rows and columns, and computes either every row in reverse or none.
+as columns stays in forward mode. When `sc.jacobian` has fewer rows than a quarter
+of its columns, it computes the entries of the sparse Jacobian, with this choice of
+modes, and fills in the zeros. Otherwise it stays in forward mode.
 
-The two modes must also give the same derivative, apart from the
-[overflow and underflow](../guide/derivatives.md#jacobians-and-flattened-dimensions) and the
-[zeros of a constant matrix](../guide/derivatives.md#current-limitations) that the guide describes. Forward mode keeps every row
-when the graph contains a custom derivative rule, whose two directions the user
+The two modes must also give the same derivative. The guide describes the
+exceptions: [overflow and underflow](../guide/derivatives.md#jacobians-and-flattened-dimensions),
+[zeros of a constant matrix](../guide/derivatives.md#current-limitations), and the inactive entries that
+[forward mode does not skip](../guide/derivatives.md#non-smooth-conventions) in conditional branches and
+matrix products. Forward mode keeps every row when the graph contains a custom derivative rule, whose two directions the user
 writes separately, or a loop longer than its trajectory limit, which reverse mode
 cannot store. It also keeps them when the graph converts between `float32` and
 `float64`, because the two modes round the derivative at different places.

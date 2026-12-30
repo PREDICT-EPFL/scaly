@@ -186,7 +186,11 @@ def _evaluate(e: Expr, args: list[np.ndarray]) -> np.ndarray | np.generic | None
         else (np.iinfo(e.type.dtype.numpy()).min if kind == "max" else np.iinfo(e.type.dtype.numpy()).max),
       )
   elif e.op == ExprOp.MATMUL:
-    out = args[0] @ args[1] if len(args) == 2 else None  # A condition may skip an infinite term.
+    kept = [np.where(c, x, 0) for x, c in zip(args, args[2:])] or args
+    # A zero stands for a skipped term only against finite factors, and a sampled product has a pattern.
+    if e.type.pattern is not None or len(args) > 2 and not all(np.isfinite(x).all() for x in kept):
+      return None
+    out = kept[0] @ kept[1]
   elif e.op in ELEMENTWISE:
     out = ELEMENTWISE[e.op].numpy(*args)
   else:

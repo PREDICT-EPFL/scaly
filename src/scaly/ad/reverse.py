@@ -129,7 +129,8 @@ def vjp(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr
 def reverse_agrees(outputs: Sequence[Expr]) -> bool:
   """Whether reverse mode computes the same derivative of ``outputs`` as forward mode, apart from overflow and rounding.
 
-  A product also skips a constant's zeros under a condition, so it can be finite where forward mode gives NaN.
+  Reverse mode also skips a constant's zeros under a condition, and inactive entries across products and
+  conditional branches, so it can be finite where forward mode gives NaN.
   Three things rule reverse mode out. A custom rule applies to one mode or states each separately. An
   operation that changes the float dtype rounds tangents and cotangents at different places. A loop
   that may not store its trajectory has no reverse sweep.
@@ -222,9 +223,10 @@ def _local_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None = None) -> 
   if expr.op == ExprOp.CONCAT:
     return _concat_vjp(cot, args, expr.attrs.get("axis", 0))
   if expr.op == ExprOp.MATMUL:
-    if any(arg.type.pattern is not None for arg in args):
+    conditioned = operand_mask(cot) is not None or len(args) > 2
+    if any(arg.type.pattern is not None for arg in args) or conditioned and expr.type.pattern is not None:
       return (*_stored_matmul_vjp(args[0], args[1], cot, active, matmul_conditions(expr)), *(None,) * (len(args) - 2))
-    if operand_mask(cot) is not None or len(args) > 2:
+    if conditioned:
       return (*_conditioned_matmul_vjp(args[0], args[1], cot, matmul_conditions(expr)), *(None,) * (len(args) - 2))
     return _matmul_vjp(args[0], args[1], cot)
   if expr.op == ExprOp.CALL:
@@ -314,9 +316,7 @@ def _batched_stored_matmul_vjp(
   x: Expr, y: Expr, cot: Expr, active: tuple[int, ...] | None, conditions: tuple[Expr | None, Expr | None]
 ) -> tuple[Expr | None, Expr | None]:
   a, b = _as_matrices(x, y)
-  # A sampled product of dense matrices needs a batch axis.
-  batch = (a @ b).shape[:-2] or (1,)
-  (c,) = carry_mask(cot, lambda v: (v.reshape((*batch, a.shape[-2], b.shape[-1])),))
+  (c,) = carry_mask(cot, lambda v: (v.reshape((*(a @ b).shape[:-2], a.shape[-2], b.shape[-1])),))
   assert c is not None
   active = (0, 1) if active is None else active
   condition = operand_mask(c)
@@ -336,9 +336,10 @@ def _batched_stored_matmul_vjp(
         if present is not None and np.count_nonzero(present) < coefficient.type.storage_size:
           other = as_expr(present) if other is None else other & as_expr(present)
         other = None if other is None else from_dense(other, coefficient.type.pattern)
-      m, n = operand.shape[-2:]
-      entries = (tuple(i for i in range(m) for _ in range(n)), tuple(j for _ in range(m) for j in range(n)))
-      pattern = operand.type.pattern or CanonicalPattern((m, n), *entries)
+      pattern = operand.type.pattern
+      if pattern is None:
+        m, n = operand.shape[-2:]
+        pattern = CanonicalPattern((m, n), tuple(i for i in range(m) for _ in range(n)), tuple(j for _ in range(m) for j in range(n)))
       result = _masked_sampled_matmul(c, coefficient, pattern, None if dense else own, other, left=left)
       if dense:
         result = move_mask(result, to_dense)

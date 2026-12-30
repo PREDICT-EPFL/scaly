@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from collections.abc import Sequence
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
@@ -24,10 +24,11 @@ from ..ir.expr import (
   gather,
   pack,
   _scatter_zero,
+  to_dense,
   values as stored_values,
 )
 from ..passes.expr import cse, simplify, simplify_cse_fixpoint
-from .derivatives import forward_jacobian, gradient, passes
+from .derivatives import forward_jacobian, gradient
 from .calls import _call_jvp_many_const_function, _call_sweeps_function, _pack_jvp_maps, map_window, sweeps
 from .forward import _pushforward, jvp_many
 from .reverse import reverse_agrees, vjp
@@ -105,6 +106,21 @@ class _Compact:
     return pack(values, pattern, shape=pattern.shape)
 
 
+def jacobian(expr: Expr, wrt: Expr) -> Expr:
+  """Dense Jacobian ``d expr / d wrt``, shape ``(expr.size, wrt.size)``.
+
+  ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
+  Column ``j`` is the derivative with respect to ``wrt[j]``. Forward mode computes the columns in one batched pass.
+  With so few outputs that a reverse sweep for each would take fewer passes over the graph, the entries are those of
+  ``sparse_jacobian``, which chooses a mode for each row. Like ``gradient``, they can then overflow on very large
+  intermediate factors.
+  """
+  wrt = _wrt_input(wrt)
+  if expr.type.storage_size < _passes(0, wrt.type.storage_size) and wrt.type.dtype.is_floating and reverse_agrees((expr,)):
+    return simplify_cse_fixpoint(to_dense(sparse_jacobian(expr, wrt)))
+  return forward_jacobian(expr, wrt)
+
+
 def sparse_jacobian_reference(expr: Expr, wrt: Expr) -> Expr:
   """Reference sparse Jacobian path: build the dense Jacobian in forward mode and keep its structural nonzeros.
 
@@ -176,7 +192,18 @@ class _Plan:
 
   @property
   def passes(self) -> int:
-    return passes(len(self.seeds), self.directions - len(self.seeds))
+    return _passes(len(self.seeds), self.directions - len(self.seeds))
+
+
+# A forward direction is cheaper than a reverse sweep: a batch shares the primal work and its loops vectorize, while
+# sweeps run one after another. Four to one is an estimate that holds for every target, because differentiation may not
+# read the target. It equals the vector width that lowering assumes when the C compiler chooses the lanes.
+_DIRECTIONS_PER_SWEEP = 4
+
+
+def _passes(nsweeps: Any, directions: Any) -> Any:
+  """The estimated passes over the graph of these reverse sweeps and forward directions, given as counts or arrays of them."""
+  return nsweeps - (-directions // _DIRECTIONS_PER_SWEEP)
 
 
 def _color_count(colors: tuple[int, ...]) -> int:
@@ -221,7 +248,7 @@ def _plan(blocks: Sequence[SparsityPattern], result: Expr) -> _Plan:
   _, starts, counts = np.unique(cols[by_column], return_index=True, return_counts=True)
   shared = np.zeros(size + 1, dtype=np.int64)
   np.maximum.at(shared, rank[rows[by_column]] + 1, np.arange(1, rows.size + 1) - np.repeat(starts, counts))
-  bound = passes(np.maximum.accumulate(shared), longest.sum(axis=0))
+  bound = _passes(np.maximum.accumulate(shared), longest.sum(axis=0))
   best = int(np.argmin(bound))
   forward = np.zeros(size, dtype=bool)
   if not best or not reverse_agrees((result,)):

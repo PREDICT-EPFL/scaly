@@ -92,16 +92,18 @@ layouts. Sparse Hessians accept `triangle="full"`, `"lower"`, or `"upper"`.
 
 !!! note "Very large or very small intermediate factors"
 
-    `sc.jacobian` with few outputs and many inputs, and the long rows of
-    `sc.sparse_jacobian`, are computed in reverse mode, as `sc.gradient` is, when
-    that takes fewer passes than forward mode. The partial derivatives are then
-    multiplied from the output back to the input. A product of factors near
-    `1e200` can overflow in that order and give `inf` or NaN, even where
-    `sc.forward`, which multiplies them from the input on, stays finite. For
-    example, the derivative of `((x * 1e-200) * 1e200) * 1e200` is `1e200`, but
-    reverse mode first forms `1e200 * 1e200`. In the same way, a product of factors
-    near `1e-200` can underflow to zero, and a division by a value near `1e-310` can
-    overflow. Scale the problem to avoid such intermediate values.
+    Scaly computes long rows of a Jacobian in reverse mode, as `sc.gradient` does,
+    when it [estimates](../how_it_works/autodiff.md#reverse-sweeps-for-long-rows) that this
+    is cheaper than forward mode. `sc.sparse_jacobian` always makes this choice, and
+    `sc.jacobian` makes it with fewer than a quarter as many outputs as inputs.
+
+    Reverse mode multiplies the partial derivatives from the output back to the
+    input. A product of factors near `1e200` can overflow in that order and give
+    `inf` or NaN, even where `sc.forward`, which multiplies them from the input on,
+    stays finite. For example, the derivative of `((x * 1e-200) * 1e200) * 1e200` is
+    `1e200`, but reverse mode first forms `1e200 * 1e200`. In the same way, a product
+    of factors near `1e-200` can underflow to zero, and a division by a value near
+    `1e-310` can overflow. Scale the problem to avoid such intermediate values.
 
 ## Products with a Jacobian
 
@@ -487,7 +489,7 @@ combine by union.
 | Ordinary calls and `vmap` | Preserved | Preserved |
 | Carried `scan` and `while_loop` | Preserved through iterations and on results | Preserved through iterations and on results |
 | Conditional branches | Dropped | Preserved |
-| Matrix products | Preserved | Preserved |
+| Matrix products | Preserved on the product, dropped from its operands | Preserved |
 | Custom rules, external functions and solver calls | No activity protocol | No activity protocol |
 
 `argmin` and `argmax` return integer indices and have no derivative.
@@ -513,5 +515,9 @@ For example, `(x @ M).sqrt().sum()` with a zero column in `M` can give a NaN
 gradient even when the composed function has a finite derivative. The rows that
 `sc.jacobian` and `sc.sparse_jacobian` compute in reverse mode skip the zeros of
 a constant `M`, so they can be finite where `sc.gradient` gives NaN.
+
+A forward product also multiplies an entry of an operand that a select made
+inactive. In `sc.where(a > 0.5, a.sqrt(), 1.0) @ b`, an infinite entry of `b`
+turns the zero tangent of an inactive entry into NaN. Reverse mode skips that term.
 
 See [How differentiation works](../how_it_works/autodiff.md) for the algorithms.

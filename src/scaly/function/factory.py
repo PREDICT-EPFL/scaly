@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Mapping
 
-from ..ad.derivatives import gradient, hessian, jacobian
+from ..ad.derivatives import gradient, hessian
 from ..ad.forward import jvp
 from ..ad.reverse import vjp
-from ..ad.sparse import Triangle, _sparse_hessian, _sparse_jacobian, _validate_triangle
+from ..ad.sparse import Triangle, _sparse_hessian, _sparse_jacobian, _validate_triangle, jacobian
 from ..ir.expr import Expr
 from .annotated import DerivativeLayout
 from .concrete import DerivSpec

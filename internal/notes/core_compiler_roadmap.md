@@ -1393,8 +1393,17 @@ structure the analysis finds would break consumers that expect the Jacobian's ma
 as the solver oracles and CasADi.*
 
 Deferred, beside this track: different patterns per batch entry, dense-block and supernode
-detection inside a pattern ([#91]), automatic compaction of dense-typed values. [#96] (row coloring)
-stays deferred; [#95] closed into [#220], the study of problem structure.
+detection inside a pattern ([#91]), automatic compaction of dense-typed values. [#95] closed into
+[#220], the study of problem structure.
+
+Reverse mode computes the long rows of a Jacobian ([#96]). Two owners decide this. `reverse_agrees`
+reads from the graph whether reverse mode gives the same derivative, with no list of supported
+operations. `_plan` then compares colored forward directions with reverse sweeps, and counts four
+directions as one sweep on every target, because differentiation may not read the target. The dense
+Jacobian uses the same plan when it has fewer rows than a quarter of its columns. Each sweep seeds its
+rows with a condition, and reverse mode carries conditions through reductions, movement, products,
+conditionals and loops for ordinary gradients too. *Replaced on 2026-12-30: row coloring stays
+deferred.*
 
 ## Loops, conditionals and printing
 

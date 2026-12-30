@@ -413,7 +413,7 @@ def test_sparse_fusion_keeps_sampled_product_conditions() -> None:
       _sparse_leaf("y", pattern),
     ),
     outputs=_sparse_leaf("z", pattern),
-    name="sparse_fusion_matmul_conditions",
+    name="sparse_fusion_sampled_conditions",
   )
 
   x = np.array([0.25, -0.5, -0.75, 0.5, 0.75, 1.0, 0.125, 0.5])

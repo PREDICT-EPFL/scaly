@@ -11,8 +11,8 @@ import numpy as np
 
 from ..ad.derivatives import gradient as _gradient_expr
 from ..ad.derivatives import hessian as _hessian_expr
-from ..ad.derivatives import jacobian as _jacobian_expr
 from ..ad.sparse import Triangle
+from ..ad.sparse import jacobian as _jacobian_expr
 from ..ad.sparse import sparse_hessian as _expr_sparse_hessian
 from ..ad.sparse import sparse_jacobian as _expr_sparse_jacobian
 from ..ir.expr import Expr, substitute
@@ -252,8 +252,9 @@ def jacobian(
 
   For an expression source, ``wrt`` must be an independent input.
 
-  With few outputs and many inputs it is computed in reverse mode when that takes fewer passes. Like
-  ``gradient``, it can then overflow on very large intermediate factors where ``forward`` stays finite.
+  With fewer than a quarter as many outputs as inputs, long rows are computed in reverse mode when that is
+  estimated to be cheaper. Like ``gradient``, they can then overflow on very large intermediate factors
+  where ``forward`` stays finite.
   """
   if isinstance(source, Expr):
     return _jacobian_expr(source, _expr_wrt("jacobian", args, wrt, of, name))
@@ -369,7 +370,7 @@ def sparse_jacobian(
   values are stored in ``layout``: ``"csc"`` (the default), ``"csr"``, or a ``SparsityPattern``
   listing the same coordinates in the order the caller wants.
 
-  Long rows are computed in reverse mode when that takes fewer passes. Like ``gradient``, they can
+  Long rows are computed in reverse mode when that is estimated to be cheaper. Like ``gradient``, they can
   overflow on very large intermediate factors where ``forward`` stays finite.
   """
   if isinstance(source, Expr):

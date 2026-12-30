@@ -1126,13 +1126,13 @@ def _vmap_adj_function(
 
 
 def sweeps(result: Expr, wrts: Sequence[Expr], seeds: np.ndarray, pullback: _Pullback) -> tuple[Expr, ...]:
-  """For each of ``wrts``, its adjoints from every sweep in turn, where sweep ``k`` seeds the stored entries ``seeds[k]`` of ``result`` selects."""
+  """For each of ``wrts``, one row of stored adjoints per sweep, where sweep ``k`` seeds the stored entries of ``result`` that ``seeds[k]`` selects."""
   adjoints = []
   for selected in seeds:
     # The condition keeps the entries of other sweeps out even where their partials are infinite.
     seed = _masked_seed(_full_like(1, result), Expr.const(selected.reshape(result.type.storage_shape), dtype=dtypes.bool_))
     adjoints.append(pullback((result,), wrts, (seed,)))
-  return tuple(concat([values(adjoint).ravel() for adjoint in per_sweep]) for per_sweep in zip(*adjoints, strict=True))
+  return tuple(stack([values(adjoint).ravel() for adjoint in per_sweep], axis=0) for per_sweep in zip(*adjoints, strict=True))
 
 
 def _call_sweeps_function(

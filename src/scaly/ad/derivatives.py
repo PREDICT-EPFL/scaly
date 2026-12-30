@@ -1,7 +1,7 @@
 """Whole-derivative constructions assembled from the two modes.
 
-``jacobian`` batches forward mode over the identity or takes one reverse sweep per row, ``gradient``
-is one reverse sweep, and ``hessian`` composes the two.
+``forward_jacobian`` batches forward mode over the identity, ``gradient`` is one reverse sweep, and
+``hessian`` composes the two.
 """
 
 from __future__ import annotations
@@ -13,58 +13,30 @@ import numpy as np
 from ..ir.expr import Expr, pack, _scatter_zero, to_dense, values
 from ..ir.types import stored_indices
 from ..passes.expr import simplify_cse_fixpoint
-from .calls import sweeps
 from .forward import jvp_many
-from .reverse import _ones_like, reverse_agrees, vjp
+from .reverse import _ones_like, vjp
 from .sparsity import _wrt_input
 
 
-# A forward direction is cheaper than a reverse sweep: a batch shares the primal work and its loops vectorize, while
-# sweeps run one after another. Four to one is an estimate that holds for every target, because differentiation may not
-# read the target. It equals the vector width that lowering assumes when the C compiler chooses the lanes.
-_DIRECTIONS_PER_SWEEP = 4
-
-
-def passes(nsweeps: Any, directions: Any) -> Any:
-  """The estimated number of passes over the graph that reverse sweeps and forward directions take together, for counts or arrays of them."""
-  return nsweeps - (-directions // _DIRECTIONS_PER_SWEEP)
-
-
-def jacobian(expr: Expr, wrt: Expr) -> Expr:
-  """Dense Jacobian ``d expr / d wrt``, shape ``(expr.size, wrt.size)``.
+def forward_jacobian(expr: Expr, wrt: Expr) -> Expr:
+  """Dense Jacobian ``d expr / d wrt`` in forward mode, shape ``(expr.size, wrt.size)``.
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
-  Column ``j`` is the derivative with respect to ``wrt[j]``. Forward mode computes the columns in one batched pass.
-  With few outputs and many inputs, reverse mode computes the rows instead, one sweep each, when that takes fewer
-  passes over the graph and gives the same derivative. Like ``gradient``, it can then overflow on very large
-  intermediate factors.
+  Column ``j`` is the derivative with respect to ``wrt[j]``. Computed by pushing the whole
+  identity through forward mode in one batched pass, then simplifying.
   """
   wrt = _wrt_input(wrt)
-  rows, columns = expr.type.storage_size, wrt.type.storage_size
-  if not rows or not wrt.type.dtype.is_floating or rows >= passes(0, columns) or not reverse_agrees((expr,)):
-    return forward_jacobian(expr, wrt)
-  (adjoints,) = sweeps(expr, (wrt,), np.eye(rows, dtype=np.bool_), vjp)
-  return _dense_jacobian(adjoints.reshape((rows, columns)), expr, wrt)
-
-
-def forward_jacobian(expr: Expr, wrt: Expr) -> Expr:
-  """``jacobian`` in forward mode whatever its shape."""
-  wrt = _wrt_input(wrt)
-  rows, columns = expr.type.storage_size, wrt.type.storage_size
-  if columns == 0:
-    return Expr.const(np.zeros((expr.size, wrt.size), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype)
-  seeds = Expr.const(np.eye(columns, dtype=wrt.type.dtype.numpy()).reshape((columns, *wrt.type.storage_shape)), dtype=wrt.type.dtype)
-  if wrt.type.pattern is not None:
-    seeds = pack(seeds, wrt.type.pattern, shape=(columns, *wrt.shape))
-  return _dense_jacobian(values(jvp_many(expr, wrt, seeds)).reshape((columns, rows)).T, expr, wrt)
-
-
-def _dense_jacobian(stored: Expr, expr: Expr, wrt: Expr) -> Expr:
-  """The Jacobian from its rows and columns that belong to stored entries."""
   if expr.type.pattern is not None or wrt.type.pattern is not None:
+    count = wrt.type.storage_size
+    compact = Expr.const(np.eye(count, dtype=wrt.type.dtype.numpy()).reshape((count, *wrt.type.storage_shape)), dtype=wrt.type.dtype)
+    seeds = pack(compact, wrt.type.pattern, shape=(count, *wrt.shape)) if wrt.type.pattern is not None else compact
+    tangent = values(jvp_many(expr, wrt, seeds)).reshape((count, expr.type.storage_size)).T
     indices = (stored_indices(expr.type)[:, None] * wrt.size + stored_indices(wrt.type)[None, :]).reshape(-1)
-    stored = _scatter_zero(stored, indices, (expr.size, wrt.size))
-  return simplify_cse_fixpoint(stored)
+    return simplify_cse_fixpoint(_scatter_zero(tangent, indices, (expr.size, wrt.size)))
+  if wrt.size == 0:
+    return Expr.const(np.zeros((expr.size, 0), dtype=expr.type.dtype.numpy()), dtype=expr.type.dtype)
+  seed_arr = np.eye(wrt.size, dtype=wrt.type.dtype.numpy()).reshape((wrt.size, *wrt.shape))
+  return simplify_cse_fixpoint(jvp_many(expr, wrt, Expr.const(seed_arr, dtype=wrt.type.dtype)).reshape((wrt.size, expr.size)).transpose((1, 0)))
 
 
 def gradient(expr: Expr, wrt: Expr) -> Expr:
@@ -82,7 +54,7 @@ def hessian(expr: Expr, wrt: Expr) -> Expr:
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
   """
-  return jacobian(to_dense(gradient(expr, wrt)).reshape((wrt.size,)), wrt)
+  return forward_jacobian(to_dense(gradient(expr, wrt)).reshape((wrt.size,)), wrt)
 
 
 def finite_difference(fun: Any, x: np.ndarray, eps: float = 1e-6) -> np.ndarray:
