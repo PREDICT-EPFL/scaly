@@ -122,14 +122,14 @@ def jacobian(expr: Expr, wrt: Expr, *, mode: Mode = "auto") -> Expr:
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
   Column ``j`` is the derivative with respect to ``wrt[j]``. Forward mode computes the columns in one batched pass.
-  With fewer than an eighth as many outputs as inputs, the entries are those of ``sparse_jacobian``, which chooses a
+  With fewer than a sixteenth as many outputs as inputs, the entries are those of ``sparse_jacobian``, which chooses a
   mode for each row. Like ``gradient``, they can then overflow on very large
   intermediate factors. ``mode="forward"`` or ``mode="reverse"`` computes every row in that mode instead.
   """
   wrt = _wrt_input(wrt)
   mode = _validate_mode(mode)
-  # Near the break-even of the estimate the single forward batch is faster, so sweeps must halve the passes.
-  if mode == "auto" and (2 * expr.type.storage_size >= _passes(0, wrt.type.storage_size) or not reverse_agrees((expr,))):
+  # The single forward batch is cheaper than the estimate says, so sweeps must need fewer than a quarter of its passes.
+  if mode == "auto" and (4 * expr.type.storage_size >= _passes(0, wrt.type.storage_size) or not reverse_agrees((expr,))):
     mode = "forward"
   if mode != "forward" and expr.type.dtype.is_floating and wrt.type.dtype.is_floating:
     return simplify_cse_fixpoint(to_dense(sparse_jacobian(expr, wrt, mode=mode)))

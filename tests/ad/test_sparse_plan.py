@@ -69,6 +69,11 @@ def _mixed_stage(x: Annotated[sc.VectorXd, 12]):
   return sc.concat([x.sin(), sc.sumsqr(x).reshape((1,))])
 
 
+@sc.function
+def _wide_stage(x: Annotated[sc.VectorXd, 20]):
+  return (x.sin() * x[::-1]).sum()
+
+
 @pytest.mark.parametrize(
   ("build", "n", "expected"),
   [
@@ -96,12 +101,11 @@ def test_long_rows_use_reverse_sweeps_when_they_need_fewer_passes(plans, build, 
 @pytest.mark.parametrize(
   ("build", "n", "expected"),
   [
-    (_rollout, 17, (2, 0)),
-    (_rollout, 16, None),
-    (_network(1), 12, (1, 0)),
-    (_network(2), 12, None),
-    (lambda x: sc.sumsqr(x), 9, (1, 0)),
-    (_mapped(1), 36, (1, 0)),
+    (_rollout, 33, (2, 0)),
+    (_rollout, 32, None),
+    (lambda x: sc.sumsqr(x), 17, (1, 0)),
+    (lambda x: sc.sumsqr(x), 16, None),
+    (lambda x: sc.vmap(_wide_stage, 3)(x.reshape((3, 20))), 60, (1, 0)),
   ],
 )
 def test_a_dense_jacobian_with_few_rows_is_computed_in_reverse(plans, build, n, expected):
@@ -159,11 +163,11 @@ def test_a_function_jacobian_takes_a_mode(plans, derivative):
 
 
 def test_a_dense_jacobian_computes_each_reverse_row_once():
-  w, x = sc.sym("w", (3, 32)), sc.sym("x", 32)
+  w, x = sc.sym("w", (3, 64)), sc.sym("x", 64)
   fn = ConcreteFunction._from_exprs("rows", [w, x], [sc.jacobian(w @ x, x)], ["w", "x"], ["jac"])
   assert executed(render_c_module(fn).program)[ProgramOp.MUL] <= 4 * w.size
-  point = np.random.default_rng(0).normal(size=(3, 32))
-  np.testing.assert_array_equal(fn(point, np.zeros(32)), point)
+  point = np.random.default_rng(0).normal(size=(3, 64))
+  np.testing.assert_array_equal(fn(point, np.zeros(64)), point)
 
 
 def test_a_dense_jacobian_of_a_linear_row_is_a_constant():

@@ -113,7 +113,7 @@ longer than its trajectory limit.
 
     By default, Scaly computes long rows of a Jacobian in reverse mode, as `sc.gradient`
     does, when it estimates that this is cheaper. `sc.sparse_jacobian` always makes this
-    choice, and `sc.jacobian` makes it with fewer than an eighth as many outputs as inputs.
+    choice, and `sc.jacobian` makes it with fewer than a sixteenth as many outputs as inputs.
 
     Reverse mode multiplies the partial derivatives from the output back to the
     input. A product of factors near `1e200` can overflow in that order and give

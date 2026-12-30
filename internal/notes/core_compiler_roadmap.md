@@ -1400,9 +1400,10 @@ Reverse mode computes the long rows of a Jacobian ([#96]). Two owners decide thi
 reads from the graph whether reverse mode gives the same derivative, with no list of supported
 operations. `_plan` then compares colored forward directions with reverse sweeps, and counts four
 directions as one sweep on every target, because differentiation may not read the target. The dense
-Jacobian uses the same plan when it has fewer rows than an eighth of its columns, because near the
-break-even its single forward batch was up to 2.4 times faster on la015. `mode="forward"` or
-`mode="reverse"` on either Jacobian skips both questions, for a user who knows better. Hessians have no
+Jacobian uses the same plan when it has fewer rows than a sixteenth of its columns, because its
+single forward batch was up to 2.4 times faster on la015 above that. The limit is not a target
+parameter of [#492], since differentiation may not read the target, and `mode` is its override.
+`mode="forward"` or `mode="reverse"` on either Jacobian skips both questions, for a user who knows better. Hessians have no
 such argument, because reverse over reverse has no known use. Each sweep seeds its
 rows with a condition, and reverse mode carries conditions through reductions, movement, sparse
 products, conditionals and loops for ordinary gradients too. Products of dense matrices keep them only
