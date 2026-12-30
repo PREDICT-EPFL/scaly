@@ -279,10 +279,11 @@ and the shift grows without bound.
 
 Small positive pivots are a problem too. A variable without curvature of its own
 has a pivot as small as \(\delta\), which adds a multiple of \(1/\delta\) to the
-shift of every variable coupled to it, whose steps then become tiny. Step 5
-therefore first raises the entries of a set \(R\) of variables:
+shift of the variables coupled to it that are eliminated later, whose steps then
+become tiny. Step 5 therefore first raises the entries of a set \(R\) of
+variables:
 
-- those whose own curvature is at most \(\delta\)
+- those whose own curvature \(|H_{ii}|\) is at most \(\delta\)
 - those the subproblem is expected to leave at a bound, where a larger entry does
   not change the step: they are within `qp_tol` of the bound and the gradient of
   the Lagrangian pushes them against it, or both of their bounds are that close
@@ -295,7 +296,11 @@ s_j=\begin{cases}1 & j\in R\\ \dfrac{2}{|H_{jj}|}\displaystyle\sum_{k\in R}|H_{j
 \]
 
 With these entries, eliminating all of \(R\) takes away at most half of the
-curvature \(|H_{jj}|\) of any other variable \(j\).
+curvature \(|H_{jj}|\) of any other variable \(j\). They grow with the couplings
+and with \(1/|H_{jj}|\), which has a cost at the extremes. PIQP reaches a bound
+only to within `qp_tol`, and a very large entry amplifies that error in the
+stationarity test. If \(H_{jj}\) is barely above \(\delta\), a free variable
+in \(R\) coupled to it takes tiny steps.
 
 The factorization eliminates the variables in an approximate minimum degree
 order, which keeps \(L\) sparse whatever order they are declared in. The pivots

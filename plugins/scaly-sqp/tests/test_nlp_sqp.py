@@ -339,6 +339,21 @@ def test_sqp_leaves_a_stationary_point_along_an_equality(hessian: str) -> None:
 
 
 @pytest.mark.solver("sqp")
+def test_sqp_keeps_the_damping_with_the_objective_hessian() -> None:
+  """The cost is concave along the equality. Correcting it without the damping ends in a failed line search."""
+
+  @sc.problem("sqp_objective_damping")
+  def problem(x: sc.Vector3d) -> sc.ProblemSpec[sc.Expr]:
+    cost = 0.5 * (x[2] ** 2 - x[0] ** 2 - x[1] ** 2) + x[1] * x[2] + 0.1 * x[0]
+    return sc.ProblemSpec(minimize=cost, eq=(x.sum() - 1.0,), lb=sc.const(-2.0), ub=sc.const(2.0))
+
+  solver = sc.solver(problem, "sqp", options={"hessian": "objective"})
+  x, *_ = solver((), x0=np.array([0.3, 0.2, 0.0]))
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  assert x.sum() == pytest.approx(1.0, abs=1e-6)
+
+
+@pytest.mark.solver("sqp")
 def test_sqp_raises_the_pivot_of_the_variable_it_belongs_to() -> None:
   """x[0] is coupled to the others, so a low-fill order eliminates it after at least two of them.
   Its pivot fails there, and one step must match the QP with that pivot raised in NumPy."""

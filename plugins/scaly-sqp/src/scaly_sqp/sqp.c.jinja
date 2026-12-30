@@ -175,7 +175,7 @@ definiteness by factorizing it in a low-fill order. While it is indefinite:
     its own leaves a tiny pivot, and dividing by it makes the shift of the
     variables coupled to it huge. So first raise the entry of every such
     variable, and of every variable held at a bound, which does not move in the
-    QP, to the sum of share[j] * |P[i, j]|. The share of a raised variable is 1.
+    QP, to at least the sum of share[j] * |P[i, j]|. The share of a raised variable is 1.
     That of another one is twice the sum of its couplings to raised variables
     over its own curvature, so that they take away at most half of it. Then
     raise every pivot below min_reg to its magnitude. #}
@@ -188,8 +188,8 @@ definiteness by factorizing it in a low-fill order. While it is indefinite:
       if (repair) {
 {# PIQP places a variable at its bound to within qp_tol. #}
         for (int i = 0; i < {{ n }}; ++i) { double pull = dual_buf[i] - lam_box[i]; int lower = x[i] - xlb[i] <= qp_tol, upper = xub[i] - x[i] <= qp_tol; raised[i] = fabs(P_x[P_diag[i]]) <= min_reg || (lower && (upper || pull > 0.0)) || (upper && pull < 0.0); share[i] = 0.0; row_sum[i] = 0.0; }
-        for (int j = 0; j < {{ n }}; ++j) for (int p = (int)P_p[j]; p < P_p[j + 1]; ++p) { int i = (int)P_i[p]; if (i != j) { if (raised[i]) share[j] += 2.0 * fabs(P_x[p]); if (raised[j]) share[i] += 2.0 * fabs(P_x[p]); } }
-        for (int i = 0; i < {{ n }}; ++i) share[i] = raised[i] ? 1.0 : share[i] / fabs(P_x[P_diag[i]]);
+        for (int j = 0; j < {{ n }}; ++j) for (int p = (int)P_p[j]; p < P_p[j + 1]; ++p) { int i = (int)P_i[p]; if (i != j) { if (raised[i]) share[j] += fabs(P_x[p]); if (raised[j]) share[i] += fabs(P_x[p]); } }
+        for (int i = 0; i < {{ n }}; ++i) share[i] = raised[i] ? 1.0 : 2.0 * share[i] / fabs(P_x[P_diag[i]]);
         for (int j = 0; j < {{ n }}; ++j) for (int p = (int)P_p[j]; p < P_p[j + 1]; ++p) { int i = (int)P_i[p]; if (i != j) { row_sum[i] += share[j] * fabs(P_x[p]); row_sum[j] += share[i] * fabs(P_x[p]); } }
         for (int i = 0; i < {{ n }}; ++i) if (raised[i]) { double entry = P_x[P_diag[i]]; P_x[P_diag[i]] = fmax(fabs(entry), row_sum[i]); shift = fmax(shift, P_x[P_diag[i]] - entry); }
       }
