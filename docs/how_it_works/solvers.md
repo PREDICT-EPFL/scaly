@@ -250,9 +250,9 @@ are equalities, the pattern of \(A^\top A\), where \(A=\nabla h(x_k)\).
    \(\delta\) is the `regularization` option and \(\nu=0\) at first. The
    \(\delta I\) term is always added.
 2. Factorize \(B=LDL^\top\) with a sparse factorization whose symbolic
-   analysis is also done at code generation[^ldl]. If every pivot is positive,
-   \(B\) is positive definite and goes to PIQP as it is. The factorization
-   stops at the first negative pivot.
+   analysis is also done at code generation[^ldl]. If no pivot is negative beyond
+   round-off, \(B\) goes to PIQP as it is. The factorization stops at the first
+   pivot that is.
 3. With equalities, start again from step 1 with \(\nu=1,10,100,\dots\), up to
    ten attempts in all. Adding \(\nu A^\top A\) leaves the curvature along the
    linearized constraints unchanged and makes \(B\) positive definite once
@@ -264,30 +264,38 @@ are equalities, the pattern of \(A^\top A\), where \(A=\nabla h(x_k)\).
 4. If no attempt succeeds, the exact Hessian has negative curvature along the
    constraints too. The wrapper evaluates the Hessian again with \(\lambda=0\),
    which is the objective Hessian, sets \(\nu=0\) and repeats step 2.
-5. If \(B\) is still indefinite, raise its diagonal. First raise the entry
-   \(B_{ii}\) of each variable that is at a bound and pushed against it to at
-   least \(\sum_{j\ne i}c_j|B_{ij}|\), where \(c_j\) is \(1\) if variable \(j\) is
-   also held at a bound and \(100\) otherwise. Then factorize once more, and
+5. If \(B\) is still indefinite, raise its diagonal. First raise the entries of
+   the variables that need it, as described below. Then factorize once more, and
    whenever a pivot \(d_k\) falls below \(\delta\), raise it to
    \(\max(|d_k|,\delta)\) and add the same amount to its diagonal entry, in the
    spirit of modified Cholesky methods[^nw].
 
 Without equalities, step 5 follows step 2 directly. With `hessian="objective"`,
-\(\lambda=0\) from the start.
+\(\lambda=0\) from the start, and step 5 follows the last attempt of step 3.
 
 Raising a small pivot to its magnitude, rather than clamping it to \(\delta\),
 matters in practice: dividing by near-zero pivots drives later pivots negative
-and the shift grows without bound. Variables held at a bound need the first part
-of step 5 for a similar reason. If they have no curvature of their own, their
-pivots are as small as \(\delta\), and each adds a multiple of \(1/\delta\) to
-the shift of the variables coupled to them, whose steps then become tiny. The
-subproblem is expected to leave such a variable at its bound, where a larger
-diagonal entry does not change the step.
+and the shift grows without bound.
 
-The factor \(100\) is a compromise. PIQP reaches a bound only to within `qp_tol`,
-and a larger factor would amplify that error in the stationarity test. With this
-one, a variable whose couplings are much stronger than its own curvature can
-still take short steps.
+Small positive pivots are a problem too. A variable without curvature of its own
+has a pivot as small as \(\delta\), which adds a multiple of \(1/\delta\) to the
+shift of every variable coupled to it, whose steps then become tiny. Step 5
+therefore first raises the entries of a set \(R\) of variables:
+
+- those whose own curvature is at most \(\delta\)
+- those the subproblem is expected to leave at a bound, where a larger entry does
+  not change the step: they are within `qp_tol` of the bound and the gradient of
+  the Lagrangian pushes them against it, or both of their bounds are that close
+
+For \(i\in R\), the entry \(H_{ii}\) of the Hessian is raised to
+\(\max(|H_{ii}|, \sum_{j\ne i}s_j|H_{ij}|)\), with
+
+\[
+s_j=\begin{cases}1 & j\in R\\ \dfrac{2}{|H_{jj}|}\displaystyle\sum_{k\in R}|H_{jk}| & \text{otherwise.}\end{cases}
+\]
+
+With these entries, eliminating all of \(R\) takes away at most half of the
+curvature \(|H_{jj}|\) of any other variable \(j\).
 
 The factorization eliminates the variables in an approximate minimum degree
 order, which keeps \(L\) sparse whatever order they are declared in. The pivots

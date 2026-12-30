@@ -288,6 +288,77 @@ def test_sqp_solves_a_shared_variable_at_every_position(hub: int, qp: str) -> No
   assert x[hub] == pytest.approx(1.0, abs=1e-4)
 
 
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("bounds", ["variables", "rows"])
+def test_sqp_solves_a_strongly_coupled_shared_variable(bounds: str) -> None:
+  """The other variables have no curvature of their own, whether their bounds are variable bounds or inequality rows."""
+
+  @sc.problem(f"sqp_strong_hub_{bounds}")
+  def problem(x: Annotated[sc.VectorXd, 7], coupling: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+    cost = 0.5 * (x[3] - 1) ** 2 + coupling * (2 + x[3]) * (x[:3].sum() + x[4:].sum())
+    if bounds == "rows":
+      return sc.ProblemSpec(minimize=cost, ineq=(sc.bounded(1.0 * x, lo=0.0, hi=2.0),))
+    return sc.ProblemSpec(minimize=cost, lb=sc.const(np.zeros(7)), ub=sc.const(np.full(7, 2.0)))
+
+  solver = sc.solver(problem, "sqp")
+  for coupling in (1.0, 100.0):
+    x, *_ = solver(coupling)
+    assert solver.stats().status == sc.ScalySolveStatus.OK, coupling
+    assert x[3] == pytest.approx(1.0, abs=1e-4)
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize(("upper", "slope"), [(2.0, 2.0), (0.0, 0.0)], ids=["pushed", "fixed"])
+def test_sqp_holds_variables_at_their_bounds(upper: float, slope: float) -> None:
+  """Three variables with little curvature cannot move, so the one coupled to them reaches its solution in one step."""
+
+  @sc.problem(f"sqp_held_{int(upper)}")
+  def problem(x: sc.Vector4d) -> sc.ProblemSpec[sc.Expr]:
+    cost = 0.5 * (x[0] - 1) ** 2 + 0.005 * sc.sumsqr(x[1:]) + (slope + x[0]) * x[1:].sum()
+    return sc.ProblemSpec(minimize=cost, lb=sc.const([-2.0, 0.0, 0.0, 0.0]), ub=sc.const([2.0, upper, upper, upper]))
+
+  solver = sc.solver(problem, "sqp")
+  x, *_ = solver(())
+  assert solver.stats().status == sc.ScalySolveStatus.OK and solver.stats().iter == 1
+  np.testing.assert_allclose(x, [1.0, 0.0, 0.0, 0.0], atol=1e-4)
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("hessian", ["exact", "objective"])
+def test_sqp_leaves_a_stationary_point_along_an_equality(hessian: str) -> None:
+  """The cost is concave along the equality and neither variable has curvature of its own."""
+
+  @sc.problem("sqp_concave_along_equality")
+  def problem(x: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=x[0] * x[1] + 0.1 * x[0], eq=(x[0] + x[1] - 1.0,), lb=sc.const(-2.0), ub=sc.const(2.0))
+
+  solver = sc.solver(problem, "sqp", options={"hessian": hessian})
+  x, *_ = solver((), x0=np.array([0.3, 0.2]))
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  np.testing.assert_allclose(x, [-1.0, 2.0], atol=1e-6)
+
+
+@pytest.mark.solver("sqp")
+def test_sqp_raises_the_pivot_of_the_variable_it_belongs_to() -> None:
+  """x[0] is coupled to the others, so a low-fill order eliminates it after at least two of them.
+  Its pivot fails there, and one step must match the QP with that pivot raised in NumPy."""
+  H = np.array([[-1.0, 0.3, 0.3, 0.3], [0.3, 1.0, 0.0, 0.0], [0.3, 0.0, 2.0, 0.0], [0.3, 0.0, 0.0, 3.0]])
+  g = np.array([1.0, -1.0, 0.5, 0.2])
+
+  @sc.problem("sqp_arrow")
+  def problem(x: sc.Vector4d) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=0.5 * sc.dot(x, sc.const(H) @ x) + sc.dot(sc.const(g), x), lb=sc.const(-10.0), ub=sc.const(10.0))
+
+  steps = []
+  for before in ([1, 2, 3], [1, 2], [1, 3], [2, 3]):
+    pivot = H[0, 0] - H[0, before] @ (H[0, before] / np.diag(H)[before])
+    raised = H.copy()
+    raised[0, 0] += abs(pivot) - pivot
+    steps.append(-np.linalg.solve(raised, g))
+  x, *_ = sc.solver(problem, "sqp", options={"max_iter": 1})(())
+  assert min(np.abs(x - step).max() for step in steps) < 1e-4
+
+
 def test_sqp_factorizes_the_race_car_once_in_a_low_fill_order() -> None:
   source = render_c_source(sc.solver(race_car_mpc, "sqp").function)
   factor = re.findall(r"static double ldl_x\[(\d+)\]", source)

@@ -65,8 +65,8 @@ static void {{ raw_symbol }}({{ signature }}) {
 {{ int_table('const int', 'normal_a', normal_a) }}
 {{ int_table('const int', 'normal_b', normal_b) }}
 {% endif %}
-  static int ldl_i[{{ [nnz_l, 1]|max }}], ldl_nz[{{ n }}], ldl_flag[{{ n }}], ldl_pattern[{{ n }}], held[{{ n }}];
-  static double ldl_x[{{ [nnz_l, 1]|max }}], ldl_y[{{ n }}], ldl_d[{{ n }}], row_sum[{{ n }}];
+  static int ldl_i[{{ [nnz_l, 1]|max }}], ldl_nz[{{ n }}], ldl_flag[{{ n }}], ldl_pattern[{{ n }}], raised[{{ n }}];
+  static double ldl_x[{{ [nnz_l, 1]|max }}], ldl_y[{{ n }}], ldl_d[{{ n }}], share[{{ n }}], row_sum[{{ n }}];
 {% if qp_mode == 'sparse' %}
   static piqp_csc P_csc = { {{ n }}, {{ n }}, {{ nnz_p }}, P_p, P_i, P_x };
 {% else %}
@@ -171,28 +171,31 @@ definiteness by factorizing it in a low-fill order. While it is indefinite:
     without shrinking the feasible SQP direction, which a diagonal shift does.
  2. If negative reduced curvature survives that, drop the constraint
     multipliers and use the objective Hessian.
- 3. Raise the diagonal and accept the result: first the entries of variables
-    pushed against a bound, then every pivot below min_reg to its magnitude.
-    Without the first part, such variables without curvature of their own leave
-    tiny pivots, which make the shift of the variables coupled to them huge.
-    PIQP places a variable at its bound only to within qp_tol, and its entry
-    multiplies that error in the stationarity, so the factor 100 is moderate. #}
-    double shift; int repair = 0;
+ 3. Raise the diagonal and accept the result. A variable without curvature of
+    its own leaves a tiny pivot, and dividing by it makes the shift of the
+    variables coupled to it huge. So first raise the entry of every such
+    variable, and of every variable held at a bound, which does not move in the
+    QP, to the sum of share[j] * |P[i, j]|. The share of a raised variable is 1.
+    That of another one is twice the sum of its couplings to raised variables
+    over its own curvature, so that they take away at most half of it. Then
+    raise every pivot below min_reg to its magnitude. #}
+    double shift = 0.0; int repair = 0;
 {% if nh %}
     double normal_shift = 0.0; int damping = 1;
 {% endif %}
     for (;;) {
-      shift = 0.0;
       for (int k = 0; k < {{ nnz_p }}; ++k) { int src = P_src[k]; P_x[k] = src >= 0 ? hess_buf[src] : 0.0; }
+      if (repair) {
+{# PIQP places a variable at its bound to within qp_tol. #}
+        for (int i = 0; i < {{ n }}; ++i) { double pull = dual_buf[i] - lam_box[i]; int lower = x[i] - xlb[i] <= qp_tol, upper = xub[i] - x[i] <= qp_tol; raised[i] = fabs(P_x[P_diag[i]]) <= min_reg || (lower && (upper || pull > 0.0)) || (upper && pull < 0.0); share[i] = 0.0; row_sum[i] = 0.0; }
+        for (int j = 0; j < {{ n }}; ++j) for (int p = (int)P_p[j]; p < P_p[j + 1]; ++p) { int i = (int)P_i[p]; if (i != j) { if (raised[i]) share[j] += 2.0 * fabs(P_x[p]); if (raised[j]) share[i] += 2.0 * fabs(P_x[p]); } }
+        for (int i = 0; i < {{ n }}; ++i) share[i] = raised[i] ? 1.0 : share[i] / fabs(P_x[P_diag[i]]);
+        for (int j = 0; j < {{ n }}; ++j) for (int p = (int)P_p[j]; p < P_p[j + 1]; ++p) { int i = (int)P_i[p]; if (i != j) { row_sum[i] += share[j] * fabs(P_x[p]); row_sum[j] += share[i] * fabs(P_x[p]); } }
+        for (int i = 0; i < {{ n }}; ++i) if (raised[i]) { double entry = P_x[P_diag[i]]; P_x[P_diag[i]] = fmax(fabs(entry), row_sum[i]); shift = fmax(shift, P_x[P_diag[i]] - entry); }
+      }
 {% if nh %}
       if (normal_shift > 0.0) for (int k = 0; k < {{ n_normal }}; ++k) P_x[normal_slot[k]] += normal_shift * jac_buf[normal_a[k]] * jac_buf[normal_b[k]];
 {% endif %}
-      if (repair) {
-        const double at_bound = fmax(sqp_tol, qp_tol);
-        for (int i = 0; i < {{ n }}; ++i) { double pull = dual_buf[i] - lam_box[i]; row_sum[i] = 0.0; held[i] = (pull > 0.0 && x[i] - xlb[i] <= at_bound) || (pull < 0.0 && xub[i] - x[i] <= at_bound); }
-        for (int j = 0; j < {{ n }}; ++j) for (int p = (int)P_p[j]; p < P_p[j + 1]; ++p) { int i = (int)P_i[p]; if (i != j) { row_sum[i] += (held[j] ? 1.0 : 100.0) * fabs(P_x[p]); row_sum[j] += (held[i] ? 1.0 : 100.0) * fabs(P_x[p]); } }
-        for (int i = 0; i < {{ n }}; ++i) if (held[i]) { double entry = P_x[P_diag[i]]; P_x[P_diag[i]] = fmax(fabs(entry), row_sum[i]); shift = fmax(shift, P_x[P_diag[i]] - entry); }
-      }
       for (int i = 0; i < {{ n }}; ++i) P_x[P_diag[i]] += min_reg;
       int definite = 1;
       for (int i = 0; i < {{ n }}; ++i) { ldl_flag[i] = -1; ldl_y[i] = 0.0; }
@@ -216,15 +219,16 @@ definiteness by factorizing it in a low-fill order. While it is indefinite:
 {# Raise a small pivot to its magnitude, never clamp it to min_reg: dividing
    by a near-zero pivot drives subsequent pivots negative and the shift
    runs away (9.4e19 -> 2.0e46 -> 4.8e89 on canonical race). #}
-        if (repair) { double raised = fmax(fabs(ldl_d[k]), min_reg); P_x[P_diag[ldl_perm[k]]] += raised - ldl_d[k]; shift = fmax(shift, raised - ldl_d[k]); ldl_d[k] = raised; }
+        if (repair) { double pivot = fmax(fabs(ldl_d[k]), min_reg); P_x[P_diag[ldl_perm[k]]] += pivot - ldl_d[k]; shift = fmax(shift, pivot - ldl_d[k]); ldl_d[k] = pivot; }
         else { definite = ldl_d[k] > -noise; ldl_d[k] = fmax(ldl_d[k], noise); }
       }
       if (definite) break;
 {% if nh %}
       if (damping) {
         if (normal_shift < 1e8) { normal_shift = normal_shift == 0.0 ? 1.0 : 10.0 * normal_shift; continue; }
-        normal_shift = 0.0; damping = 0;
+        damping = 0;
         if (exact_hessian) {
+          normal_shift = 0.0;
           double objective_hess_fe0 = scaly_clock_s();
           {{ hess_raw }}({{ objective_hess_args }}); n_eval_h++;
           stats_t_fe += scaly_clock_s() - objective_hess_fe0;
