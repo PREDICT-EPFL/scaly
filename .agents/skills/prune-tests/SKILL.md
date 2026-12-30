@@ -45,4 +45,5 @@ its examples must be kept.
    and `SUGGEST` flags as open work. Write new tests only when the caller asked for it.
 6. **Report to the caller** the tests deleted by reason, net lines removed, restored tests, reruns,
    the production code deleted, open `MUST KILL`, `REWRITE` and `SUGGEST` flags, the test count
-   before and after, and the final test result.
+   before and after, and the final test result. During `implement`, put the report in the
+   pull request description and skip a separate chat summary.

@@ -28,12 +28,16 @@ other than the maintainer who started you.
 
 ## Talking to the maintainer
 
-Assume the maintainer skips the entire transcript: every message stands on its own, and the pull
-request description stays current. Answer direct questions and otherwise work quietly, without
-narrating pushes, CI failures, rebases or reports from subagents. A turn that ends on a wait says
-so in one line. For a decision, use your question tool with the evidence, the choice and your
-recommendation. If blocked without an answer, stop your watches and end with **Needs you** and
-the exact action.
+Assume the maintainer reads only the [review handoff](#review-handoff). On every turn,
+including after a review, CI notification or message from another thread, answer direct
+questions and raise blockers and decisions immediately. For a decision, use your question tool
+with the evidence, the choice and your recommendation. If blocked without an answer, stop your
+watches and end with **Needs you** and the exact action.
+
+Otherwise work quietly. Keep results, decisions, measurements, test counts and review findings
+in the pull request description. If an update is required, name only the current activity.
+If the only reason to reply is a wait, the entire reply is one sentence such as “Waiting for CI on
+PR 751.” or “Waiting for the review of the fixes.” No recap or announcement of readiness.
 
 ## Start
 
@@ -47,7 +51,7 @@ Confirm with the maintainer who started you that it has stopped, then resume fro
 `PLAN.md` and the last comment on the issue. Read the thread and branch of each subagent that
 `PLAN.md` lists as running, and merge or discard its work before giving its files to anyone else.
 Without a `PLAN.md`, a pull request that is ready for review is at
-[Until it merges](#until-it-merges), and a draft shows its progress in its commits and
+[Checks and feedback](#checks-and-feedback), and a draft shows its progress in its commits and
 description. Never open a second pull request.
 
 **Otherwise, stop and report** if any of these holds:
@@ -127,8 +131,8 @@ subagent knows. It states:
   never `internal/notes/`
 - what it must not do: open a pull request, push, touch the tracker, file issues, weaken an
   assertion, regenerate the C snapshots, or widen its part
-- the report: its branch and head commit, what it did and decided, the test results, and anything
-  it found outside its part
+- one report to the calling thread alone with its branch and head commit, what it did and
+  decided, the test results, and anything it found outside its part
 
 Answer a subagent's question yourself, with `t3_pending_request`, when the issue or `PLAN.md`
 settles it, and pass a permission request on to the maintainer. Read each returned diff before
@@ -206,9 +210,11 @@ In this order:
    and batch the review fixes in one push before their delta check. On an `escalate` verdict, keep
    the pull request in draft and bring the evidence to the maintainer instead of redesigning on
    your own.
-7. **Hand over.** Check again that no other pull request that regenerates the snapshots has
-   become ready. Update the description and mark the pull request ready without another push,
-   unless an `escalate` verdict holds it in draft. Check that the issue's status is In review.
+7. **Mark ready on GitHub.** Check again that no other pull request that regenerates the
+   snapshots has become ready. Update the description and mark the pull request ready without
+   another push, unless an `escalate` verdict holds it in draft. Check that the issue's status
+   is In review.
+   Marking ready on GitHub does not trigger the review handoff.
 
 ## The description
 
@@ -229,16 +235,18 @@ order:
 6. **Measurements**, when the issue asked for them.
 7. `Closes #N`, or `Part of #N` for a part that lands early.
 
-Below it, a `<details>` block labelled with your model and effort (`<summary>Opus 5.5
-high</summary>`, then a blank line) holds the validation run, which model built which part, the
+Below it, a `<details>` block labelled with your model and effort in `<summary>`, followed
+by a blank line, holds the validation run, which model built which part, the
 commands behind each number, the pruning report, and each review finding with how you handled it.
 
 The title states the result in plain words. It becomes the commit on main.
 
-## Until it merges
+## Checks and feedback
 
-Watch the pull request with `watch_pull_request` and `until: "checks"`, and keep the watch between
-turns. Never merge or queue. The maintainer does both.
+Watch the pull request with `watch_pull_request` and `until: "checks"`. On a wake, check the
+current head and any outstanding reviews instead of restarting the watch or announcing the
+event. For a routine pause, [name only the wait](#talking-to-the-maintainer). Never merge or
+queue. The maintainer does both.
 
 - **CI fails:** fix and push. A failure the project lists as a known flake gets one rerun with
   `ci_rerun`.
@@ -256,10 +264,14 @@ turns. Never merge or queue. The maintainer does both.
   reproduction you have. For an item whose owner does not say so yet, add a line to that issue's
   scope instead, leaving its examples unchanged. Then unwatch.
 
-**The review handoff** is one message, sent when the pull request is ready for human review,
+## Review handoff
+
+Send one message when the pull request is ready for human review,
 checks are green on the current head and all delegated work, reviews and delta checks are done.
-Several pull requests get one handoff when all are ready, unless one must land early. A blocker
-that needs a maintainer, or an `escalate` verdict, is raised at once, even on a draft. Link the
+Stop the watch with `unwatch_pull_request` before handing back to the maintainer.
+If a coordinator was named at launch, send the first handoff only to that thread. The maintainer
+gets one handoff when all pull requests are ready, unless one must land early.
+Raise blockers that need a maintainer and `escalate` verdicts at once, even on a draft. Link the
 pull request, state its review and CI status, then answer one question:
 
 > If the maintainer had only two minutes to review my work, where would I want them to look,
@@ -267,10 +279,10 @@ pull request, state its review and CI status, then answer one question:
 
 Lead with that point and what is at stake. Always flag a missing review or an unresolved
 decision. Do not recap the description, and when nothing stands out, send the status line alone.
-After a round of maintainer review, send a fresh handoff once every comment is answered and the
-head meets the same conditions, with the comments you interpreted or dispute and anything from
-the earlier handoff that still applies. A push, a green rerun or a message from another thread
-alone warrants none.
+After a round of maintainer review, send a fresh handoff directly to the maintainer once every
+comment is answered and the head meets the same conditions. Include the comments you interpreted
+or dispute and anything from the earlier handoff that still applies. A push, a green rerun or
+a message from another thread alone warrants none.
 
 ## Landing a part early
 

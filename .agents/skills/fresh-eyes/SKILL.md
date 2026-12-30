@@ -27,6 +27,9 @@ the thread that built them has the same blind spot.
 3. **Ask one question.** What here could be deleted, merged, or replaced by a general step that
    already exists?
 
-4. **Sort and report.** Sort every finding into "act on" or "note". Bring the synthesis to the
-   maintainer (or fold accepted simplifications into the branch before its regular `cross-review`),
-   and record the synthesis in the issue or pull request when it changes the branch.
+4. **Sort and report.** Sort every finding into "act on" or "note" before reporting. For a
+   standalone audit, send the maintainer one synthesis. During implementation, fold accepted
+   simplifications into the branch before `cross-review` and raise only decisions that need
+   the maintainer. During implementation, record the synthesis in the pull request description
+   even when nothing changes. For a standalone audit that changes the branch, record it in the
+   issue or pull request.

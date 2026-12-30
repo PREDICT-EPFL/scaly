@@ -53,6 +53,24 @@ out of the API page (as `docs/api/core.md` does for `Expr.opaque` and `Function.
 keep roadmap or migration wording out of any docstring that renders. A known limitation of a
 finished feature is different: document it next to the behaviour it affects.
 
+## Talking to the maintainer
+
+Answer direct questions and raise blockers and decisions as soon as the maintainer needs to act.
+Otherwise work quietly, including when a check finishes or another thread sends a message.
+If an update is required, name only the current activity. When the only reason to reply is
+that a turn must end on a wait, give one sentence naming the wait. Save conclusions for one
+self-contained handoff.
+
+The thread implementing a pull request owns its watch and asks the maintainer directly for
+decisions. Delegated subagents report to their parent, which owns any watch and asks on their
+behalf. Never watch the same pull request from two threads.
+
+For a batch of top-level implementation threads, name the coordinating thread in each launch
+message. Each implementer sends its first review handoff only to that coordinator. The
+coordinator collects results without echoing receipts or decisions and sends one handoff
+when the batch is ready, unless a part must land early. Keep each pull request's status and
+review guidance. After maintainer feedback, the implementer hands the fixes back directly.
+
 ## Issues, pull requests and review
 
 What planning, implementing or reviewing a Scaly change needs to know, whatever workflow drives it:

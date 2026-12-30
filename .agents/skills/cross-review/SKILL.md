@@ -170,7 +170,9 @@ Reviewed by <model> (<effort>) at <commit>; fixes confirmed at <commit>. Open: <
 A big-picture review appears on that line with its verdict, and its `update-downstream` or
 `escalate` items are listed right underneath under *Review*.
 
-Report the findings and how you handled each one to the caller. If a reviewer failed, timed out,
+Return one report to the caller with the findings and how you handled each one. During
+`implement`, put it in the pull request description and skip a separate chat summary.
+Raise `escalate` immediately. If a reviewer failed, timed out,
 was cut short or hit a usage limit, mark it missing on the review line and tell the caller. Retry
 a missing review once. If it is still missing, the pull request may be marked ready only with
 that stated first under *Review* in its description, and the maintainer decides whether to merge
