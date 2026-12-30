@@ -491,7 +491,7 @@ def _rule(node: Expr, op: str | None, support_of: Callable[[Expr], Support]) -> 
   if op == "matmul":
     if node.attrs.get("sampled") is not None:
       return None  # The declared sample bounds support without forming the unsampled Boolean product.
-    x, y = node.args
+    x, y = node.args[:2]
     if not node.size or x.shape[-1] == 0:
       return frozenset()
     a, b = support_of(x), support_of(y)

@@ -63,7 +63,7 @@ yields \(J^Tw\). Every derivative request is built from these two passes:
 | ------------------------------------------- | ----------------------------------------------------- |
 | `sc.forward`, `sc.jvp`                      | One forward pass                                      |
 | `sc.adjoint`, `sc.vjp`, `sc.gradient`       | One reverse pass                                      |
-| `sc.jacobian`                               | One batched forward pass seeded with the identity     |
+| `sc.jacobian`                               | One batched forward pass seeded with the identity, or a reverse sweep per row when there are few |
 | `sc.hessian`                                | Forward over reverse: the Jacobian of the gradient    |
 | `sc.sparse_jacobian`                        | A colored forward pass, and reverse sweeps for long rows |
 | `sc.sparse_hessian`                         | Forward over reverse, seeded by star coloring         |
@@ -208,7 +208,8 @@ loops, while reverse sweeps run one after another. The estimate therefore counts
 four forward directions as one pass and each sweep as one, on every processor. The
 longest rows go to reverse mode if the total is then smaller. A single dense row
 is computed in reverse from five entries on, and a dense block with as many rows
-as columns stays in forward mode.
+as columns stays in forward mode. `sc.jacobian` makes the same comparison with all
+its rows and columns, and computes either every row in reverse or none.
 
 The two modes must also give the same derivative, apart from the
 [overflow and underflow](../guide/derivatives.md#jacobians-and-flattened-dimensions) and the

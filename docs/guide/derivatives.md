@@ -92,11 +92,12 @@ layouts. Sparse Hessians accept `triangle="full"`, `"lower"`, or `"upper"`.
 
 !!! note "Very large or very small intermediate factors"
 
-    `sc.sparse_jacobian` computes long rows in reverse mode, as `sc.gradient`
-    does, when that takes fewer passes than forward mode. The partial derivatives
-    are then multiplied from the output back to the input. A product of factors
-    near `1e200` can overflow in that order and give `inf` or NaN, even where
-    `sc.jacobian`, which multiplies them from the input on, stays finite. For
+    `sc.jacobian` with few outputs and many inputs, and the long rows of
+    `sc.sparse_jacobian`, are computed in reverse mode, as `sc.gradient` is, when
+    that takes fewer passes than forward mode. The partial derivatives are then
+    multiplied from the output back to the input. A product of factors near
+    `1e200` can overflow in that order and give `inf` or NaN, even where
+    `sc.forward`, which multiplies them from the input on, stays finite. For
     example, the derivative of `((x * 1e-200) * 1e200) * 1e200` is `1e200`, but
     reverse mode first forms `1e200 * 1e200`. In the same way, a product of factors
     near `1e-200` can underflow to zero, and a division by a value near `1e-310` can
@@ -510,7 +511,7 @@ derivative, and a gradient of an integer or `bool` value raises `TypeError`.
 Matrix products can propagate a nonfinite partial through a zero coefficient.
 For example, `(x @ M).sqrt().sum()` with a zero column in `M` can give a NaN
 gradient even when the composed function has a finite derivative. The rows that
-`sc.sparse_jacobian` computes in reverse mode skip the zeros of a constant `M`,
-so they can be finite where `sc.jacobian` gives NaN.
+`sc.jacobian` and `sc.sparse_jacobian` compute in reverse mode skip the zeros of
+a constant `M`, so they can be finite where `sc.gradient` gives NaN.
 
 See [How differentiation works](../how_it_works/autodiff.md) for the algorithms.

@@ -1076,15 +1076,22 @@ def _reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
 
 def _matmul(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   x, y = node.args[:2]
-  if len(node.args) > 2 or "sampled" in node.attrs or x.type.pattern is not None or y.type.pattern is not None:
+  if "sampled" in node.attrs or x.type.pattern is not None or y.type.pattern is not None:
     return sparse_product(self, node, coords)
   batch = node.shape[: len(node.shape) - (len(x.shape) > 1) - (len(y.shape) > 1)]
   outer, rest = coords[: len(batch)], iter(coords[len(batch) :])
   i = (next(rest),) if len(x.shape) > 1 else ()
   j = (next(rest),) if len(y.shape) > 1 else ()
   k = self.range(Dense(x.shape[-1]), axis_type=AxisType.REDUCE)
-  reads = [(x, (*_broadcast(outer, batch, x.shape[:-2]), *i, k)), (y, (*_broadcast(outer, batch, y.shape[:-2]), k, *j))]
-  return reads, lambda v: reduce("add", alu(ProgramOp.MUL, v[0], v[1]), (k,))
+  at = (*_broadcast(outer, batch, x.shape[:-2]), *i, k), (*_broadcast(outer, batch, y.shape[:-2]), k, *j)
+
+  def build(v: list) -> RangeNode:
+    term = alu(ProgramOp.MUL, v[0], v[1])
+    if len(v) > 2:
+      term = alu(ProgramOp.SELECT, alu(ProgramOp.AND, v[2], v[3]), term, const(0, node.type.dtype))
+    return reduce("add", term, (k,))
+
+  return list(zip(node.args, at * 2)), build
 
 
 def _reshape(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:

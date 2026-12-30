@@ -14,6 +14,7 @@ from ..ir.expr import (
   _index_values,
   _scatter_zero,
   _uniform,
+  broadcast_to,
   callees_of,
   concat,
   from_dense,
@@ -21,7 +22,7 @@ from ..ir.expr import (
   invocation_key,
   matmul,
   pack,
-  sampled_conditions,
+  matmul_conditions,
   scatter,
   stack,
   to_dense,
@@ -188,7 +189,7 @@ def _pushforward(outputs: Sequence[Expr], seeds: dict[Expr, Expr], nseed: int, c
         if len(d) == 1:
           tangent = move_mask(d[0], lambda t: _pushforward_rule(expr, [t], nseed, callee))
         elif expr.op == ExprOp.MATMUL and any(_mask_of(t) is not None for t in d):
-          weights = matmul(*(_coefficient_activity(arg) for arg in args), sampled=expr.attrs.get("sampled"), conditions=sampled_conditions(expr))
+          weights = matmul(*(_coefficient_activity(arg) for arg in args), sampled=expr.attrs.get("sampled"), conditions=matmul_conditions(expr))
           tangent = carry_masks(
             d,
             lambda seeds: _pushforward_rule(expr, seeds, nseed, callee),
@@ -312,10 +313,12 @@ def _pushforward_rule(expr: Expr, d: Sequence[Expr], nseed: int, callee: str) ->
   if op == ExprOp.CONCAT:
     return concat(d, axis=expr.attrs.get("axis", 0) + 1)
   if op == ExprOp.MATMUL:
-    if expr.attrs.get("sampled") is not None:
+    sampled = expr.attrs.get("sampled")
+    if sampled is None and len(expr.args) > 2:
+      return _jvp_many_conditioned_matmul(expr, d, nseed)
+    if sampled is not None:
       terms = []
-      sampled = expr.attrs.get("sampled")
-      cx, cy = sampled_conditions(expr)
+      cx, cy = matmul_conditions(expr)
       if not _is_zero_const(d[0]):
         mask = operand_mask(d[0])
         terms.append(
@@ -335,6 +338,28 @@ def _pushforward_rule(expr: Expr, d: Sequence[Expr], nseed: int, callee: str) ->
       return _jvp_many_matmul_left(args[0], args[1], d[0], nseed)
     return _jvp_many_matmul_left(args[0], args[1], d[0], nseed) + _jvp_many_matmul_right(args[0], args[1], d[1], nseed)
   raise NotImplementedError(f"JVP for op {op!r} in callee {callee!r} is not implemented")
+
+
+def _jvp_many_conditioned_matmul(expr: Expr, d: Sequence[Expr], nseed: int) -> Expr:
+  """The tangents of a dense product whose terms have conditions. Each tangent's own condition joins its operand's."""
+  primal, conditions = expr.args[:2], matmul_conditions(expr)
+  batch = max(len(x.shape) for x in primal)
+
+  def seeded(value: Expr | None) -> Expr | None:
+    return None if value is None else value.reshape((*(1,) * (batch - len(value.shape) + 1), *value.shape))
+
+  terms = []
+  for i, tangent in enumerate(d):
+    if _is_zero_const(tangent):
+      continue
+    shape = (nseed, *(1,) * (batch - len(primal[i].shape)), *primal[i].shape)
+    own, mask, other = seeded(conditions[i]), operand_mask(tangent), seeded(primal[1 - i])
+    assert other is not None
+    own = None if own is None else broadcast_to(own, shape)
+    pair = [(tangent.reshape(shape), _both(own, None if mask is None else mask.reshape(shape))), (other, seeded(conditions[1 - i]))]
+    (x, cx), (y, cy) = pair if i == 0 else reversed(pair)
+    terms.append(matmul(x, y, conditions=(cx, cy)))
+  return terms[0] if len(terms) == 1 else terms[0] + terms[1]
 
 
 def _jvp_many_matmul_left(x: Expr, y: Expr, dx: Expr, nseed: int) -> Expr:

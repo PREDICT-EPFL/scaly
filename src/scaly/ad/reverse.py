@@ -20,7 +20,7 @@ from ..ir.expr import (
   sparsify,
   matmul,
   scatter,
-  sampled_conditions,
+  matmul_conditions,
   pack,
   _scatter_zero,
   topo,
@@ -34,6 +34,7 @@ from ..ir.types import CanonicalPattern, dtypes, stored_indices
 from .calls import _accumulate, _call_vjp, _cond_vjp, _loop_vjp, trajectory_over_limit
 from .rules import (
   ELEMENTWISE,
+  activity,
   operand_mask,
   _masked,
   carry_mask,
@@ -221,8 +222,10 @@ def _local_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None = None) -> 
   if expr.op == ExprOp.CONCAT:
     return _concat_vjp(cot, args, expr.attrs.get("axis", 0))
   if expr.op == ExprOp.MATMUL:
-    if operand_mask(cot) is not None or any(arg.type.pattern is not None for arg in args):
-      return (*_stored_matmul_vjp(args[0], args[1], cot, active, sampled_conditions(expr)), *(None,) * (len(args) - 2))
+    if any(arg.type.pattern is not None for arg in args):
+      return (*_stored_matmul_vjp(args[0], args[1], cot, active, matmul_conditions(expr)), *(None,) * (len(args) - 2))
+    if operand_mask(cot) is not None or len(args) > 2:
+      return (*_conditioned_matmul_vjp(args[0], args[1], cot, matmul_conditions(expr)), *(None,) * (len(args) - 2))
     return _matmul_vjp(args[0], args[1], cot)
   if expr.op == ExprOp.CALL:
     return _call_vjp(expr, cot, active, pullback=vjp)
@@ -264,13 +267,7 @@ def _stored_movement_vjp(expr: Expr, cot: Expr) -> Expr:
 def _stored_matmul_vjp(
   x: Expr, y: Expr, cot: Expr, active: tuple[int, ...] | None, conditions: tuple[Expr | None, Expr | None]
 ) -> tuple[Expr | None, ...]:
-  if (
-    max(len(x.shape), len(y.shape)) > 2
-    or x.type.pattern is None
-    and y.type.pattern is None
-    or operand_mask(cot) is not None
-    and (_has_zeros(x) or _has_zeros(y))
-  ):
+  if max(len(x.shape), len(y.shape)) > 2 or operand_mask(cot) is not None and (_known_nonzeros(x) is not None or _known_nonzeros(y) is not None):
     return _batched_stored_matmul_vjp(x, y, cot, active, conditions)
   if x.type.pattern is not None and y.type.pattern is not None:
     active = (0, 1) if active is None else active
@@ -316,76 +313,106 @@ def _stored_matmul_vjp(
 def _batched_stored_matmul_vjp(
   x: Expr, y: Expr, cot: Expr, active: tuple[int, ...] | None, conditions: tuple[Expr | None, Expr | None]
 ) -> tuple[Expr | None, Expr | None]:
-  a = x.reshape((1, *x.shape)) if len(x.shape) == 1 else x
-  b = y.reshape((*y.shape, 1)) if len(y.shape) == 1 else y
+  a, b = _as_matrices(x, y)
   # A sampled product of dense matrices needs a batch axis.
   batch = (a @ b).shape[:-2] or (1,)
   (c,) = carry_mask(cot, lambda v: (v.reshape((*batch, a.shape[-2], b.shape[-1])),))
   assert c is not None
   active = (0, 1) if active is None else active
-
-  def transpose(value: Expr | None) -> Expr | None:
-    return None if value is None else value.transpose((*range(len(value.shape) - 2), len(value.shape) - 1, len(value.shape) - 2))
-
   condition = operand_mask(c)
 
   def adjoint(operand: Expr, factor: Expr, own: Expr | None, other: Expr | None, shape: tuple[int, ...], left: bool) -> Expr:
-    coefficient = transpose(factor)
-    assert coefficient is not None
-    dense, whole = operand.type.pattern is None, other is None and not _has_zeros(factor)
-    # The cotangent is zero where its condition is false, and a finite factor keeps that zero.
-    finite = whole and factor.value is not None and bool(np.isfinite(factor.value).all())
-    if dense and other is None and (condition is None or finite):
+    coefficient, other = _swap_axes(factor), None if other is None else _swap_axes(other)
+    dense = operand.type.pattern is None
+    if dense and other is None and condition is None:
       result = c @ coefficient if left else coefficient @ c
     else:
-      # A masked-out term must add nothing even against an infinite coefficient, which a dense product cannot skip.
       if coefficient.type.pattern is None and (condition is not None or other is not None):
         # Its structural zeros are absent terms too. The batch entries share one pattern, so a zero that
         # only some of them have needs a condition.
-        support, dense_shape = coefficient.support, coefficient.shape
+        present = _known_nonzeros(coefficient)
         coefficient = sparsify(coefficient)
-        if support is not None and len(support) < coefficient.type.storage_size:
-          present = np.zeros(dense_shape, dtype=np.bool_)
-          present.reshape(-1)[support_indices(support)] = True
-          other = as_expr(present) if other is None else other & as_expr(present)
         assert coefficient.type.pattern is not None
+        if present is not None and np.count_nonzero(present) < coefficient.type.storage_size:
+          other = as_expr(present) if other is None else other & as_expr(present)
         other = None if other is None else from_dense(other, coefficient.type.pattern)
       m, n = operand.shape[-2:]
       entries = (tuple(i for i in range(m) for _ in range(n)), tuple(j for _ in range(m) for j in range(n)))
       pattern = operand.type.pattern or CanonicalPattern((m, n), *entries)
-      result = _masked_sampled_matmul(c, coefficient, pattern, None if dense else own, other, left=left, activity=not (dense and whole))
+      result = _masked_sampled_matmul(c, coefficient, pattern, None if dense else own, other, left=left)
       if dense:
         result = move_mask(result, to_dense)
-    if dense and whole and condition is not None:
-      result = where(condition.any(axis=-1 if left else -2, keepdims=True), result, zeros_like(result))
     if dense and own is not None:
       result = where(own, result, zeros_like(result))
     return move_mask(result, lambda t: _unbroadcast(t, operand.shape, t.shape).reshape(shape))
 
   cx, cy = conditions
-  da = adjoint(a, b, cx, transpose(cy), x.shape, True) if 0 in active else None
-  db = adjoint(b, a, cy, transpose(cx), y.shape, False) if 1 in active else None
+  da = adjoint(a, b, cx, cy, x.shape, True) if 0 in active else None
+  db = adjoint(b, a, cy, cx, y.shape, False) if 1 in active else None
   return da, db
 
 
-def _has_zeros(x: Expr) -> bool:
-  """Whether some entries of a dense matrix or vector are zero whatever the input values."""
-  return x.type.pattern is None and x.support is not None and len(x.support) < x.size
+def _conditioned_matmul_vjp(x: Expr, y: Expr, cot: Expr, conditions: tuple[Expr | None, Expr | None]) -> tuple[Expr, Expr]:
+  """The adjoints of a dense product when its cotangent or its terms have conditions.
+
+  A term whose condition is false must add nothing, even against an infinite factor.
+  """
+  a, b = _as_matrices(x, y)
+  c = move_mask(cot, lambda v: v.reshape((*(a @ b).shape[:-2], a.shape[-2], b.shape[-1])))
+  condition = operand_mask(c)
+
+  def adjoint(operand: Expr, factor: Expr, own: Expr | None, other: Expr | None, shape: tuple[int, ...], left: bool) -> Expr:
+    coefficient, other = _swap_axes(factor), None if other is None else _swap_axes(other)
+
+    def product(p: Expr, q: Expr, terms: tuple[Expr | None, Expr | None] = (None, None)) -> Expr:
+      return matmul(p, q, conditions=terms) if left else matmul(q, p, conditions=terms[::-1])
+
+    present = _known_nonzeros(coefficient)
+    if present is not None:  # The structural zeros of the factor are absent terms too.
+      other = as_expr(present) if other is None else other & as_expr(present)
+    # The cotangent is zero where its condition is false, and a finite constant without zeros keeps that zero.
+    finite = other is None and factor.value is not None and bool(np.isfinite(factor.value).all())
+    result = product(c, coefficient) if finite else product(c, coefficient, (condition, other))
+    # Activity counts structural paths, independently of coefficient values or cancellation.
+    if other is not None:
+      result = where(cast(product(activity(c), cast(other, c.type.dtype)), dtypes.bool_), result, zeros_like(result))
+    elif condition is not None:
+      result = where(condition.any(axis=-1 if left else -2, keepdims=True), result, zeros_like(result))
+    if own is not None:
+      result = where(own, result, zeros_like(result))
+    return move_mask(result, lambda t: _unbroadcast(t, operand.shape, t.shape).reshape(shape))
+
+  cx, cy = conditions
+  return adjoint(a, b, cx, cy, x.shape, True), adjoint(b, a, cy, cx, y.shape, False)
 
 
-def _masked_sampled_matmul(
-  cot: Expr, coefficient: Expr, pattern: CanonicalPattern, own: Expr | None, other: Expr | None, *, left: bool, activity: bool = True
-) -> Expr:
+def _as_matrices(x: Expr, y: Expr) -> tuple[Expr, Expr]:
+  return x.reshape((1, *x.shape)) if len(x.shape) == 1 else x, y.reshape((*y.shape, 1)) if len(y.shape) == 1 else y
+
+
+def _swap_axes(x: Expr) -> Expr:
+  return x.transpose((*range(len(x.shape) - 2), len(x.shape) - 1, len(x.shape) - 2))
+
+
+def _known_nonzeros(x: Expr) -> np.ndarray | None:
+  """Where a dense matrix or vector may be nonzero, or ``None`` if that is everywhere."""
+  if x.type.pattern is not None or x.support is None or len(x.support) == x.size:
+    return None
+  present = np.zeros(x.shape, dtype=np.bool_)
+  present.reshape(-1)[support_indices(x.support)] = True
+  return present
+
+
+def _masked_sampled_matmul(cot: Expr, coefficient: Expr, pattern: CanonicalPattern, own: Expr | None, other: Expr | None, *, left: bool) -> Expr:
   """The adjoint of one operand of a sampled product: ``own`` and ``other`` are the primal's
-  conditions on that operand and, transposed, on the coefficient. Without ``activity`` it has no
-  condition of its own."""
+  conditions on that operand and, transposed, on the coefficient."""
   conditions = (operand_mask(cot), other)
 
   def product(c: Expr, factor: Expr) -> Expr:
     return matmul(c, factor, sampled=pattern, conditions=conditions) if left else matmul(factor, c, sampled=pattern, conditions=conditions[::-1])
 
   result = product(cot, coefficient)
-  if activity and any(c is not None for c in conditions):
+  if any(c is not None for c in conditions):
     # Activity counts structural paths, independently of coefficient values or cancellation.
     paths = product(_masked(cot, _ones_like), _ones_like(coefficient))
     result = where(cast(paths, dtypes.bool_), result, zeros_like(result))
@@ -430,15 +457,8 @@ def _matmul_vjp(x: Expr, y: Expr, cot: Expr) -> tuple[Expr, Expr]:
     return y @ cot, x.reshape((x.shape[0], 1)) @ cot.reshape((1, y.shape[1]))
   if len(x.shape) == 2 and len(y.shape) == 2:
     return cot @ y.T, x.T @ cot
-  a = x.reshape((1, *x.shape)) if len(x.shape) == 1 else x
-  b = y.reshape((*y.shape, 1)) if len(y.shape) == 1 else y
+  a, b = _as_matrices(x, y)
   batch = (a @ b).shape[:-2]
   c = cot.reshape((*batch, a.shape[-2], b.shape[-1]))
-
-  def transpose(value):
-    axes = list(range(len(value.shape)))
-    axes[-2:] = axes[-2:][::-1]
-    return value.transpose(tuple(axes))
-
-  da, db = c @ transpose(b), transpose(a) @ c
+  da, db = c @ _swap_axes(b), _swap_axes(a) @ c
   return _unbroadcast(da, a.shape, da.shape).reshape(x.shape), _unbroadcast(db, b.shape, db.shape).reshape(y.shape)

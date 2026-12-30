@@ -186,7 +186,7 @@ def _evaluate(e: Expr, args: list[np.ndarray]) -> np.ndarray | np.generic | None
         else (np.iinfo(e.type.dtype.numpy()).min if kind == "max" else np.iinfo(e.type.dtype.numpy()).max),
       )
   elif e.op == ExprOp.MATMUL:
-    out = args[0] @ args[1]
+    out = args[0] @ args[1] if len(args) == 2 else None  # A condition may skip an infinite term.
   elif e.op in ELEMENTWISE:
     out = ELEMENTWISE[e.op].numpy(*args)
   else:

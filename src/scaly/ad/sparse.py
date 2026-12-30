@@ -27,7 +27,7 @@ from ..ir.expr import (
   values as stored_values,
 )
 from ..passes.expr import cse, simplify, simplify_cse_fixpoint
-from .derivatives import gradient, jacobian
+from .derivatives import forward_jacobian, gradient, passes
 from .calls import _call_jvp_many_const_function, _call_sweeps_function, _pack_jvp_maps, map_window, sweeps
 from .forward import _pushforward, jvp_many
 from .reverse import reverse_agrees, vjp
@@ -106,13 +106,13 @@ class _Compact:
 
 
 def sparse_jacobian_reference(expr: Expr, wrt: Expr) -> Expr:
-  """Reference sparse Jacobian path: build the dense Jacobian and keep its structural nonzeros.
+  """Reference sparse Jacobian path: build the dense Jacobian in forward mode and keep its structural nonzeros.
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
   """
 
   sparsity = jacobian_sparsity(expr, wrt)
-  dense = jacobian(expr, wrt)
+  dense = forward_jacobian(expr, wrt)
   flat = np.asarray(sparsity.rows, dtype=np.int64) * wrt.size + np.asarray(sparsity.cols, dtype=np.int64)
   return _Compact(sparsity, gather(dense, flat)).leaf()
 
@@ -176,14 +176,7 @@ class _Plan:
 
   @property
   def passes(self) -> int:
-    forward = self.directions - len(self.seeds)
-    return len(self.seeds) + -(-forward // _DIRECTIONS_PER_SWEEP)
-
-
-# A forward direction is cheaper than a reverse sweep: a batch shares the primal work and its loops vectorize, while
-# sweeps run one after another. Four to one is an estimate that holds for every target, because differentiation may not
-# read the target. It equals the vector width that lowering assumes when the C compiler chooses the lanes.
-_DIRECTIONS_PER_SWEEP = 4
+    return passes(len(self.seeds), self.directions - len(self.seeds))
 
 
 def _color_count(colors: tuple[int, ...]) -> int:
@@ -228,7 +221,7 @@ def _plan(blocks: Sequence[SparsityPattern], result: Expr) -> _Plan:
   _, starts, counts = np.unique(cols[by_column], return_index=True, return_counts=True)
   shared = np.zeros(size + 1, dtype=np.int64)
   np.maximum.at(shared, rank[rows[by_column]] + 1, np.arange(1, rows.size + 1) - np.repeat(starts, counts))
-  bound = -(-longest.sum(axis=0) // _DIRECTIONS_PER_SWEEP) + np.maximum.accumulate(shared)
+  bound = passes(np.maximum.accumulate(shared), longest.sum(axis=0))
   best = int(np.argmin(bound))
   forward = np.zeros(size, dtype=bool)
   if not best or not reverse_agrees((result,)):
@@ -313,7 +306,7 @@ def sparse_jacobian(expr: Expr, wrt: Expr) -> Expr:
 
   Either way, long rows are computed in reverse mode when that takes fewer passes over the graph and
   gives the same derivative. Like ``gradient``, these rows can overflow on very large intermediate
-  factors where ``jacobian`` stays finite.
+  factors where ``jvp`` stays finite.
   """
   return _sparse_jacobian(expr, wrt).leaf()
 

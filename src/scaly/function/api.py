@@ -251,6 +251,9 @@ def jacobian(
   """Build a dense Jacobian for an Expr or a named Function output.
 
   For an expression source, ``wrt`` must be an independent input.
+
+  With few outputs and many inputs it is computed in reverse mode when that takes fewer passes. Like
+  ``gradient``, it can then overflow on very large intermediate factors where ``forward`` stays finite.
   """
   if isinstance(source, Expr):
     return _jacobian_expr(source, _expr_wrt("jacobian", args, wrt, of, name))
@@ -367,7 +370,7 @@ def sparse_jacobian(
   listing the same coordinates in the order the caller wants.
 
   Long rows are computed in reverse mode when that takes fewer passes. Like ``gradient``, they can
-  overflow on very large intermediate factors where ``jacobian`` stays finite.
+  overflow on very large intermediate factors where ``forward`` stays finite.
   """
   if isinstance(source, Expr):
     if layout != "csc":

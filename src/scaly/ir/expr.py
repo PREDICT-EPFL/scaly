@@ -1698,9 +1698,10 @@ def matmul(x: Expr, y: Expr, *, sampled: CanonicalPattern | None = None, conditi
   and that axis is removed from the result.
 
   ``sampled`` and ``conditions`` serve derivative rules. With two sparse matrices, ``sampled``
-  computes only the entries of the given pattern. ``conditions`` then gives either operand a
-  Boolean mask with its shape and pattern, and a term ``x[i, k] * y[k, j]`` is computed only where
-  both masks hold, so a skipped term adds nothing even when its other factor is infinite.
+  computes only the entries of the given pattern. ``conditions`` gives either operand of such a
+  product, or of a dense one, a Boolean mask with its shape and pattern. A term ``x[i, k] * y[k, j]``
+  is computed only where both masks hold, so a skipped term adds nothing even when its other factor
+  is infinite.
   """
   if not x.type.dtype.is_floating or not y.type.dtype.is_floating:
     raise TypeError(f"@ takes floating operands, got {x.type.dtype} and {y.type.dtype}; convert with sc.cast")
@@ -1711,8 +1712,8 @@ def matmul(x: Expr, y: Expr, *, sampled: CanonicalPattern | None = None, conditi
   attrs = {} if sampled is None else {"sampled": sampled}
   args: tuple[Expr, ...] = (x, y)
   if any(c is not None for c in conditions):
-    if sampled is None:
-      raise ValueError("MATMUL conditions require a sampled pattern")
+    if sampled is None and any(arg.type.pattern is not None or len(arg.shape) < 2 for arg in args):
+      raise ValueError("MATMUL conditions require dense matrices or a sampled pattern")
     args += tuple(_always(arg) if c is None else c for arg, c in zip(args, conditions, strict=True))
     if any(c.type.dtype != dtypes.bool_ or c.shape != arg.shape or c.type.pattern is not arg.type.pattern for arg, c in zip(args, args[2:])):
       raise ValueError("each MATMUL condition must be Boolean with its operand's shape and pattern")
@@ -1730,11 +1731,12 @@ def _always(x: Expr) -> Expr:
   return pack(value, x.type.pattern, shape=x.shape) if x.type.pattern is not None else value
 
 
-def sampled_conditions(node: Expr) -> tuple[Expr | None, Expr | None]:
-  """The condition on each operand of a sampled ``MATMUL``, ``None`` where it always holds."""
+def matmul_conditions(node: Expr) -> tuple[Expr | None, Expr | None]:
+  """The condition on each operand of a ``MATMUL``, ``None`` where it always holds."""
   if len(node.args) == 2:
     return None, None
-  x, y = (None if c.op == ExprOp.PACK and c.args[0].op == ExprOp.CONST and np.all(c.args[0].value) else c for c in node.args[2:])
+  stored = [c.args[0] if c.op == ExprOp.PACK else c for c in node.args[2:]]
+  x, y = (None if s.op == ExprOp.CONST and np.all(s.value) else c for s, c in zip(stored, node.args[2:], strict=True))
   return x, y
 
 

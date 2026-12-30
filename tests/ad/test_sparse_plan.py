@@ -6,8 +6,10 @@ import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.ad import derivatives as ad_derivatives
 from scaly.ad import sparse as ad_sparse
-from scaly.ad.derivatives import finite_difference
+from scaly.ad.calls import sweeps
+from scaly.ad.derivatives import finite_difference, forward_jacobian
 from scaly.function.concrete import ConcreteFunction
 from scaly.ir.expr import Expr, ExprOp, topo
 from scaly.ir.types import CanonicalPattern
@@ -84,9 +86,36 @@ def test_long_rows_use_reverse_sweeps_when_they_need_fewer_passes(plans, build, 
   point = np.linspace(-0.8, 0.9, n)
   jac = sc.to_dense(sc.sparse_jacobian(y, x))
   assert plans == [expected]
-  actual, forward = _evaluate([x], [jac, sc.jacobian(y, x)], [point])
+  actual, forward = _evaluate([x], [jac, forward_jacobian(y, x)], [point])
   np.testing.assert_allclose(actual, forward, rtol=1e-12, atol=1e-13)
   np.testing.assert_allclose(actual, finite_difference(lambda v: _evaluate([x], [y], [v]), point), rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize(
+  ("build", "n", "reverse"),
+  [(_rollout, 9, True), (_rollout, 8, False), (_network(2), 12, True), (_network(3), 12, False), (lambda x: sc.sumsqr(x), 5, True)],
+)
+def test_a_dense_jacobian_with_few_rows_is_computed_in_reverse(monkeypatch, build, n, reverse):
+  swept = []
+  monkeypatch.setattr(ad_derivatives, "sweeps", lambda *args: swept.append(len(args[2])) or sweeps(*args))
+  x = sc.sym("x", n)
+  y = build(x)
+  actual, forward = _evaluate([x], [sc.jacobian(y, x), forward_jacobian(y, x)], [np.linspace(-0.8, 0.9, n)])
+  assert swept == ([y.size] if reverse else [])
+  np.testing.assert_allclose(actual, forward, rtol=1e-12, atol=1e-13)
+
+
+def test_a_dense_jacobian_of_sparse_operands_places_its_reverse_rows():
+  inputs = CanonicalPattern((12, 2), tuple(range(12)), tuple(i % 2 for i in range(12)))
+  results = CanonicalPattern((2, 3), (0, 1), (2, 0))
+  x = Expr(ExprOp.INPUT, type=sc.TensorType((12, 2), pattern=inputs), name="x")
+  entries = sc.values(x)
+  y = sc.pack(sc.stack([sc.sumsqr(entries), entries.sin().sum()]), results)
+  v = sc.sym("v", 12)
+  jac = ConcreteFunction._from_exprs("jac", [x], [sc.jacobian(y, x), forward_jacobian(y, x)], ["x"], ["a", "b"]).symbolic_call(sc.pack(v, inputs))
+  actual, forward = _evaluate([v], jac, [np.linspace(-1.0, 1.0, 12)])
+  assert np.count_nonzero(actual) == 24
+  np.testing.assert_allclose(actual, forward, rtol=1e-14)
 
 
 def test_reverse_rows_of_sparse_operands_and_their_derivatives_match_forward(plans):
@@ -235,7 +264,7 @@ def test_reverse_mode_respects_a_loops_trajectory_limit(plans, limit, expected):
   final, _ = sc.scan(lambda c, u: (c + u).sin(), sc.const(0.0), (x,), length=16, max_trajectory=limit)
   jac = sc.to_dense(sc.sparse_jacobian(final.reshape((1,)), x))
   assert plans == [expected]
-  actual, forward = _evaluate([x], [jac, sc.jacobian(final.reshape((1,)), x)], [np.linspace(-1.0, 1.0, 16)])
+  actual, forward = _evaluate([x], [jac, forward_jacobian(final.reshape((1,)), x)], [np.linspace(-1.0, 1.0, 16)])
   np.testing.assert_allclose(actual, forward, rtol=1e-12)
 
 

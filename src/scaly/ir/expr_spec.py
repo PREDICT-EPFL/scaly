@@ -230,9 +230,11 @@ def _slice_index(expr: Expr) -> str | None:
 
 
 def _matmul_shape(expr: Expr) -> str | None:
-  if len(expr.args) not in ((2,) if expr.attrs.get("sampled") is None else (2, 4)):
+  if len(expr.args) not in (2, 4):
     return f"MATMUL has {len(expr.args)} args"
   x, y = expr.args[:2]
+  if len(expr.args) == 4 and expr.attrs.get("sampled") is None and any(a.type.pattern is not None or len(a.shape) < 2 for a in (x, y)):
+    return "MATMUL conditions need dense matrices or a sampled pattern"
   if any(c.type.dtype != dtypes.bool_ or c.shape != a.shape or c.type.pattern is not a.type.pattern for a, c in zip((x, y), expr.args[2:])):
     return "MATMUL conditions must be Boolean with their operand's shape and pattern"
   if x.type.dtype != y.type.dtype:

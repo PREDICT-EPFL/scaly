@@ -4,6 +4,8 @@ from typing import Annotated
 import numpy as np
 import pytest
 
+from scaly.ad.derivatives import forward_jacobian
+from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 import scaly as sc
@@ -176,11 +178,11 @@ def test_joint_mapped_jacobian_keeps_local_seed_width() -> None:
     a, b = sc.vmap(pair, length)(xs)
     return (a + b).sum()
 
-  jac = sc.jacobian(scalar)
-  xs = np.linspace(-0.9, 0.8, length)
+  fn, xs = as_concrete(scalar), np.linspace(-0.9, 0.8, length)
+  jac = ConcreteFunction._from_exprs("scalar_jac", fn.inputs, [forward_jacobian(fn.outputs[0], fn.inputs[0])], ["xs"], ["jac"])
   np.testing.assert_allclose(np.asarray(jac(xs)).ravel(), np.cos(xs) - np.sin(xs))
 
-  helpers = [node for node in as_concrete(jac).nodes if is_map(node) and node.attrs["callee"] is not as_concrete(pair)]
+  helpers = [node for node in jac.nodes if is_map(node) and node.attrs["callee"] is not as_concrete(pair)]
   assert len({invocation_key(node) for node in helpers}) == 1
   assert max(node.size for node in helpers) <= length
 
