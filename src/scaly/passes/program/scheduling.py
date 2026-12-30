@@ -20,9 +20,9 @@ def _fold_index(node: ProgramNode, args: tuple[ProgramNode, ...]) -> ProgramNode
   return node if node.dtype.is_floating and node.op != ProgramOp.SELECT else fold_program(node)
 
 
-def _leaves_loop(body: Sequence[ProgramNode]) -> bool:
+def leaves_loop(body: Sequence[ProgramNode]) -> bool:
   """Whether ``body`` can leave the loop around it."""
-  return any(s.op == ProgramOp.BREAK_IF or s.op in {ProgramOp.IF, ProgramOp.BLOCK} and _leaves_loop(s.args) for s in body)
+  return any(s.op == ProgramOp.BREAK_IF or s.op in {ProgramOp.IF, ProgramOp.BLOCK} and leaves_loop(s.args) for s in body)
 
 
 def remove_trivial_loops(body: Sequence[ProgramNode]) -> list[ProgramNode]:
@@ -45,7 +45,7 @@ def remove_trivial_loops(body: Sequence[ProgramNode]) -> list[ProgramNode]:
         continue
       if trips == 1 and "vector_pending" not in stmt.attrs:
         once = children[:-1] if children and children[-1].op == ProgramOp.BREAK_IF else children  # there is no next step to skip
-        if not _leaves_loop(once):
+        if not leaves_loop(once):
           kept.extend(remove_trivial_loops([substitute_var(child, rng.attrs["name"], rng.args[0], _fold_index) for child in once]))
           continue
       children = remove_trivial_loops(children)

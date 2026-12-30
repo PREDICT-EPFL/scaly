@@ -41,6 +41,16 @@ def test_potentially_empty_loop_does_not_evaluate_reciprocal(stop):
   assert hoist_reciprocals(prog) is prog
 
 
+@pytest.mark.parametrize("skipped_by", ["break", "if"])
+def test_division_the_first_step_may_skip_stays_in_loop(skipped_by):
+  x, y, out, loop = _program().args[0].args
+  stop = p.buffer("stop", dtypes.bool_, (1,))
+  test = p.load(p.view(stop, [p.const_int(0)]))
+  body = [p.break_if(test), loop.args[1]] if skipped_by == "break" else [p.if_(test, [loop.args[1]])]
+  prog = p.program([p.proc("skipped", [x, y, stop, out], [p.for_(p.range_("i", 0, 6, carried=True), body)])])
+  assert hoist_reciprocals(prog) is prog
+
+
 @pytest.mark.parametrize("mutation", ["store", "call"])
 def test_mutated_divisor_stays_in_loop(mutation):
   prog = _program(mutation=mutation)

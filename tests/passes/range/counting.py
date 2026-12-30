@@ -39,6 +39,7 @@ _INTEGER = {
   ProgramOp.MOD: lambda a, b: a % b,
   ProgramOp.MINIMUM: min,
   ProgramOp.MAXIMUM: max,
+  ProgramOp.LT: lambda a, b: a < b,
 }
 
 
@@ -47,7 +48,7 @@ def executed(program: ProgramNode) -> Counter[ProgramOp]:
 
   Loop bounds may read constant tables at the indices of enclosing loops, as compressed loops do.
   Each statement's expression is counted as a tree, a call counts its callee once per call, and both
-  branches of an ``if`` count, so the result bounds what any input runs.
+  branches of an ``if`` count unless it only compares the step of a loop, so the result bounds what any input runs.
   """
   procs = {proc.attrs["name"]: proc for proc in program.args if proc.op == ProgramOp.PROC}
   tables = {n.attrs["name"]: n.attrs["values"] for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "constant"}
@@ -83,7 +84,10 @@ def executed(program: ProgramNode) -> Counter[ProgramOp]:
         statements(stmt.args, env)
       elif stmt.op == ProgramOp.IF:
         expression(stmt.args[0], 1)
-        statements(stmt.args[1:], env)
+        test, *arms = stmt.args
+        if test.op == ProgramOp.LT and all(a.op == ProgramOp.CONST_INT or a.op == ProgramOp.VAR and a.attrs["name"] in env for a in test.args):
+          arms = arms[:1] if value(test, env) else arms[1:]
+        statements(tuple(arms), env)
       elif stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in procs:
         run(procs[stmt.attrs["callee"]])
       elif stmt.op in (ProgramOp.STORE, ProgramOp.ASSIGN):

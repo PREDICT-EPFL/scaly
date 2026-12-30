@@ -1,4 +1,4 @@
-"""Hoist explicitly permitted reciprocal evaluations out of nonempty loops."""
+"""Hoist explicitly permitted reciprocal evaluations that the first step of a nonempty loop is sure to reach."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from ...ir.match import Pattern, rewrite
 from ...ir.program import walk_program, ProgramNode, ProgramOp
 from ..arith import fold_program
 from ._common import _map_procs, _proc_parts, _rebuild_proc, name_scope, buffer_refs, rebuild_program, trip_count
+from .scheduling import leaves_loop
 
 
 def hoist_reciprocals(prog: ProgramNode) -> ProgramNode:
@@ -78,8 +79,11 @@ def _hoist_proc(proc: ProgramNode) -> ProgramNode:
 
     pattern = Pattern(ProgramOp.DIV, eligible, replace)
     rewritten = []
+    reached = True
     for child in children:
-      value = child if child.op in (ProgramOp.FOR, ProgramOp.BLOCK) else rewrite(child, [pattern], rebuild=rebuild_program, fixpoint=False)
+      reached = reached and not leaves_loop([child])
+      kept = not reached or child.op in (ProgramOp.FOR, ProgramOp.BLOCK, ProgramOp.IF)
+      value = child if kept else rewrite(child, [pattern], rebuild=rebuild_program, fixpoint=False)
       rewritten.append(value)
       if value.op == ProgramOp.ASSIGN and value.attrs.get("declare") and assignments[value.attrs["target"]] == 1:
         if (definition := invariant(value.args[0])) is not None:

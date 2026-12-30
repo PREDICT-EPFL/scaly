@@ -192,8 +192,9 @@ print(lower_to(np.array(1.0), np.array(1e-3), np.array(0.2)))
 Only pre-existing outer expressions are captured. Expressions built inside an inline `cond` branch
 stay inside that branch and run only when it is selected. Expressions built inside an inline `scan`
 or `while_loop` body stay in the loop body graph (matching explicit `params=`), while lowering may
-still move pure loop-invariant calculations before the loop. Derivatives flow through captured
-expressions as through explicit parameters.
+still compute pure loop-invariant values once instead of at every step. A loop that takes no step
+computes none of them, so a condition can guard a division or an index built in the loop body.
+Derivatives flow through captured expressions as through explicit parameters.
 
 ## Derivatives and trajectory storage
 

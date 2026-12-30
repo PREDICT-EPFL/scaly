@@ -5004,6 +5004,9 @@ tests/passes/range/test_carried.py::test_a_loop_state_through_a_cond_is_updated_
 tests/passes/range/test_carried.py::test_a_loop_state_through_a_cond_matches_numpy[distinct]
 tests/passes/range/test_carried.py::test_a_loop_state_through_a_cond_matches_numpy[shared_operand]
 tests/passes/range/test_carried.py::test_a_loop_updates_a_dying_start_in_place
+tests/passes/range/test_carried.py::test_a_loop_without_a_step_does_not_run_its_invariants[guarded_division]
+tests/passes/range/test_carried.py::test_a_loop_without_a_step_does_not_run_its_invariants[nested_gather]
+tests/passes/range/test_carried.py::test_a_loop_without_a_step_does_not_run_its_invariants[trip_gather]
 tests/passes/range/test_carried.py::test_a_while_loop_computes_its_invariant_once
 tests/passes/range/test_carried.py::test_a_while_loop_with_an_invariant_matches_numpy[runs]
 tests/passes/range/test_carried.py::test_a_while_loop_with_an_invariant_matches_numpy[stops_at_once]
@@ -6227,6 +6230,8 @@ tests/passes/test_hoist_reciprocals.py::test_compiled_reciprocal_policy[True-Fal
 tests/passes/test_hoist_reciprocals.py::test_compiled_reciprocal_policy[True-True]
 tests/passes/test_hoist_reciprocals.py::test_definition_inside_nested_scope_is_not_visible_outside
 tests/passes/test_hoist_reciprocals.py::test_definition_must_dominate_division
+tests/passes/test_hoist_reciprocals.py::test_division_the_first_step_may_skip_stays_in_loop[break]
+tests/passes/test_hoist_reciprocals.py::test_division_the_first_step_may_skip_stays_in_loop[if]
 tests/passes/test_hoist_reciprocals.py::test_empty_loop_does_not_hoist_scalar_definition
 tests/passes/test_hoist_reciprocals.py::test_empty_nested_loop_does_not_escape_outer_loop
 tests/passes/test_hoist_reciprocals.py::test_identical_repeated_assignments_are_counted_separately

@@ -854,7 +854,8 @@ in every scalar sum to make them agree.
 
 `reciprocal=True` allows one further change. A division `x / y` whose divisor
 does not change inside a loop becomes a multiplication by `1 / y` computed
-before the loop. For `x / s`, with `x` of four elements and `s` a scalar input,
+before the loop. A division that the first step may skip, after the condition of
+a `while_loop` or inside a branch, stays a division. For `x / s`, with `x` of four elements and `s` a scalar input,
 the `reciprocal=True` render option gives, trimmed to the procedure body:
 
 ```
