@@ -426,8 +426,8 @@ def test_a_masked_product_is_inactive_where_only_a_zero_connects_an_input():
 
 
 @pytest.mark.parametrize("sweep_first", [False, True])
-@pytest.mark.parametrize("mapped", [False, True])
-def test_only_the_sweeps_of_a_jacobian_keep_conditions_on_dense_products(sweep_first, mapped):
+@pytest.mark.parametrize("structure", ["call", "vmap", "cond", "scan"])
+def test_only_the_sweeps_of_a_jacobian_keep_conditions_on_dense_products(sweep_first, structure):
   """An ordinary gradient of a rectifier keeps the plain product, also when a sweep went through the same callee."""
 
   @sc.function
@@ -435,7 +435,12 @@ def test_only_the_sweeps_of_a_jacobian_keep_conditions_on_dense_products(sweep_f
     return sc.maximum(x @ w, 0.0).sum()
 
   x, w = sc.sym("x", (2, 6)), sc.sym("w", (6, 5))
-  rows = sc.vmap(layer, 2)(x, w) if mapped else sc.stack([layer(x[0], w), layer(x[1], w)])
+  rows = {
+    "call": lambda: sc.stack([layer(x[0], w), layer(x[1], w)]),
+    "vmap": lambda: sc.vmap(layer, 2)(x, w),
+    "cond": lambda: sc.stack([sc.cond(x[i, 0] > 0.0, (layer, lambda x, w: layer(x, w) + 1.0), x[i], w) for i in range(2)]),
+    "scan": lambda: sc.scan(lambda total, row: (total + layer(row, w), layer(row, w)), sc.const(0.0), (x,), length=2)[1][0],
+  }[structure]()
   total = sc.where(rows > 0.0, rows, 0.0).sum()
 
   def conditioned(expr):

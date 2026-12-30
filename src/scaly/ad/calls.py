@@ -42,7 +42,7 @@ _Pushforward = Callable[[Sequence[Expr], dict[Expr, Expr], int, str], tuple[Expr
 
 
 class _Pullback(Protocol):
-  """``vjp`` or ``sweep_vjp``. Their helpers of one callee differ, so the name is part of the helper's key."""
+  """``vjp`` or ``sweep_vjp``. Its name is in the key of every helper that both can build."""
 
   __name__: str
 

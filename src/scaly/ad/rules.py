@@ -422,7 +422,7 @@ def accumulate(total: Expr, cot: Expr) -> Expr:
 # A flag is a top-level where(c, inner, 0), also recognised under PACK or with its branches reversed.
 # Activity comes from c, never from the numerical value of a tangent or cotangent.
 # Elementwise partials, movements, calls, maps, matrix products and carried loops carry it, and so does COND in reverse.
-# Forward COND drops it; custom derivative rules, externs and solver calls have no flag protocol.
+# Forward COND drops it, and so does a dense product in reverse outside a Jacobian's sweeps; custom derivative rules, externs and solver calls have no flag protocol.
 # Sampled sparse products take it as an explicit condition on each operand, guarding every multiply.
 # A sum with an unflagged active term has no flag; _accumulate skips proven-zero terms instead.
 def _mask_of(cot: Expr) -> tuple[Expr, Expr] | None:
