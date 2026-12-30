@@ -31,7 +31,7 @@ from ..passes.expr import cse, simplify, simplify_cse_fixpoint
 from .derivatives import forward_jacobian, gradient
 from .calls import _call_jvp_many_const_function, _call_sweeps_function, _pack_jvp_maps, map_window, sweeps
 from .forward import _pushforward, jvp_many
-from .reverse import reverse_agrees, vjp
+from .reverse import reverse_agrees, sweep_vjp
 from .sparsity import (
   _callee_mask,
   _wrt_input,
@@ -122,13 +122,14 @@ def jacobian(expr: Expr, wrt: Expr, *, mode: Mode = "auto") -> Expr:
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
   Column ``j`` is the derivative with respect to ``wrt[j]``. Forward mode computes the columns in one batched pass.
-  With so few outputs that a reverse sweep for each would take fewer passes over the graph, the entries are those of
-  ``sparse_jacobian``, which chooses a mode for each row. Like ``gradient``, they can then overflow on very large
+  With fewer than an eighth as many outputs as inputs, the entries are those of ``sparse_jacobian``, which chooses a
+  mode for each row. Like ``gradient``, they can then overflow on very large
   intermediate factors. ``mode="forward"`` or ``mode="reverse"`` computes every row in that mode instead.
   """
   wrt = _wrt_input(wrt)
   mode = _validate_mode(mode)
-  if mode == "auto" and (expr.type.storage_size >= _passes(0, wrt.type.storage_size) or not reverse_agrees((expr,))):
+  # Near the break-even of the estimate the single forward batch is faster, so sweeps must halve the passes.
+  if mode == "auto" and (2 * expr.type.storage_size >= _passes(0, wrt.type.storage_size) or not reverse_agrees((expr,))):
     mode = "forward"
   if mode != "forward" and expr.type.dtype.is_floating and wrt.type.dtype.is_floating:
     return simplify_cse_fixpoint(to_dense(sparse_jacobian(expr, wrt, mode=mode)))
@@ -169,7 +170,7 @@ def _colored(expr: Expr, wrt: Expr, mode: Mode = "auto") -> _Compact:
     return _sparse_jacobian_colored(expr, wrt, sparsity, colors)
   sweep = plan.sweep_of[row_slots]
   swept = np.flatnonzero(sweep >= 0)
-  (adjoints,) = sweeps(expr, (wrt,), plan.seeds, vjp)
+  (adjoints,) = sweeps(expr, (wrt,), plan.seeds, sweep_vjp)
   recovery = sweep[swept] * width + col_slots[swept]
   values = simplify_cse_fixpoint(gather(adjoints, recovery))
   if len(swept) == sparsity.nnz:
@@ -506,7 +507,7 @@ def _sparse_jacobian_vmap(vmap_expr: Expr, wrt: Expr, mode: Mode) -> _Compact:
 
   plan = _plan([_mask_sparsity(mask) for mask in masks.values()], vmap_expr, mode)
   if len(plan.seeds):
-    fn, arg_indices = _call_sweeps_function(callee, output_idx, tuple(masks), plan.seeds, pullback=vjp)
+    fn, arg_indices = _call_sweeps_function(callee, output_idx, tuple(masks), plan.seeds, pullback=sweep_vjp)
     specs = [map_window(vmap_expr, i) for i in arg_indices]
     for position, (f_idx, mask) in enumerate(masks.items()):
       sweep = plan.sweep_of[mask.row]

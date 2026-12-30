@@ -208,9 +208,10 @@ loops, while reverse sweeps run one after another. The estimate therefore counts
 four forward directions as one pass and each sweep as one, on every processor. The
 longest rows go to reverse mode if the total is then smaller. A single dense row
 is computed in reverse from five entries on, and a dense block with as many rows
-as columns stays in forward mode. When `sc.jacobian` has fewer rows than a quarter
-of its columns, it computes the entries of the sparse Jacobian, with this choice of
-modes, and fills in the zeros. Otherwise it stays in forward mode. The `mode` argument
+as columns stays in forward mode. `sc.jacobian` computes all its columns in one
+batch, which is faster than the estimate says. It therefore uses reverse mode only with
+fewer rows than an eighth of its columns. It then computes the entries of the sparse
+Jacobian, with this choice of modes, and fills in the zeros. The `mode` argument
 of both functions [replaces this estimate](../guide/derivatives.md#choosing-the-mode).
 
 The two modes must also give the same derivative. The guide describes the

@@ -26,6 +26,7 @@ class HelperKey:
   ``rules`` names the callee's custom rules, so its helpers and those of the function it was made
   from are named apart. ``masked`` lists the forward formals with select conditions, or is a
   boolean for an adjoint helper's cotangent condition. A loop's adjoint lists the per-step cotangents with one.
+  ``pullback`` names the function that differentiated an adjoint's body.
   """
 
   role: Role
@@ -42,6 +43,7 @@ class HelperKey:
   broadcasts: tuple[int, ...] = ()
   index: bool = False
   separate_results: bool = False
+  pullback: str = "vjp"
 
   @classmethod
   def of(cls, callee: ConcreteFunction, role: Role, outputs: tuple[int, ...], active: tuple[int, ...], **fields: Any) -> HelperKey:
@@ -66,4 +68,5 @@ def helper_name(callee: ConcreteFunction, key: HelperKey) -> str:
   fields += (key.broadcasts,) if key.broadcasts else ()
   fields += (key.index,) if key.index else ()
   fields += ("separate_results",) if key.separate_results else ()
+  fields += (key.pullback,) if key.pullback != "vjp" else ()
   return f"{callee.name}_{stem}_{hashlib.sha1(repr(fields).encode()).hexdigest()[:10]}"

@@ -8,9 +8,10 @@ import pytest
 import scaly as sc
 from scaly.ad import sparse as ad_sparse
 from scaly.ad.derivatives import finite_difference, forward_jacobian
+from scaly.ad.reverse import sweep_vjp
 from scaly.codegen import render_c_module
 from scaly.function.concrete import ConcreteFunction
-from scaly.ir.expr import Expr, ExprOp, topo
+from scaly.ir.expr import Expr, ExprOp, callees_of, topo
 from scaly.ir.program import ProgramOp
 from scaly.ir.types import CanonicalPattern
 from tests.passes.range.counting import executed
@@ -95,16 +96,16 @@ def test_long_rows_use_reverse_sweeps_when_they_need_fewer_passes(plans, build, 
 @pytest.mark.parametrize(
   ("build", "n", "expected"),
   [
-    (_rollout, 9, (2, 0)),
-    (_rollout, 8, None),
-    (_network(2), 12, (2, 0)),
-    (_network(3), 12, None),
-    (lambda x: sc.sumsqr(x), 5, (1, 0)),
-    (_mapped(2), 36, (2, 0)),
+    (_rollout, 17, (2, 0)),
+    (_rollout, 16, None),
+    (_network(1), 12, (1, 0)),
+    (_network(2), 12, None),
+    (lambda x: sc.sumsqr(x), 9, (1, 0)),
+    (_mapped(1), 36, (1, 0)),
   ],
 )
 def test_a_dense_jacobian_with_few_rows_is_computed_in_reverse(plans, build, n, expected):
-  """The last case has six rows in all, but its stages share two sweeps instead of being unrolled."""
+  """The last case has three rows in all, but its stages share one sweep instead of being unrolled."""
   x = sc.sym("x", n)
   y = build(x)
   jac = sc.jacobian(y, x)
@@ -158,17 +159,17 @@ def test_a_function_jacobian_takes_a_mode(plans, derivative):
 
 
 def test_a_dense_jacobian_computes_each_reverse_row_once():
-  w, x = sc.sym("w", (4, 32)), sc.sym("x", 32)
+  w, x = sc.sym("w", (3, 32)), sc.sym("x", 32)
   fn = ConcreteFunction._from_exprs("rows", [w, x], [sc.jacobian(w @ x, x)], ["w", "x"], ["jac"])
   assert executed(render_c_module(fn).program)[ProgramOp.MUL] <= 4 * w.size
-  point = np.random.default_rng(0).normal(size=(4, 32))
+  point = np.random.default_rng(0).normal(size=(3, 32))
   np.testing.assert_array_equal(fn(point, np.zeros(32)), point)
 
 
 def test_a_dense_jacobian_of_a_linear_row_is_a_constant():
   z = sc.sym("z", 8)
   weights = np.random.default_rng(0).normal(size=(6, 8))
-  jac = sc.jacobian(sc.const(np.arange(6.0)) @ (sc.const(weights) @ z), z)
+  jac = sc.jacobian(sc.const(np.arange(6.0)) @ (sc.const(weights) @ z), z, mode="reverse")
   assert jac.op == ExprOp.CONST
   np.testing.assert_allclose(np.asarray(jac.value), (np.arange(6.0) @ weights)[None], rtol=1e-14)
 
@@ -185,7 +186,9 @@ def test_a_dense_jacobian_of_sparse_operands_places_its_reverse_rows(plans):
   entries = sc.values(x)
   y = sc.pack(sc.stack([sc.sumsqr(entries), entries.sin().sum()]), results)
   v = sc.sym("v", 12)
-  jac = ConcreteFunction._from_exprs("jac", [x], [sc.jacobian(y, x), forward_jacobian(y, x)], ["x"], ["a", "b"]).symbolic_call(sc.pack(v, inputs))
+  jac = ConcreteFunction._from_exprs("jac", [x], [sc.jacobian(y, x, mode="reverse"), forward_jacobian(y, x)], ["x"], ["a", "b"]).symbolic_call(
+    sc.pack(v, inputs)
+  )
   assert plans == [(2, 0)]
   actual, forward = _evaluate([v], jac, [np.linspace(-1.0, 1.0, 12)])
   assert np.count_nonzero(actual) == 24
@@ -274,7 +277,7 @@ def test_reverse_matmul_skips_infinite_coefficients_of_unselected_rows(left):
   rows = []
   for entry in range(y.size):
     selected = sc.const((np.arange(y.size) == entry).reshape(y.shape))
-    (adjoint,) = sc.vjp((y,), (x,), (sc.where(selected, sc.const(np.ones(y.shape)), 0.0),))
+    (adjoint,) = sweep_vjp((y,), (x,), (sc.where(selected, sc.const(np.ones(y.shape)), 0.0),))
     rows.append(adjoint.ravel())
   coefficient = np.broadcast_to([[1.0, np.inf], [2.0, 3.0]] if left else [[1.0, 2.0], [np.inf, 3.0]], a.shape)
   expected = np.zeros((*y.shape, 2, 2))
@@ -418,14 +421,47 @@ def test_a_masked_product_is_inactive_where_only_a_zero_connects_an_input():
   x, choose = sc.sym("x", 6), sc.sym("choose", ())
   coefficient = np.array([[1.0, 0.0]] + [[0.0, 1.0]] * 5)
   y = sc.where(sc.stack([choose > 0.0, choose <= 0.0]), x.sqrt() @ sc.const(coefficient), 0.0).sum()
-  np.testing.assert_allclose(_evaluate([x, choose], [sc.gradient(y, x)], [np.array([0.0] + [4.0] * 5), -1.0]), [0.0] + [0.25] * 5)
+  (adjoint,) = sweep_vjp((y,), (x,), (sc.const(1.0),))
+  np.testing.assert_allclose(_evaluate([x, choose], [adjoint], [np.array([0.0] + [4.0] * 5), -1.0]), [0.0] + [0.25] * 5)
+
+
+@pytest.mark.parametrize("sweep_first", [False, True])
+@pytest.mark.parametrize("mapped", [False, True])
+def test_only_the_sweeps_of_a_jacobian_keep_conditions_on_dense_products(sweep_first, mapped):
+  """An ordinary gradient of a rectifier keeps the plain product, also when a sweep went through the same callee."""
+
+  @sc.function
+  def layer(x: Annotated[sc.VectorXd, 6], w: Annotated[sc.MatrixXd, (6, 5)]):
+    return sc.maximum(x @ w, 0.0).sum()
+
+  x, w = sc.sym("x", (2, 6)), sc.sym("w", (6, 5))
+  rows = sc.vmap(layer, 2)(x, w) if mapped else sc.stack([layer(x[0], w), layer(x[1], w)])
+  total = sc.where(rows > 0.0, rows, 0.0).sum()
+
+  def conditioned(expr):
+    found, pending = 0, [expr]
+    while pending:
+      for node in topo((pending.pop(),)):
+        found += node.op == ExprOp.MATMUL and len(node.args) > 2
+        pending.extend(result for callee in callees_of(node) for result in callee.results)
+    return found
+
+  build = {False: lambda: sc.gradient(total, w), True: lambda: sc.jacobian(total, w, mode="reverse")}
+  built = {sweep: build[sweep]() for sweep in (sweep_first, not sweep_first)}
+  assert not conditioned(built[False]) and conditioned(built[True])
+  rng = np.random.default_rng(0)
+  xv, wv = rng.normal(size=(2, 6)), rng.normal(size=(6, 5))
+  grad, jac = _evaluate([x, w], [built[False], built[True]], [xv, wv])
+  expected = xv.T @ (xv @ wv > 0.0)
+  np.testing.assert_allclose(jac, expected.reshape(1, 30), rtol=1e-13)
+  np.testing.assert_allclose(grad, expected, rtol=1e-13)
 
 
 def test_a_masked_product_keeps_its_width_in_a_second_derivative():
   n = 12
   a, b, z, x = sc.sym("a", (n, n)), sc.sym("b", (n, n)), sc.sym("z", (n, n)), sc.sym("x", n)
   product = sc.where(z > 0.0, a @ (b * x.reshape((n, 1))), 0.0)
-  (adjoint,) = sc.vjp((product,), (a,), (sc.const(np.ones((n, n))),))
+  (adjoint,) = sweep_vjp((product,), (a,), (sc.const(np.ones((n, n))),))
   assert max(node.size for node in topo((adjoint,))) <= n * n
   expected = lambda z, b, x: (z > 0.0).astype(float) @ (b * x[:, None]).T
   rng = np.random.default_rng(0)
@@ -440,7 +476,7 @@ def test_second_derivatives_of_a_masked_product_match_its_unrolled_form():
   unrolled = sc.stack([sc.stack([sc.stack([a[i, k] * b[k, j] for k in range(3)]).sum() for j in range(3)]) for i in range(3)])
   outputs = []
   for product in (a @ b, unrolled):
-    grad = sc.gradient(sc.sumsqr(sc.where(chosen, product, 0.0)), x)
+    (grad,) = sweep_vjp((sc.sumsqr(sc.where(chosen, product, 0.0)),), (x,), (sc.const(1.0),))
     outputs += [sc.jacobian(grad, x), sc.gradient(grad @ sc.const(np.arange(1.0, 10.0)), x)]
   hessian, product, expected, expected_product = _evaluate([x], outputs, [np.linspace(-2.0, 2.5, 9)])
   np.testing.assert_allclose(hessian, expected, rtol=1e-12, atol=1e-13)

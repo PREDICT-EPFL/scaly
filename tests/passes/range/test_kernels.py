@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.ad.reverse import sweep_vjp
 from scaly.codegen import render_c_module
 from scaly.function.concrete import ConcreteFunction
 from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
@@ -379,7 +380,7 @@ def test_a_product_that_skips_masked_terms_runs_in_the_kernel_of_a_plain_one(tmp
   b, w, z = x[0], x[1], x[2]
 
   def compile_gradient(name, product):
-    grad = sc.gradient((product * w).sum(), a)
+    (grad,) = sweep_vjp(((product * w).sum(),), (a,), (sc.const(1.0),))
     return render_c_module(ConcreteFunction._from_exprs(name, [x], [grad], ["x"], ["grad"]), vector_width=lanes)
 
   def kernels(module):

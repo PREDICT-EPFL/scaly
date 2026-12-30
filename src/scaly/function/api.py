@@ -247,7 +247,7 @@ def jacobian(
 
   For an expression source, ``wrt`` must be an independent input.
 
-  With fewer than a quarter as many outputs as inputs, long rows are computed in reverse mode when that is
+  With fewer than an eighth as many outputs as inputs, long rows are computed in reverse mode when that is
   estimated to be cheaper. Like ``gradient``, they can then overflow on very large intermediate factors
   where ``forward`` stays finite. ``mode="forward"`` or ``mode="reverse"`` computes every row in that mode
   instead, for a function where you know that it is faster or more accurate.

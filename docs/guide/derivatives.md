@@ -113,7 +113,7 @@ longer than its trajectory limit.
 
     By default, Scaly computes long rows of a Jacobian in reverse mode, as `sc.gradient`
     does, when it estimates that this is cheaper. `sc.sparse_jacobian` always makes this
-    choice, and `sc.jacobian` makes it with fewer than a quarter as many outputs as inputs.
+    choice, and `sc.jacobian` makes it with fewer than an eighth as many outputs as inputs.
 
     Reverse mode multiplies the partial derivatives from the output back to the
     input. A product of factors near `1e200` can overflow in that order and give
@@ -508,7 +508,8 @@ combine by union.
 | Ordinary calls and `vmap` | Preserved | Preserved |
 | Carried `scan` and `while_loop` | Preserved through iterations and on results | Preserved through iterations and on results |
 | Conditional branches | Dropped | Preserved |
-| Matrix products | Preserved on the product, dropped from its operands | Preserved |
+| Products of dense matrices | Preserved on the product, dropped from its operands | Preserved in rows of a Jacobian, dropped in `sc.gradient` and `sc.adjoint` |
+| Products with a sparse matrix | Preserved on the product, dropped from its operands | Preserved |
 | Custom rules, external functions and solver calls | No activity protocol | No activity protocol |
 
 `argmin` and `argmax` return integer indices and have no derivative.
@@ -537,6 +538,12 @@ a constant `M`, so they can be finite where `sc.gradient` gives NaN.
 
 A forward product also multiplies an entry of an operand that a select made
 inactive. In `sc.where(a > 0.5, a.sqrt(), 1.0) @ b`, an infinite entry of `b`
-turns the zero tangent of an inactive entry into NaN. Reverse mode skips that term.
+turns the zero tangent of an inactive entry into NaN.
+
+`sc.gradient` and `sc.adjoint` drop a select's condition at a product of dense
+matrices. For `sc.where(x > 0, x.sqrt() @ sc.const(np.ones((2, 2))), 0.0).sum()` at
+`x = [0.0, 0.0]`, a forward product with seed `[1.0, 1.0]` is zero, but the gradient
+is `[NaN, NaN]`. The rows that a Jacobian computes in reverse mode keep the condition,
+so `sc.jacobian(..., mode="reverse")` gives `[[0.0, 0.0]]`.
 
 See [How differentiation works](../how_it_works/autodiff.md) for the algorithms.

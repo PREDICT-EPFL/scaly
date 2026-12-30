@@ -173,7 +173,6 @@ MASKED_PATHS = {
     np.array([0.0, 4.0]),
     np.array([0.0, 0.25]),
   ),
-  "matmul": (lambda x: sc.where(x > 0.0, x.sqrt() @ sc.const(np.ones((2, 2))), 0.0).sum(), np.zeros(2), np.zeros(2)),
 }
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Protocol, Sequence, cast
 
 import numpy as np
 
@@ -39,7 +39,14 @@ if TYPE_CHECKING:
   from scipy.sparse import csr_array
 
 _Pushforward = Callable[[Sequence[Expr], dict[Expr, Expr], int, str], tuple[Expr | None, ...]]
-_Pullback = Callable[[Sequence[Expr], Sequence[Expr], Sequence[Expr]], tuple[Expr, ...]]
+
+
+class _Pullback(Protocol):
+  """``vjp`` or ``sweep_vjp``. Their helpers of one callee differ, so the name is part of the helper's key."""
+
+  __name__: str
+
+  def __call__(self, outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr]) -> tuple[Expr, ...]: ...
 
 
 def _stored_result(result: Expr, primal: Expr, batch: tuple[int, ...] = ()) -> Expr:
@@ -204,7 +211,7 @@ def _cond_adj_function(
 
   A ``masked`` adjoint takes the cotangent's condition and returns one per result, after the results.
   """
-  key = HelperKey.of(branch, "adjoint", (output,), formals, conditional=True, masked=masked)
+  key = HelperKey.of(branch, "adjoint", (output,), formals, conditional=True, masked=masked, pullback=pullback.__name__)
   if key not in branch._memo.helpers:
     name = branch.output_names[output]
     lam = _tangent_symbol(f"lam:{name}", branch.outputs[output])
@@ -1095,7 +1102,7 @@ def _substitute(expr: Expr, replacements: dict[int, Expr]) -> Expr:
 def _vmap_adj_function(
   callee: ConcreteFunction[Any, Any], output_index: int, active_formals: tuple[int, ...], *, pullback: _Pullback, masked: bool = False
 ) -> _VmapAdjoint:
-  key = HelperKey.of(callee, "adjoint", (output_index,), active_formals, masked=masked)
+  key = HelperKey.of(callee, "adjoint", (output_index,), active_formals, masked=masked, pullback=pullback.__name__)
   cache = callee._memo.helpers
   if key not in cache:
     lam_name = f"lam:{callee.result_names[output_index]}"
@@ -1204,7 +1211,9 @@ def _loop_vjp(
   conditions = {i: condition for i, cot in cots.items() if (condition := _condition(cot)) is not None}
   masked_steps = tuple(i for i in selected if i >= nc and i in conditions)
   masked = (masked_steps or True) if conditions else False
-  key = HelperKey.of(callee, "adjoint", selected, active, n_carry=nc, broadcasts=params, index=attrs["index"], masked=masked)
+  key = HelperKey.of(
+    callee, "adjoint", selected, active, n_carry=nc, broadcasts=params, index=attrs["index"], masked=masked, pullback=pullback.__name__
+  )
   cache = callee._memo.helpers
   if key not in cache:
     names = set(callee.input_names)

@@ -31,7 +31,7 @@ from ..ir.expr import (
 )
 from ..ir.support import slice_indices, support_indices
 from ..ir.types import CanonicalPattern, dtypes, stored_indices
-from .calls import _accumulate, _call_vjp, _cond_vjp, _loop_vjp, trajectory_over_limit
+from .calls import _Pullback, _accumulate, _call_vjp, _cond_vjp, _loop_vjp, trajectory_over_limit
 from .rules import (
   ELEMENTWISE,
   activity,
@@ -58,6 +58,20 @@ def vjp(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr
   Every entry of ``wrts`` must be an independent input from ``sc.sym`` or a Function declaration.
   Results follow ``wrts`` order.
   """
+  return _reverse(outputs, wrts, cotangents, vjp)
+
+
+def sweep_vjp(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr]) -> tuple[Expr, ...]:
+  """``vjp`` for one reverse sweep of a Jacobian, whose dense products skip the terms that a condition leaves out.
+
+  A sweep selects its rows with a condition, so it needs this to keep out the infinite partials of other rows.
+  In an ordinary gradient the plain product is faster, and a ``where`` before it only loses its condition there.
+  """
+  return _reverse(outputs, wrts, cotangents, sweep_vjp)
+
+
+def _reverse(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr], pullback: _Pullback) -> tuple[Expr, ...]:
+  """The body of ``vjp`` and ``sweep_vjp``. ``pullback`` is the one of them that also differentiates the callees."""
   if len(outputs) != len(cotangents):
     raise ValueError(f"expected {len(outputs)} cotangents, got {len(cotangents)}")
   if not all(out.type.dtype.is_floating for out in outputs):
@@ -94,7 +108,7 @@ def vjp(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr
           output = node.attrs["output"]
           seeds[output] = adjoints[node.id] if output not in seeds else _accumulate(seeds[output], adjoints[node.id])
       if seeds and needed(expr):
-        for arg, arg_cot in _loop_vjp(expr, seeds, wrts, dep_memo, pullback=vjp):
+        for arg, arg_cot in _loop_vjp(expr, seeds, wrts, dep_memo, pullback=pullback):
           if arg.id in expr_ids:
             adjoints[arg.id] = arg_cot if arg.id not in adjoints else _accumulate(adjoints[arg.id], arg_cot)
       continue
@@ -112,7 +126,7 @@ def vjp(outputs: Sequence[Expr], wrts: Sequence[Expr], cotangents: Sequence[Expr
       if expr.op in {ExprOp.CALL, ExprOp.COND, *ELEMENTWISE} or (expr.op == ExprOp.MATMUL and any(arg.type.pattern is not None for arg in expr.args))
       else None
     )
-    transpose = lambda c: _local_vjp(expr, c, active)  # noqa: E731
+    transpose = lambda c: _local_vjp(expr, c, active, pullback)  # noqa: E731
     arg_cots = carry_mask(cot, transpose) if expr.op in _SELECTIONS else transpose(cot)
     for arg, arg_cot in zip(expr.args, arg_cots, strict=True):
       if arg_cot is not None and arg.type.dtype.is_floating and arg.id in expr_ids:
@@ -164,7 +178,7 @@ _SELECTIONS = {
 }
 
 
-def _local_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None = None) -> tuple[Expr | None, ...]:
+def _local_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None, pullback: _Pullback) -> tuple[Expr | None, ...]:
   args = expr.args
   if expr.op == ExprOp.PACK:
     return (values(cot),)
@@ -223,19 +237,19 @@ def _local_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None = None) -> 
   if expr.op == ExprOp.CONCAT:
     return _concat_vjp(cot, args, expr.attrs.get("axis", 0))
   if expr.op == ExprOp.MATMUL:
-    conditioned = operand_mask(cot) is not None or len(args) > 2
-    if any(arg.type.pattern is not None for arg in args) or conditioned and expr.type.pattern is not None:
-      return (*_stored_matmul_vjp(args[0], args[1], cot, active, matmul_conditions(expr)), *(None,) * (len(args) - 2))
-    if conditioned:
+    sweep, masked = pullback is sweep_vjp, operand_mask(cot) is not None
+    if any(arg.type.pattern is not None for arg in args) or (masked or len(args) > 2) and expr.type.pattern is not None:
+      return (*_stored_matmul_vjp(args[0], args[1], cot, active, matmul_conditions(expr), sweep), *(None,) * (len(args) - 2))
+    if sweep and masked or len(args) > 2:
       return (*_conditioned_matmul_vjp(args[0], args[1], cot, matmul_conditions(expr)), *(None,) * (len(args) - 2))
     return _matmul_vjp(args[0], args[1], cot)
   if expr.op == ExprOp.CALL:
-    return _call_vjp(expr, cot, active, pullback=vjp)
+    return _call_vjp(expr, cot, active, pullback=pullback)
   if expr.op == ExprOp.EXTERN:
     raise NotImplementedError(f"active derivative through extern {expr.attrs['callee'].name!r} needs sc.custom_derivative on a wrapping Function")
   if expr.op == ExprOp.COND:
     assert active is not None
-    return _cond_vjp(expr, cot, active, pullback=vjp)
+    return _cond_vjp(expr, cot, active, pullback=pullback)
   raise NotImplementedError(f"VJP for op {expr.op!r} is not implemented")
 
 
@@ -267,9 +281,14 @@ def _stored_movement_vjp(expr: Expr, cot: Expr) -> Expr:
 
 
 def _stored_matmul_vjp(
-  x: Expr, y: Expr, cot: Expr, active: tuple[int, ...] | None, conditions: tuple[Expr | None, Expr | None]
+  x: Expr, y: Expr, cot: Expr, active: tuple[int, ...] | None, conditions: tuple[Expr | None, Expr | None], sweep: bool
 ) -> tuple[Expr | None, ...]:
-  if max(len(x.shape), len(y.shape)) > 2 or operand_mask(cot) is not None and (_known_nonzeros(x) is not None or _known_nonzeros(y) is not None):
+  if (
+    max(len(x.shape), len(y.shape)) > 2
+    or sweep
+    and operand_mask(cot) is not None
+    and (_known_nonzeros(x) is not None or _known_nonzeros(y) is not None)
+  ):
     return _batched_stored_matmul_vjp(x, y, cot, active, conditions)
   if x.type.pattern is not None and y.type.pattern is not None:
     active = (0, 1) if active is None else active

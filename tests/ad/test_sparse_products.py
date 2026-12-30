@@ -7,9 +7,9 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
+from scaly.ad.reverse import sweep_vjp, vjp
 from scaly.ad.forward import jvp_many
 from scaly.ad.derivatives import finite_difference, forward_jacobian
-from scaly.ad.reverse import vjp
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
 from scaly.ir.expr import Expr, ExprOp, matmul, substitute, topo
@@ -532,7 +532,8 @@ def test_products_of_constants_with_conditions_fold_only_where_that_is_exact() -
 
   a = sc.sym("a", (2, 2))
   mask = sc.const(np.array([[True, False], [True, False]]))
-  grad = sc.gradient(sc.where(mask, a @ sc.const(np.array([[1.0, np.inf], [2.0, np.inf]])), 0.0).sum(), a)
+  chosen = sc.where(mask, a @ sc.const(np.array([[1.0, np.inf], [2.0, np.inf]])), 0.0).sum()
+  (grad,) = sweep_vjp((chosen,), (a,), (sc.const(1.0),))
   fn = ConcreteFunction._from_exprs("infinite_column", [a], [grad], ["a"], ["grad"])
   np.testing.assert_array_equal(fn(np.ones((2, 2))), [[1.0, 2.0], [1.0, 2.0]])
 
@@ -541,16 +542,17 @@ def test_products_of_constants_with_conditions_fold_only_where_that_is_exact() -
   assert sampled.type.pattern is pattern
 
 
-def test_a_rectifier_network_keeps_plain_products_and_a_fused_hessian() -> None:
+def test_the_sweeps_of_a_rectifier_network_keep_plain_products_and_a_fused_hessian() -> None:
   def counts(expr: Expr, inputs: list[Expr]):
     fn = ConcreteFunction._from_exprs("rectifier", inputs, [expr], [str(x.name) for x in inputs], ["out"])
     return executed(render_c_module(fn, vector_width=1).program)
 
   w, x = sc.sym("w", (6, 6)), sc.sym("x", (6, 4))
   constant = sc.const(np.arange(1.0, 37.0).reshape(6, 6))
-  grad = sc.gradient(sc.sumsqr(sc.maximum(constant @ x, 0.0)), x)
+  (grad,) = sweep_vjp((sc.sumsqr(sc.maximum(constant @ x, 0.0)),), (x,), (sc.const(1.0),))
   # A finite constant keeps the zeros of the cotangent, so its product tests no condition per term.
   assert counts(grad, [x])[ProgramOp.SELECT] < 2 * 6 * 6 * 4
-  hess = sc.hessian(sc.sumsqr(sc.maximum(w @ sc.maximum(w @ x, 0.0), 0.0)), x)
+  (grad,) = sweep_vjp((sc.sumsqr(sc.maximum(w @ sc.maximum(w @ x, 0.0), 0.0)),), (x,), (sc.const(1.0),))
+  hess = forward_jacobian(grad, x)
   # Staging every conditioned product instead of fusing it stores 6068 values.
   assert counts(hess, [w, x])[ProgramOp.STORE] < 5000
