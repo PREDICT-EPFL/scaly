@@ -1363,7 +1363,8 @@ clears the row. Absent factors take a zero-trip range; explicit stored zeros sti
 A select mask on an operand reaches the product as an explicit Boolean condition per operand, with
 that operand's pattern, and lowering skips each multiply whose conditions fail. Differentiation
 builds the conditions; lowering never infers them from how an operand was produced, so a select a
-user wrote on a coefficient stays an ordinary value ([#442]).
+user wrote on a coefficient stays an ordinary value ([#442]). A product of dense matrices takes the
+same conditions without a sampled pattern, and keeps the kernel of a plain dense product.
 *Replaced in the compiler run, 2026-11-10: ordinary products followed by projection for sparse
 adjoints, because they build the full Boolean pattern and forward-over-reverse materializes it.*
 
